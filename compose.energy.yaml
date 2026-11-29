@@ -1,0 +1,8 @@
+# Append after the chosen warehouse/hybrid overlays, only on the selected coordinator.
+# Apply Database/20261129_energy_planning.sql before enabling. Does not change the shared map's ChargingEnabled binding.
+services:
+  backend:
+    environment:
+      EnergyPlanning__Enabled: 'true'
+      EnergyPlanning__ManualChargingOnly: 'true'
+      EnergyPlanning__RequirePhysicalCalibration: ${ENERGY_REQUIRE_PHYSICAL_CALIBRATION:-false}

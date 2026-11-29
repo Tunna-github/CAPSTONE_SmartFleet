@@ -180,3 +180,7 @@ Xem [thay đổi trong ngày và hướng dẫn cập nhật/chuyển máy chủ
 ## Cấu hình demo hỗn hợp
 
 Admin có thể chọn 0/1/2 robot Webots và QR/hướng bắt đầu ngay tại **Live tracking & handover**. Vị trí JetRacer lấy từ camera thật. Xem [hướng dẫn demo hỗn hợp](docs/hybrid-demo-setup.md).
+
+## Pin và thời gian dự kiến
+
+[Hướng dẫn energy planning](docs/energy-planning.md): pin Webots giảm theo encoder/thời gian, pin vật lý lấy telemetry thật, ước lượng tuyến/thời gian/pin dự trữ trước dispatch và cảnh báo Maintenance sạc thủ công. Tính năng bật bằng overlay `compose.energy.yaml` sau migration bổ sung; chưa tự bật trên Aiven đang do laptop khác điều phối.

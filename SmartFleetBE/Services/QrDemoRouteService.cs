@@ -445,6 +445,28 @@ public sealed class QrDemoRouteService
         return serialized;
     }
 
+    // Same planner/corridors as dispatch, without creating a mission or a command.
+    public MissionView PreviewTask(long taskId, string code, int warehouseId)
+    {
+        if (!CanDispatchTask(taskId, code, out var reason, warehouseId)) throw new InvalidOperationException(reason);
+        var map = _navigation.GetMap(); var nodes = ReadNodes(map);
+        TaskQrSelection choice; int start;
+        lock (_gate) {
+            if (!_store.TaskRoutes.TryGetValue(taskId, out choice!) || !_store.RobotPositions.TryGetValue(code, out start))
+                throw new InvalidOperationException("Task route or camera checkpoint is unavailable.");
+        }
+        var pickup = FindPath(map, nodes, start, choice.PickupArUcoId, robotCode: code);
+        var incoming = pickup.Count > 1 ? DirectionBetween(nodes[pickup[^2]], nodes[pickup[^1]]) : null;
+        var delivery = FindPath(map, nodes, choice.PickupArUcoId, choice.DeliveryArUcoId, incoming, code);
+        var ids = pickup.Concat(delivery.Skip(1)).ToArray(); var pi = pickup.Count - 1;
+        return new() { TaskId=taskId, RobotCode=code, MapRevision=map.Revision, StartArUcoId=start,
+            PickupArUcoId=choice.PickupArUcoId, DeliveryArUcoId=choice.DeliveryArUcoId, PickupWaypointIndex=pi,
+            Waypoints=ids.Select((id,i)=>new QrWaypoint { ArucoId=id, Row=nodes[id].Row, Col=nodes[id].Col,
+                TravelDirection=i==0 ? null : DirectionBetween(nodes[ids[i-1]],nodes[id]),
+                IsIntersection=map.Cells[nodes[id].Row][nodes[id].Col].IsIntersection,
+                Stage=i==pi ? "PICKUP" : i==ids.Length-1 ? "DELIVERY" : i<pi ? "TO_PICKUP" : "TO_DELIVERY" }).ToArray() };
+    }
+
     public (bool Accepted, string Reason) ReceiveProgress(string robotCode, RouteProgressReport report)
     {
         var map = _navigation.GetMap();

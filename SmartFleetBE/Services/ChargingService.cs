@@ -11,6 +11,7 @@ public sealed class ChargingService(SmartFleetDbContext db, QrDemoRouteService r
 {
     public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { PropertyNameCaseInsensitive = true };
     public bool Enabled => config.GetValue<bool>("Charging:Enabled");
+    public bool ManualChargingOnly => EnergyPlanningService.ManualCharging(config);
 
     // Inside the SAME transaction as completed delivery: no AVAILABLE gap.
     public static async Task QueueAfterDelivery(SmartFleetDbContext db, Robot robot, long missionId, CancellationToken ct)

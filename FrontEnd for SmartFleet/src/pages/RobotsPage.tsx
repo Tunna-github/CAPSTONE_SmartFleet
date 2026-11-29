@@ -1,5 +1,6 @@
 ﻿import { useCallback, useEffect, useState } from "react";
 import { useAuth } from "../context/AuthContext";
+import EnergyPlanningPanel from "../components/EnergyPlanningPanel";
 import { useFleetRealtime, type RobotBatteryUpdated, type RobotUpdated, type RobotLidarUpdated } from "../hooks/useFleetRealtime";
 import {
     getRobots,
@@ -222,6 +223,7 @@ export function RobotsPage() {
 
             {/* Scrollable Content */}
             <div className="flex-1 overflow-y-auto p-6 space-y-6">
+                <EnergyPlanningPanel />
                 
                 {/* Alerts */}
                 {error && (

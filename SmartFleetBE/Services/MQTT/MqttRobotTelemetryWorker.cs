@@ -160,6 +160,8 @@ public sealed class MqttRobotTelemetryWorker(
                 });
 
             var snapshotSaved = false;
+            var energy=new EnergyPlanningService(db,configuration);
+            if(persistRobotSnapshot)await energy.RecordTelemetry(robot,message,now,ct);
             if (persistRobotSnapshot || storeTelemetryLogs)
             {
                 try
@@ -192,6 +194,17 @@ public sealed class MqttRobotTelemetryWorker(
 
                 if (snapshotSaved)
                     await realtime.RobotUpdatedAsync(robot.RobotCode, ct);
+                if(snapshotSaved && energy.Enabled && robot.RobotType=="SIMULATION") {
+                    var state=db.RobotEnergyStates.Local.SingleOrDefault(s=>s.RobotId==robot.RobotId);
+                    if(state!=null) {
+                        var profile=energy.Profile(robot,state,navigation.GetMap().Revision);
+                        await mqttPublisher.PublishAsync($"smartfleet/robot/{robot.RobotCode}/battery-config",
+                            JsonSerializer.Serialize(new { robotCode=robot.RobotCode,mapRevision=navigation.GetMap().Revision,
+                                modelRevision=state.ProfileRevision,percentPerMeter=profile.PercentPerMeter,
+                                idlePercentPerMinute=profile.IdlePercentPerMinute,rechargeRequestId=state.RechargeRequestId,
+                                rechargeTargetPercent=state.RechargeTargetPercent },new JsonSerializerOptions(JsonSerializerDefaults.Web)),ct);
+                    }
+                }
                 await realtime.TelemetryUpdatedAsync(robot.RobotCode, message, now, ct);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)

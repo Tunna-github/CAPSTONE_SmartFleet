@@ -88,6 +88,9 @@ public sealed class RobotBatteryController(
 
         if (!robot.IsActive)
             return Conflict(new { message = "Robot is inactive." });
+        if(configuration.GetValue<bool>("EnergyPlanning:Enabled"))
+            return Conflict(new {message=robot.RobotType=="PHYSICAL" ? "Physical battery is read-only; wait for actual robot telemetry after manual charging." :
+                "Use the simulated-recharge action in Energy planning and wait for the controller acknowledgement."});
 
         robot.BatteryPercent = request.BatteryPercent.Value;
 

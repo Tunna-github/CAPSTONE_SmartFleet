@@ -78,6 +78,7 @@ export interface TransportTaskDetails {
 }
 
 export interface AvailableRobot {
+    energyEstimate?: import("./energy").EnergyEstimate | null;
     isEligible: boolean;
     ineligibilityReason: string | null;
     robotId: number | null;
@@ -245,6 +246,7 @@ function normalizeAvailableRobot(
     item: Record<string, unknown>
 ): AvailableRobot {
     return {
+        energyEstimate: item.energyEstimate as import("./energy").EnergyEstimate | null | undefined,
         isEligible: item.isEligible === true,
         ineligibilityReason: typeof item.ineligibilityReason === "string" ? item.ineligibilityReason : null,
         robotId:

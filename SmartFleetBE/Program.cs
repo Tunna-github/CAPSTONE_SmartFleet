@@ -203,6 +203,8 @@ builder.Services.AddSingleton<NavigationCoordinator>();
 builder.Services.AddScoped<MissionLifecycleService>();
 builder.Services.AddScoped<MissionExecutionService>();
 builder.Services.AddScoped<ChargingService>();
+builder.Services.AddScoped<EnergyPlanningService>();
+if(builder.Configuration.GetValue<bool>("EnergyPlanning:Enabled"))builder.Services.AddHostedService<EnergyPlanningWorker>();
 builder.Services.AddHostedService<ChargingWorker>();
 builder.Services.AddScoped<TaskInterventionService>();
 builder.Services.AddScoped<CancelledTaskService>();

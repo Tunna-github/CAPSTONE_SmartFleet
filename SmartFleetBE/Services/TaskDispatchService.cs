@@ -130,6 +130,7 @@ public sealed class TaskDispatchService : ITaskDispatchService
         var chargeReady = _configuration.GetValue<bool>("Charging:Enabled") ?
             (await _db.ChargingJobs.Where(j => j.State == "READY").Select(j => j.RobotId).ToListAsync(cancellationToken)).ToHashSet() : [];
         var robots = new List<AvailableRobotResponse>();
+        var energy = new EnergyPlanningService(_db,_configuration,_routes);
         foreach (var robot in allRobots)
         {
             var reasons = new List<string>();
@@ -154,11 +155,14 @@ public sealed class TaskDispatchService : ITaskDispatchService
             if (failed.Contains(robot.RobotId)) reasons.Add("Previously failed this task; recover the robot and finish safe return to charging before manual retry");
             if (maintenance.Contains(robot.RobotId)) reasons.Add("Maintenance scheduled or in progress");
             if (incidents.Contains(robot.RobotId)) reasons.Add("Unresolved serious incident");
+            var estimate=await energy.Estimate(task,robot,cancellationToken);
+            if(energy.Blocks(robot,estimate))reasons.Add(estimate!.Reason);
             var eligible = reasons.Count == 0;
             if (!includeIneligible && !eligible) continue;
             robots.Add(new AvailableRobotResponse {
                 RobotId = robot.RobotId, RobotCode = robot.RobotCode,
                 BatteryPercent = robot.BatteryPercent, ConnectionStatus = robot.ConnectionStatus,
+                EnergyEstimate = estimate,
                 OperationalStatus = robot.OperationalStatus, IsEligible = eligible,
                 IneligibilityReason = eligible ? null : string.Join("; ", reasons),
                 LastHeartbeatTime = robot.LastHeartbeatTime, LastTelemetryTime = robot.LastTelemetryTime
@@ -401,6 +405,13 @@ public sealed class TaskDispatchService : ITaskDispatchService
                     $"Robot is not AVAILABLE: {robot.OperationalStatus}.");
         }
 
+        var energy = new EnergyPlanningService(_db,_configuration,_routes);
+        var energyEstimate=await energy.Estimate(task,robot,cancellationToken);
+        if(energy.Blocks(robot,energyEstimate)) {
+            await energy.Alert(task,robot,energyEstimate,cancellationToken);
+            await _db.SaveChangesAsync(cancellationToken); await transaction.CommitAsync(cancellationToken);
+            return TransportTaskServiceResult<ManualAssignTaskResponse>.Conflict(energyEstimate!.Reason);
+        }
         if (!robot.BatteryPercent.HasValue ||
             robot.BatteryPercent.Value < MinimumBatteryPercent)
         {
@@ -582,6 +593,9 @@ public sealed class TaskDispatchService : ITaskDispatchService
                 Payload = command,
                 CreatedAt = now
             });
+
+        try { await energy.Freeze(mission.MissionId,robot,energyEstimate,cancellationToken); }
+        catch(InvalidOperationException ex) { return TransportTaskServiceResult<ManualAssignTaskResponse>.Conflict(ex.Message); }
 
         // STEP 14: COMMIT
 

@@ -232,11 +232,19 @@ public sealed class AutoDispatchService(
                 var routes = configuration.GetValue<bool>("DemoRoute:Enabled")
                     ? scope.ServiceProvider.GetService<QrDemoRouteService>() : null;
                 if (routes != null && await TaskLocationPolicy.SynchronizeRouteAsync(db, taskId, routes, cancellationToken) != null) return false;
-                var robot = candidates.FirstOrDefault(r => !configuration.GetValue<bool>("DemoRoute:Enabled") ||
-                    (routes != null && routes.CanDispatchTask(taskId, r.RobotCode, out _, task.WarehouseId)));
+                var energy=new EnergyPlanningService(db,configuration,routes);
+                Robot? robot=null; TaskEnergyEstimate? energyEstimate=null;
+                foreach(var candidate in candidates) {
+                    if(configuration.GetValue<bool>("DemoRoute:Enabled") &&
+                        (routes==null || !routes.CanDispatchTask(taskId,candidate.RobotCode,out _,task.WarehouseId)))continue;
+                    var estimate=await energy.Estimate(task,candidate,cancellationToken);
+                    if(energy.Blocks(candidate,estimate)) { await energy.Alert(task,candidate,estimate,cancellationToken);continue; }
+                    robot=candidate;energyEstimate=estimate;break;
+                }
 
                 if (robot is null)
                 {
+                    if(energy.Enabled) { await db.SaveChangesAsync(cancellationToken); await transaction.CommitAsync(cancellationToken); }
                     logger.LogInformation(
                         "AUTO DISPATCH: no eligible robot " +
                         "for Task {TaskId}. " +
@@ -413,6 +421,8 @@ public sealed class AutoDispatchService(
                     catch (InvalidOperationException ex) when (!IsRetryablePostgresConflict(ex))
                     { logger.LogWarning("Task {TaskId} route/verification setup is not ready: {Reason}", taskId, ex.Message); return false; }
                 }
+                try { await energy.Freeze(mission.MissionId,robot,energyEstimate,cancellationToken); }
+                catch(InvalidOperationException ex) { logger.LogWarning("Task energy changed before dispatch: {Reason}",ex.Message);return false; }
                 db.RobotCommandOutbox.Add(
                     new RobotCommandOutbox
                     {

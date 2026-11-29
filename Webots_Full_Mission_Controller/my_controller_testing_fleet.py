@@ -26,6 +26,7 @@ import paho.mqtt.client as mqtt
 from controller import Robot, Keyboard
 from aruco_localization import PoseEstimator, HeadingFusion
 from task_resume import PausedMission
+from simulation_battery import SimulatedBattery
 
 # ============================================================
 # TEST CONFIGURATION - verify before a mission
@@ -70,6 +71,9 @@ SF_TEST_HOLD_SECONDS = max(0.0, min(30.0, float(_sf_controller_arg("traffic-test
 READY_HEARTBEAT_SECONDS = 10.0
 SIMULATED_BATTERY_PERCENT = 85.0  # Webots demo telemetry, NOT a real battery measurement
 SIMULATED_BATTERY_VOLTAGE = 11.6
+simulation_battery = SimulatedBattery(os.path.join(os.environ.get("SMARTFLEET_STATE_DIR", os.path.dirname(__file__)),
+    '.smartfleet-battery-' + ROBOT_CODE + '.json'), ROBOT_CODE)
+BATTERY_CONFIG_TOPIC = "smartfleet/robot/{}/battery-config".format(ROBOT_CODE)
 MAX_SIM_SECONDS_PER_WAYPOINT = 150.0
 READY_RETRY_SECONDS = 4.0
 ACK_RETRY_SECONDS = 3.0
@@ -576,7 +580,7 @@ def on_connect(cli, userdata, flags, reason_code, properties=None):
     if connected:
         cli.subscribe([(COMMAND_TOPIC, 1), (STATUS_ACK_TOPIC, 1),
                        (QR_PROGRESS_ACK_TOPIC, 1), (SF_NAV_CONTROL_TOPIC, 1),
-                       (SF_NAV_ACK_TOPIC, 1), (LOCALIZATION_MAP_TOPIC, 1)])
+                       (SF_NAV_ACK_TOPIC, 1), (LOCALIZATION_MAP_TOPIC, 1), (BATTERY_CONFIG_TOPIC, 1)])
         # A reconnect is not proof that the Backend retained an in-memory READY.
         ready_acknowledged = False
         ready_event_id = None
@@ -1070,7 +1074,9 @@ def tick_charging():
     if visible_marker(current_marker) is None: return
     stop_robot()
     # Explicit Webots-only model: physical charging needs a real dock/BMS handshake.
-    SIMULATED_BATTERY_PERCENT=round(min(100.,SIMULATED_BATTERY_PERCENT+.1),1)
+    simulation_battery.percent=min(100.,simulation_battery.percent+.1)
+    simulation_battery.save()
+    SIMULATED_BATTERY_PERCENT=simulation_battery.percent
     body=charging_body(charging_dock,len(charging_dock['waypoints'])-1,'CHARGE_DOCK_STATUS')
     body['eventId']=str(uuid.uuid4())
     publish(QR_PROGRESS_TOPIC,body)
@@ -1085,7 +1091,14 @@ def handle_incoming():
             break
         if not isinstance(data, dict):
             continue
-        if topic == LOCALIZATION_MAP_TOPIC:
+        if topic == BATTERY_CONFIG_TOPIC:
+            try:
+                simulation_battery.configure(data, localization_map['mapRevision'] if localization_map else None,
+                    mission is None and charging_dock is None and not safety_hold and
+                    abs(left_motor.getVelocity()) < .001 and abs(right_motor.getVelocity()) < .001)
+            except (ValueError, KeyError, TypeError) as ex:
+                print('[BATTERY CONFIG REJECTED]', ex)
+        elif topic == LOCALIZATION_MAP_TOPIC:
             accept_localization_map(data)
         elif topic == COMMAND_TOPIC:
             if data.get("command") in ("CHARGE_ROUTE", "CHARGE_STOP"):
@@ -1868,11 +1881,14 @@ def tick_telemetry():
     if not connected or time.monotonic() - last_telemetry_at < 2.0:
         return
     last_telemetry_at = time.monotonic()
-    # Webots-only dummy battery; do not fabricate physical location from a
+    # Webots-only energy model; do not fabricate physical location from a
     # camera that currently only reports discrete ArUco checkpoints.
     publish(TELEMETRY_TOPIC, {
         "batteryPercent": SIMULATED_BATTERY_PERCENT,
         "batteryVoltage": SIMULATED_BATTERY_VOLTAGE,
+        "simulationBatteryModelRevision": simulation_battery.model_revision,
+        "simulationRechargeId": simulation_battery.recharge_id,
+        "encoderDistanceM": round(simulation_battery.distance_m, 4),
         "heading": round(get_yaw_deg(), 2),
         "localizationStatus": "LOCALIZED" if localization_valid else "LOCALIZING",
         "localizationReason": localization_reason,
@@ -1897,6 +1913,11 @@ try:
     diagnostic_at = 0.0
     while robot.step(timestep) != -1 and is_running:
         handle_incoming()
+        SIMULATED_BATTERY_PERCENT = simulation_battery.step(robot.getTime(), left_encoder.getValue(), right_encoder.getValue())
+        if SIMULATED_BATTERY_PERCENT <= 0:
+            stop_robot()
+            if mission is not None and not safety_hold:
+                fail_mission('Simulated battery depleted; manual Maintenance recharge required')
         tick_localization()
         tick_telemetry()
         sf_tick_lidar()
@@ -1913,6 +1934,8 @@ try:
             tick_bootstrap()
         else:
             tick_mission()
+        if SIMULATED_BATTERY_PERCENT <= 0:
+            stop_robot()  # final command before the next physics step
         if localization_diagnostics_dir and time.monotonic() - diagnostic_at >= 1:
             diagnostic_at = time.monotonic()
             os.makedirs(localization_diagnostics_dir, exist_ok=True)
@@ -1939,6 +1962,7 @@ except Exception as error:
         fail_mission("Webots controller exception: " + str(error))
 finally:
     stop_robot()
+    simulation_battery.save()
     try:
         client.loop_stop()
         client.disconnect()

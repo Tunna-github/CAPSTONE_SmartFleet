@@ -7,6 +7,7 @@ public sealed class AvailableRobotResponse
     public string RobotCode { get; set; } = string.Empty;
 
     public decimal? BatteryPercent { get; set; }
+    public SmartFleetBE.Services.TaskEnergyEstimate? EnergyEstimate { get; set; }
 
     public string ConnectionStatus { get; set; } = string.Empty;
 

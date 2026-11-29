@@ -21,6 +21,7 @@ public sealed class TaskInterventionsController(TaskInterventionService service,
                 !db.TaskAssignments.Any(active=>active.RobotId==a.RobotId&&active.AssignmentStatus=="ACTIVE")&&
                 !db.DeliveryVerifications.Any(v=>a.Mission!=null&&v.MissionId==a.Mission.MissionId&&v.VerificationStage=="PICKUP"&&v.IsVerified))
             .Select(a => new { a.TaskId, a.AssignmentId,a.AssignmentStatus, a.RobotId, a.Robot.RobotCode,
+                manualChargingOnly=service.ManualChargingOnly,
                 a.Task.TaskTrackingCode, a.Task.TaskStatus, a.Robot.OperationalStatus,
                 a.Task.PickupStationId, pickupStationName = a.Task.PickupStation.StationName,
                 a.Robot.ConnectionStatus, missionStatus = a.Mission == null ? null : a.Mission.MissionStatus,

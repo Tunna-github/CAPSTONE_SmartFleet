@@ -23,6 +23,7 @@ public sealed class TaskInterventionService(SmartFleetDbContext db,
     QrDemoRouteService routes, IConfiguration configuration, TimeProvider? clock = null,
     SmartFleetBE.Navigation.NavigationCoordinator? navigation = null)
 {
+    public bool ManualChargingOnly => EnergyPlanningService.ManualCharging(configuration);
     public async Task<bool> IsHeld(long taskId, CancellationToken ct) =>
         await db.TaskInterventions.AnyAsync(x => x.TaskId == taskId &&
             (x.Paused || x.State != "NORMAL"), ct);
@@ -106,7 +107,7 @@ public sealed class TaskInterventionService(SmartFleetDbContext db,
                 break;
             case "return-to-charge":
                 var recovered=task.TaskStatus=="QUEUED" && assignment?.AssignmentStatus=="FAILED" && control.State=="NORMAL";
-                if(!configuration.GetValue<bool>("Charging:Enabled") || !(task.TaskStatus=="CANCELLED"||recovered) ||
+                if(!configuration.GetValue<bool>("Charging:Enabled") || EnergyPlanningService.ManualCharging(configuration) || !(task.TaskStatus=="CANCELLED"||recovered) ||
                     assignment?.Mission==null || request.ExpectedAssignmentId!=assignment.AssignmentId ||
                     !(control.State=="CANCELLED_HOLD"||recovered) || !control.CommandAcknowledged ||
                     !request.PhysicalSafetyConfirmed || !request.LoadRemovedConfirmed ||
@@ -294,7 +295,7 @@ public sealed class TaskInterventionService(SmartFleetDbContext db,
 
     private void PrepareReturn(TaskIntervention control,TaskAssignment assignment,int anchor,DateTime now)
     {
-        var charging=configuration.GetValue<bool>("Charging:Enabled");
+        var charging=configuration.GetValue<bool>("Charging:Enabled") && !EnergyPlanningService.ManualCharging(configuration);
         var home=charging?anchor:configuration.GetValue<int?>("Cancellation:HomeArUcoId")
             ?? throw new InvalidOperationException("No return destination is configured.");
         var route=JsonSerializer.SerializeToNode(routes.BuildHomeRoute(anchor,home,assignment.Robot.RobotCode),ChargingService.Json)!.AsObject();

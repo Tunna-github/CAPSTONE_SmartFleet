@@ -444,8 +444,8 @@ public sealed class MissionLifecycleService(SmartFleetDbContext db,
                     ? "ERROR"
                     : maintenance
                         ? "MAINTENANCE"
-                        : configuration.GetValue<bool>("Charging:Enabled") ? "BUSY" : "AVAILABLE";
-            if (message.Event == "MISSION_COMPLETED" && !maintenance && !anotherAssignment && configuration.GetValue<bool>("Charging:Enabled"))
+                        : configuration.GetValue<bool>("Charging:Enabled") && !EnergyPlanningService.ManualCharging(configuration) ? "BUSY" : "AVAILABLE";
+            if (message.Event == "MISSION_COMPLETED" && !maintenance && !anotherAssignment && configuration.GetValue<bool>("Charging:Enabled") && !EnergyPlanningService.ManualCharging(configuration))
                 await ChargingService.QueueAfterDelivery(db, robot, mission.MissionId, ct);
 
             // =================================================

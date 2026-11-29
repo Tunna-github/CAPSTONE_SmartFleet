@@ -12,7 +12,7 @@ namespace SmartFleetBE.Controllers;
 public sealed class ChargingController(SmartFleetDbContext db, ChargingService service) : ControllerBase
 {
     [HttpGet]
-    public async Task<IActionResult> List(CancellationToken ct) => Ok(new { enabled=service.Enabled, minimumBatteryPercent=20,
+    public async Task<IActionResult> List(CancellationToken ct) => Ok(new { enabled=service.Enabled, manualChargingOnly=service.ManualChargingOnly, minimumBatteryPercent=20,
         jobs=await db.ChargingJobs.AsNoTracking().Where(j=>j.State!="COMPLETED").OrderBy(j=>j.CreatedAt).Select(j=>new {
             j.Id,j.RobotId,j.Robot.RobotCode,j.SourceMissionId,j.StationId,j.State,j.NextWaypointIndex,j.MapRevision,j.Reason,
             j.CreatedAt,j.UpdatedAt,j.StopAcknowledgedAt,j.Robot.BatteryPercent,j.RouteJson,

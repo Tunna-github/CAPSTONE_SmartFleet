@@ -1,3 +1,4 @@
+import MissionEnergyPanel from "./MissionEnergyPanel";
 import { Link } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { useCatalog } from "../api/modules/catalog";
@@ -57,6 +58,7 @@ export default function MissionOperationsPanel({ missions, selectedRobot, onSele
                     <div className="flex gap-1" aria-label="Route progress">{current.waypoints?.map((w, i) => <span key={i} title={`QR${w.arucoId} · ${i < current.nextWaypointIndex ? "Reached" : "Upcoming"}`} className={`route-segment ${i < current.nextWaypointIndex ? "reached" : ""}`} />)}</div></div>
                 </details>
                 {current.held && <p role="status" className="sf-notice">Safety hold active. Resolve the robot state before continuing.</p>}
+                <MissionEnergyPanel missionId={current.missionId} />
                 <MissionVerificationPanel mission={{ ...current, stationPresenceFresh: current.stationPresenceFresh && fresh }} canVerify={canVerify} onSaved={onSaved} compact pickupPoint={verificationPoint(current.pickupArUcoId, current.pickupStationId, current.warehouseId)} deliveryPoint={verificationPoint(current.deliveryArUcoId, current.deliveryStationId, current.warehouseId)} />
                 {!needsTransfer(current) && <div className="sf-empty mt-4"><strong>{current.missionStatus === "FAILED" ? "Recovery required" : "Following mission progress"}</strong><p>{current.missionStatus === "FAILED" ? "The assignment remains held until authorized recovery. Use robot safety controls." : "The confirmation form appears when the robot reaches pickup or delivery."}</p></div>}
             </section> : <div className="sf-empty"><span className="sf-empty-icon" aria-hidden="true">↗</span><h3>{selectedRobot ? `${selectedRobot} has no active mission` : "Ready for the next mission"}</h3><p>{canVerify ? "Create and assign a transport task. Its route and handover steps will appear here." : "Assigned missions and transfer progress appear here. Warehouse Operators confirm goods transfers."}</p>

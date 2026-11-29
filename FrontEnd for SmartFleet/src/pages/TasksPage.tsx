@@ -1,3 +1,4 @@
+import EnergyEstimateView from "../components/EnergyEstimateView";
 import { useState, useEffect, useId, useRef } from "react";
 import { TaskCreateForm } from "./TaskCreationPage";
 import { getAvailableRobotsForTask, assignRobotToTask, getTransportTaskDetailsById, updateTransportTask, priorityToLevel,
@@ -730,7 +731,7 @@ function TaskAssignmentModal({ task, onClose, onAssigned }: {
                             <option value="">Select a robot</option>
                             {robots.filter(robot => robot.robotId != null).map(robot => (
                                 <option key={robot.robotId} value={robot.robotId!} disabled={!robot.isEligible}>
-                                    {robot.id} | Battery: {robot.battery == null ? "N/A" : `${robot.battery}%`} | {robot.isEligible ? "Eligible" : robot.ineligibilityReason || "Unavailable"}
+                                    {robot.id} | Battery: {robot.battery == null ? "N/A" : `${robot.battery}%`} | {robot.isEligible ? robot.energyEstimate?.decision === "UNKNOWN" ? "Eligible · energy unverified" : "Eligible" : robot.ineligibilityReason || "Unavailable"}
                                 </option>
                             ))}
                         </select>
@@ -740,6 +741,7 @@ function TaskAssignmentModal({ task, onClose, onAssigned }: {
                         </ul>
                     </div>
                 )}
+                {robots.filter(r => r.energyEstimate).map(r => <details key={r.robotId} open={String(r.robotId) === selected || robots.length === 1} className="rounded border p-3"><summary>{r.id} · battery &amp; time · {r.energyEstimate!.decision.replace(/_/g, " ")}</summary><EnergyEstimateView estimate={r.energyEstimate!} /></details>)}
                 <div className="flex flex-wrap gap-3">
                     <button type="button" disabled={busy || loading} onClick={() => setRetry(value => value + 1)} className="rounded-lg border px-3 py-2 transition-all hover:-translate-y-0.5 hover:shadow-md hover:brightness-110 active:scale-95 active:translate-y-0 duration-200 disabled:opacity-50 disabled:hover:translate-y-0 disabled:hover:scale-100 disabled:hover:shadow-none">Reload Robots</button>
                     <button type="button" disabled={busy} onClick={onClose} className="rounded-lg border px-3 py-2 transition-all hover:-translate-y-0.5 hover:shadow-md hover:brightness-110 active:scale-95 active:translate-y-0 duration-200 disabled:opacity-50 disabled:hover:translate-y-0 disabled:hover:scale-100 disabled:hover:shadow-none">Cancel</button>

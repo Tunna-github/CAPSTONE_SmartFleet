@@ -21,3 +21,5 @@ SmartFleetBE/appsettings.Development.json
 SmartFleetBE/appsettings.Local.json
 SmartFleetBE/App_Data
 **/.smartfleet-safety-*.json
+**/.smartfleet-battery-*.json
+**/.smartfleet-battery-*.json.tmp
