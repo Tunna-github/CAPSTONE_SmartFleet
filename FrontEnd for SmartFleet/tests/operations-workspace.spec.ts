@@ -10,7 +10,7 @@ async function setup(page: Page, role = "Warehouse Operator") {
     const mission = { missionId: 101, taskId: 5, robotCode: "R01", missionStatus: "AT_PICKUP", assignmentStatus: "ACTIVE",
         pickupArUcoId: 2, deliveryArUcoId: 7, lastReachedArUcoId: 2, nextWaypointIndex: 2, mapRevision: 5,
         pickupVerified: false, deliveryVerified: false, packageRequired: true, pickupVerificationCode: "P1", deliveryVerificationCode: "D1", maxQrAttempts: 3,
-        pickupQrAttempts: 0, deliveryQrAttempts: 0, held: false, stationPresenceFresh: true, attempts: [], verifications: [],
+        pickupQrAttempts: 0, deliveryQrAttempts: 0, held: false, stationPresenceFresh: true, canVerifyPickup: true, canVerifyDelivery: true, attempts: [], verifications: [],
         waypoints: [0, 2, 7].map((arucoId, i) => ({ arucoId, row: 2, col: i + 2, stage: i === 1 ? "PICKUP" : "DELIVERY" })) };
     const state = { failRead: false, loseResponse: false, sessionRequests: 0, posts: [] as any[] };
     await page.route("https://localhost:7166/**", async route => {
@@ -118,7 +118,7 @@ test("Operator verifies pickup beside 2D and delivery beside 3D without bypassin
     await form.getByLabel("Station QR payload").fill("WRONG");
     await form.getByLabel("Package code").fill("BOX-1");
     await expect(button).toBeDisabled(); await form.getByRole("checkbox").check(); await button.click();
-    await expect(form.getByRole("alert")).toContainText("QR_OR_PACKAGE_MISMATCH");
+    await expect(form.getByRole("alert")).toContainText("station QR or package does not match");
     await form.getByLabel("Station QR payload").fill("P1");
     await page.screenshot({ path: info.outputPath("operations-2d-pickup.png"), fullPage: true });
     await button.click();

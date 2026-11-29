@@ -27,9 +27,11 @@ if (builder.Configuration.GetValue<bool>("DemoRoute:Enabled") && !builder.Enviro
 
 builder.Services.AddControllers();
 builder.Services.AddScoped<StationCatalogService>();
+builder.Services.AddScoped<OperatorStationService>();
 builder.Services.AddScoped<RobotRegistryService>();
 builder.Services.AddScoped<AnalyticsService>();
 builder.Services.AddScoped<MapSwitchService>();
+builder.Services.AddScoped<SimulationDemoService>();
 builder.Services.AddSignalR();
 builder.Services.AddSingleton<FleetConnectionRegistry>();
 builder.Services.AddSingleton<FleetRealtimePublisher>();

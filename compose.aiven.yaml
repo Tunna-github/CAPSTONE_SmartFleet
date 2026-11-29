@@ -15,6 +15,8 @@ services:
     environment:
       ConnectionStrings__DefaultConnection: ${AIVEN_CONNECTION_STRING:?Configure the shared Aiven database first}
       SharedDatabase__Enabled: 'true'
+      OperatorStations__MapNumbers__2: '1'
+      OperatorStations__MapNumbers__1: '2'
       Deployment__MapKey: ${AIVEN_MAP_KEY:-map2}
       MapSwitch__HostId: ${MAP_SWITCH_HOST_ID:-}
       Navigation__WarehouseId: ${AIVEN_WAREHOUSE_ID:-1}

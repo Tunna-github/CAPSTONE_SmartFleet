@@ -233,8 +233,14 @@ marker/line này. Encoder/IMU vẫn được dùng cho telemetry và xác nhận
 
 ## 6. Test task QR6 → QR7 theo flow bình thường
 
-1. Đăng nhập tài khoản Operator hiện có. Các tài khoản demo do `.env` cấu hình;
-   dùng mật khẩu đã được cấp, không reset database để đổi mật khẩu.
+Từ bản cập nhật 29/11/2026, xác nhận hàng cần **tài khoản được phân đúng trạm**.
+Tài khoản `operator` cũ vẫn được giữ nhưng không có quyền xác nhận mọi trạm.
+Xem [hướng dẫn nhiều Operator](station-operators.md) và file tài khoản riêng ở
+`%LOCALAPPDATA%\SmartFleet\operator-stations\operator-accounts-2026-11-29.md`.
+
+1. Đăng nhập `operatorQR6map1` tại QR6 và `operatorQR7map1` tại QR7 bằng hai thiết bị
+   hoặc hai browser profile độc lập; mật khẩu cả hai là `12345678` theo cấu hình
+   demo được yêu cầu. Tên dùng Map 1 dù warehouse ID là 2. Không reset database.
 2. Vào Transport tasks. Có thể dùng lại **T026 nếu vẫn QUEUED** và đúng tuyến;
    không cần tạo thêm task chỉ vì lần chạy trước thất bại.
 3. Nếu tạo mới: chọn **Warehouse 1 (Map 1)** → pickup **Canned Food (QR6)** →
@@ -323,8 +329,11 @@ cùng backend/coordinator/warehouse/map. R01/R02 hiện SIMULATION nên không d
 chưa có cấu hình/kết nối đã kiểm chứng cho nó.
 
 Một JetRacer + Webots cũng cần đúng world và map revision, khác robotCode, giữ
-Dispatch:AllowMixedRobotTypes=true. Webots đang tắt trong overlay physical; không
-tự bật robot ảo chạy các task cũ khi chưa kiểm tra danh sách task và sensor pose.
+Dispatch:AllowMixedRobotTypes=true. Overlay physical đặt Webots vào profile tùy
+chọn; thêm `compose.hybrid.yaml` sau overlay đó để bật chế độ hỗn hợp. Admin chọn
+0/1/2 robot ảo và QR/hướng tại **Simulation robots & starting QR**; xem
+[hướng dẫn hybrid](hybrid-demo-setup.md). Kiểm tra danh sách task và sensor pose
+trước khi chạy demo.
 Robot ảo không phải vật cản thật để LiDAR nhìn thấy.
 
 Cả hai dùng APPROACH → GO → ENTER → EXIT/ACK và khóa giao lộ hiện có. Nhận mã giữa

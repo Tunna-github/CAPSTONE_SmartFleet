@@ -64,6 +64,7 @@ export default function LiveFleetMap({ robots, selectedRobot, onSelectRobot, sho
         cell.type === "qr" && cell.arucoId != null ? [{ id: cell.arucoId, x, y }] : []));
     const active = missions.filter(m => m.mapRevision === mapRevision && m.assignmentStatus === "ACTIVE");
     const markers = robots.flatMap((robot, index) => {
+        if (robot.isActive === false) return [];
         const mission = active.find(m => m.robotCode === robot.robotCode);
         const pose = poses[robot.robotCode];
         const hasPose = pose?.mapRevision === mapRevision;

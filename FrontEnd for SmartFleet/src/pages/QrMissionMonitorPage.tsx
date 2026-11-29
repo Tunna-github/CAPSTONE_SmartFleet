@@ -4,6 +4,7 @@ import { apiClient } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 import { useCatalog } from "../api/modules/catalog";
 import MissionVerificationPanel, { type VerificationMission } from "../components/MissionVerificationPanel";
+import { useFleetRealtime } from "../hooks/useFleetRealtime";
 
 interface Waypoint {
     arucoId: number;
@@ -29,8 +30,8 @@ interface Mission extends VerificationMission {
 export default function QrMissionMonitorPage() {
     const { user } = useAuth();
     const { catalog } = useCatalog();
-    const point = (id: number) => {
-        const station = catalog?.stations.find(s => s.arucoId === id);
+    const point = (id: number, stationId?: number | null, warehouseId?: number) => {
+        const station = catalog?.stations.find(s => stationId != null ? s.stationId === stationId : s.arucoId === id && (warehouseId == null || s.warehouseId === warehouseId));
         return station ? { name: station.name } : undefined;
     };
     const canVerify = user?.roles.includes("Warehouse Operator") ?? false;
@@ -57,11 +58,12 @@ export default function QrMissionMonitorPage() {
                 setError((ex as { message?: string }).message ?? "Cannot load persisted missions");
             }
     }, []);
+    const realtime = useFleetRealtime(() => {}, () => {}, reload, undefined, () => { void reload(); }, () => { void reload(); });
     useEffect(() => {
         void reload();
-        const timer = window.setInterval(() => { void reload(); }, 1500);
+        const timer = window.setInterval(() => { void reload(); }, realtime === "CONNECTED" ? 10000 : 2000);
         return () => { window.clearInterval(timer); };
-    }, [reload]);
+    }, [reload, realtime]);
     return (
         <main className="sf-data-page flex-1 overflow-auto p-6" style={{ color: "var(--text-primary)" }}>
             <h1 className="text-xl font-bold">Mission progress &amp; delivery verification</h1>
@@ -71,7 +73,7 @@ export default function QrMissionMonitorPage() {
                 Checkpoints come from camera ArUco reports. Heading is shown when camera/IMU pose localization is available.
             </p>
             <p className="text-xs mt-2" style={{ color: "var(--text-faint)" }}>
-                Last updated: {lastUpdated || "Connecting"} · Auto-refresh every 1.5 seconds
+                Last updated: {lastUpdated || "Connecting"} · Realtime: {realtime} · Snapshot refresh enabled
             </p>
             {error && <p role="alert" className="mt-3 text-red-400">{error}</p>}
             <section className="mt-5 rounded-xl border p-4" style={{ borderColor: "var(--border-medium)", background: "var(--surface-1)" }}>
@@ -121,7 +123,7 @@ export default function QrMissionMonitorPage() {
                         <p className="text-xs opacity-60 mt-3">
                             Green means the Backend acknowledged a camera-confirmed waypoint in Webots.
                         </p>
-                        <MissionVerificationPanel mission={m} canVerify={canVerify} onSaved={reload} pickupPoint={point(m.pickupArUcoId)} deliveryPoint={point(m.deliveryArUcoId)} />
+                        <MissionVerificationPanel mission={{ ...m, stationPresenceFresh: !error && m.stationPresenceFresh }} canVerify={canVerify} onSaved={reload} pickupPoint={point(m.pickupArUcoId, m.pickupStationId, m.warehouseId)} deliveryPoint={point(m.deliveryArUcoId, m.deliveryStationId, m.warehouseId)} />
                         {m.statusHistory?.length > 0 && <details className="text-xs mt-3"><summary>Mission status history</summary>
                             {m.statusHistory.map((h, index) => <p key={index} className="mt-1">{new Date(h.changedAt).toLocaleString()} · {h.newStatus} · {h.source}{h.changedBy ? ` #${h.changedBy}` : ""} · {h.reason}</p>)}
                         </details>}

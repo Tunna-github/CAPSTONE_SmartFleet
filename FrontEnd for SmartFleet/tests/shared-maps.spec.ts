@@ -62,3 +62,14 @@ test("Local mode hides shared map selection", async ({ page }) => {
   const state = await setup(page); state.shared = false; await page.goto("/simulation");
   await expect(page.getByRole("button", { name: "Map 1", exact: true })).toHaveCount(0);
 });
+
+test("Historical successful map change never claims that offline robots are currently ready", async ({ page }) => {
+  const state = await setup(page);
+  state.blocked = "The simulation host map manager is offline. Ask the host administrator to start it.";
+  state.job = { id: "old-success", targetKey: "map2", state: "SUCCEEDED", message: "Map and Webots world changed. Both robots localized; dispatch is enabled.", backupReady: true };
+  await page.goto("/simulation", { waitUntil: "domcontentloaded" });
+  await expect(page.getByText("Last completed map change", { exact: true })).toBeVisible();
+  await expect(page.getByText("Historical result.", { exact: false })).toContainText("does not mean the robots are online now");
+  await expect(page.getByRole("button", { name: "Map 1", exact: true })).toBeDisabled();
+  expect(state.requests).toEqual([]);
+});

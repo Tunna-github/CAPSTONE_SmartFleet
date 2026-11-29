@@ -1,4 +1,5 @@
 FROM cyberbotics/webots:R2025a-ubuntu22.04
+LABEL org.smartfleet.demo-layout="v1"
 USER root
 RUN apt-get update && apt-get install -y --no-install-recommends python3-pip xauth && rm -rf /var/lib/apt/lists/*
 COPY deploy/simulation-requirements.txt /tmp/requirements.txt

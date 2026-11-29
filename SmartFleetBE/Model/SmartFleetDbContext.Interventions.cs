@@ -11,6 +11,8 @@ public partial class SmartFleetDbContext
     {
         ConfigureExecution(modelBuilder);
         ConfigureCatalog(modelBuilder);
+        ConfigureOperatorStations(modelBuilder);
+        ConfigureSimulationDemo(modelBuilder);
         modelBuilder.Entity<TaskIntervention>(e =>
         {
             e.ToTable("TaskInterventions");

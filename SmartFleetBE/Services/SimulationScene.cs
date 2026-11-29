@@ -90,7 +90,14 @@ public sealed class RobotPoseStore(TimeProvider? clock=null)
     private DateTimeOffset Now=>(clock??TimeProvider.System).GetUtcNow();
     public void BeginRun(string id)
     {
-        lock(gate) if(runId!=id) {runId=id;poses.Clear();}
+        lock(gate) if(runId!=id) {
+            runId=id;
+            foreach(var key in poses.Where(p=>p.Value.Source=="SIMULATION_GROUND_TRUTH").Select(p=>p.Key).ToArray()) poses.Remove(key);
+        }
+    }
+    public void RemoveSimulationPose(string code)
+    {
+        lock(gate) if(poses.TryGetValue(code,out var p) && p.Source=="SIMULATION_GROUND_TRUTH") poses.Remove(code);
     }
     public bool TryAccept(RobotPose pose,WarehouseMapDocument map)
     {

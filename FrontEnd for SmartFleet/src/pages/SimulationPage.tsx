@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import ChargingPanel from "../components/ChargingPanel";
 import SharedMapNotice from "../components/SharedMapNotice";
+import SimulationDemoPanel from "../components/SimulationDemoPanel";
 import { Link } from "react-router-dom";
 import { apiClient } from "../api/client";
 import { getRobots, type RobotInfo } from "../api/modules/robots";
@@ -23,6 +24,7 @@ export default function SimulationPage({ visible = true }: { visible?: boolean }
     const reconnects = useRef({ count: 0, since: 0 });
     const [tab, setTab] = useState("3d");
     const [mapOpened, setMapOpened] = useState(false);
+    const [simulationCount, setSimulationCount] = useState<number | null>(null);
     const [selectedRobot, setSelectedRobot] = useState("");
     const { missions, fresh, error: missionError, reload } = useMissionWorkspace(visible);
     const active = missions.filter(m => m.assignmentStatus === "ACTIVE");
@@ -88,6 +90,11 @@ export default function SimulationPage({ visible = true }: { visible?: boolean }
             setViewer(""); setViewerReady(false); setError("");
             if (viewerRequested.current) void connect();
         }} />
+        <SimulationDemoPanel visible={visible} onApplied={count => {
+            setSimulationCount(count); setViewer(""); setViewerReady(false); setError("");
+            if (count === 0) { setTab("2d"); setMapOpened(true); }
+            else if (viewerRequested.current) void connect();
+        }} />
         <div className="tracking-summary" aria-label="Fleet overview">
             <span><i className={`status-dot ${fleetError ? "" : "online"}`} /><strong>{fleetError ? "—" : robots.filter(r => r.connectionStatus === "ONLINE").length} / {robots.length}</strong> robots online</span>
             <span><strong>{fresh ? active.length : "—"}</strong> active missions</span>
@@ -96,14 +103,15 @@ export default function SimulationPage({ visible = true }: { visible?: boolean }
         </div>
         {status && !status.enabled && <p role="status" className="sf-notice">Webots streaming is not configured on this server. Start the simulation Compose stack to enable 3D.</p>}
         {status?.enabled && !status.mapCompatible && <p role="alert" className="sf-notice sf-notice-danger">Saved map and simulation geometry differ. Dispatch is blocked until they are recommissioned.</p>}
-        {status?.enabled && status.mapCompatible && status.streamReady === false && <p role="status" className="sf-notice">Webots has no fresh position reports. It may be starting or unresponsive. Reconnecting the viewer cannot restart the simulator; active tasks keep their safety holds.</p>}
+        {simulationCount !== 0 && status?.enabled && status.mapCompatible && status.streamReady === false && <p role="status" className="sf-notice">Webots has no fresh position reports. It may be starting or unresponsive. Reconnecting the viewer cannot restart the simulator; active tasks keep their safety holds.</p>}
+        {simulationCount === 0 && <p role="status" className="sf-notice">Physical-only demo selected. Virtual robots are disabled; use Fleet map 2D to track actual robot camera positions.</p>}
         {fleetError && <p role="alert" className="sf-notice sf-notice-danger">{fleetError}</p>}
         <div className="tracking-workspace">
             <section className="tracking-stage sf-card" aria-label="Fleet tracking">
                 <div className="tracking-toolbar">
                     <div className="sf-segmented" aria-label="Tracking view"><button aria-pressed={tab === "2d"} onClick={() => { setTab("2d"); setMapOpened(true); }}>Fleet map 2D</button><button aria-pressed={tab === "3d"} onClick={() => setTab("3d")}>Webots 3D</button></div>
                     <label className="tracking-robot-filter sf-label">Robot<select className="sf-input" aria-label="Tracking robot" value={selectedRobot} onChange={e => setSelectedRobot(e.target.value)}><option value="">All robots</option>{robots.map(r => <option key={r.robotCode} value={r.robotCode}>{r.robotCode}</option>)}</select></label>
-                    {tab === "3d" && <button disabled={!status?.enabled || busy} onClick={() => void connect()} className="sf-button sf-button-primary">{busy ? "Connecting..." : viewer ? "Reconnect 3D" : "Connect 3D"}</button>}
+                    {tab === "3d" && <button disabled={!status?.enabled || simulationCount === 0 || busy} onClick={() => void connect()} className="sf-button sf-button-primary">{busy ? "Connecting..." : viewer ? "Reconnect 3D" : "Connect 3D"}</button>}
                 </div>
                 {error && <p role="alert" className="sf-notice sf-notice-danger m-3">{error}</p>}
                 <div className="tracking-viewport">

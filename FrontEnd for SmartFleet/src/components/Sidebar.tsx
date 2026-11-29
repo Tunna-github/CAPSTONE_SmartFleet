@@ -31,6 +31,7 @@ export function Sidebar({ role, onLogout, isCollapsed, toggleCollapse }: {
     const operations = [
         { label: admin ? "Admin Dashboard" : "Dashboard", path: admin ? "/admin" : "/dashboard", icon: IC.dashboard },
         { label: "Live tracking & handover", path: "/simulation", icon: IC.maps },
+        ...(!admin && !maintenance ? [{ label: "My stations · Trạm của tôi", path: "/dashboard/my-stations", icon: IC.maps }] : []),
         ...(!admin && !maintenance ? [{ label: "Transport tasks", path: "/dashboard/tasks", icon: IC.tasks }] : []),
         { label: "Fleet Status", path: "/dashboard/robots", icon: IC.robots },
         ...(!maintenance ? [
@@ -43,6 +44,7 @@ export function Sidebar({ role, onLogout, isCollapsed, toggleCollapse }: {
         { label: "Warehouse Maps", path: "/admin/maps", icon: IC.maps },
         { label: "Robot Registry", path: "/admin/robots", icon: IC.robots },
         { label: "User Management", path: "/admin/users", icon: IC.users },
+        { label: "Station Operators", path: "/admin/station-operators", icon: IC.users },
     ] : [{ label: "Station Operations", path: "/warehouse-stations", icon: IC.maps }];
     const roleLabel = admin ? "Administrator" : maintenance ? "Maintenance Technician" : "Warehouse Operator";
     const go = (path: string) => { navigate(path); if (!isCollapsed && window.matchMedia("(max-width: 640px)").matches) toggleCollapse(); };

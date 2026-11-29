@@ -11,6 +11,7 @@ import uuid
 
 import paho.mqtt.client as mqtt
 from controller import Supervisor
+from demo_layout import apply as apply_layout
 
 root = Path(__file__).resolve().parents[2]
 manifest = json.loads((root / os.environ.get("SMARTFLEET_SCENE_MANIFEST","config/scene-manifest.json")).read_text(encoding="utf-8"))
@@ -26,6 +27,13 @@ supervisor = Supervisor()
 robots = [(r["code"], supervisor.getFromDef(r["defName"])) for r in manifest["robots"]]
 if any(node is None for _, node in robots):
     raise RuntimeError("Commissioned robot DEF missing")
+layout_path = Path("/state/demo-layout.json")
+if layout_path.exists():
+    saved_layout = json.loads(layout_path.read_text(encoding="utf-8"))
+    # A saved layout from the other map is retained but never applied here.
+    if saved_layout.get("sceneId") == manifest["sceneId"]:
+        robots = apply_layout(supervisor, manifest, saved_layout)
+        print("[OBSERVER] Applied virtual setup:", [code for code, _ in robots], flush=True)
 client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="smartfleet-observer-" + uuid.uuid4().hex)
 client.connect(os.environ.get("SMARTFLEET_MQTT_HOST", "localhost"),
                int(os.environ.get("SMARTFLEET_MQTT_PORT", "1883")), 30)

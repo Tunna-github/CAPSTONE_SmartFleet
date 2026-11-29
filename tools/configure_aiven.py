@@ -68,12 +68,18 @@ def main():
         'Connection Idle Lifetime': 30, 'Timeout': 15, 'Command Timeout': 30, 'Application Name': 'SmartFleet-shared'
     }.items())
     update_env(values)
+    if not sql('SELECT to_regclass(\'public."OperatorStationAssignments"\');'):
+        backup('before-operator-station-schema')
+        sql((ROOT/'Database/20261129_operator_stations.sql').read_text())
     if sql('''SELECT count(*) FROM information_schema.columns WHERE table_name='TaskInterventions' AND column_name='ResumedAt';''')=='0':
         backup('before-task-resume-schema')
         sql((ROOT/'Database/20261127_task_resume.sql').read_text())
     if not sql('SELECT to_regclass(\'public."MapSwitchControl"\');'):
         backup('before-web-map-manager-schema')
         sql((ROOT/'Database/20261127_web_map_switch.sql').read_text())
+    if not sql('SELECT to_regclass(\'public."SimulationDemoLayouts"\');'):
+        backup('before-simulation-demo-schema')
+        sql((ROOT/'Database/20261129_simulation_demo_layout.sql').read_text())
     update_env({'MAP_SWITCH_HOST_ID': read_env().get('MAP_SWITCH_HOST_ID') or str(uuid.uuid4())})
     if args.join_existing:
         key = sql('''SELECT p."Key" FROM "MapDeploymentProfiles" p JOIN "MapConfigurations" m ON m."MapID"=p."MapID" WHERE p."IsSelected" AND m."IsActive";''')

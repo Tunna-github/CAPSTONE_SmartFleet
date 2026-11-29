@@ -148,6 +148,13 @@ public sealed class QrDemoRouteService
     {
         lock(_gate) { _freshRobotPositions.Remove(code); _localizations.Remove(code); }
     }
+    public void RemoveStoppedSimulationPosition(string code)
+    {
+        if(code is not ("R01" or "R02")) throw new InvalidOperationException("Physical camera positions cannot be edited.");
+        lock(_gate) {
+            _freshRobotPositions.Remove(code); _localizations.Remove(code); _store.RobotPositions.Remove(code); SaveLocked();
+        }
+    }
     public int CurrentMapRevision => _navigation.GetMap().Revision;
 
     public void RestoreMission(MissionView snapshot, string payload)

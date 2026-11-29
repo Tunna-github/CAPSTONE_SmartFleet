@@ -20,12 +20,13 @@ export default function MissionOperationsPanel({ missions, selectedRobot, onSele
     const active = missions.filter(m => m.assignmentStatus === "ACTIVE")
         .sort((a, b) => Number(needsTransfer(b)) - Number(needsTransfer(a)) || b.missionId - a.missionId);
     const current = selectedRobot ? active.find(m => m.robotCode === selectedRobot) : active[0];
-    const station = (id: number, type: string) => {
-        const s = catalog?.stations.find(s => s.arucoId === id && (s.type === type || s.type === "TRANSFER"));
+    const station = (id: number, type: string, stationId?: number | null, warehouseId?: number) => {
+        const s = catalog?.stations.find(s => (stationId != null ? s.stationId === stationId : s.arucoId === id &&
+            (warehouseId == null || s.warehouseId === warehouseId)) && (s.type === type || s.type === "TRANSFER"));
         return s?.name ?? `Transfer point QR${id}`;
     };
-    const verificationPoint = (id: number) => {
-        const s = catalog?.stations.find(s => s.arucoId === id);
+    const verificationPoint = (id: number, stationId?: number | null, warehouseId?: number) => {
+        const s = catalog?.stations.find(s => stationId != null ? s.stationId === stationId : s.arucoId === id && (warehouseId == null || s.warehouseId === warehouseId));
         return s ? { name: s.name } : undefined;
     };
     return <aside className="operations-panel sf-card" aria-label="Mission operations">
@@ -49,14 +50,14 @@ export default function MissionOperationsPanel({ missions, selectedRobot, onSele
                 <details className="mission-route-details mt-3" open={!needsTransfer(current)}>
                 <summary className="text-xs sf-muted">QR{current.pickupArUcoId} → QR{current.deliveryArUcoId} <span className="float-right">Route details</span></summary>
                 <div className="handover-route">
-                    <div><span className="route-dot"/><div><p className="sf-eyebrow">PICKUP · QR{current.pickupArUcoId}</p><strong>{station(current.pickupArUcoId, "PICKUP")}</strong></div><span className="sf-muted text-xs">{current.pickupVerified ? "Verified" : "Awaiting"}</span></div>
-                    <div><span className="route-dot route-dot-delivery"/><div><p className="sf-eyebrow">DELIVERY · QR{current.deliveryArUcoId}</p><strong>{station(current.deliveryArUcoId, "DELIVERY")}</strong></div><span className="sf-muted text-xs">{current.deliveryVerified ? "Verified" : "Awaiting"}</span></div>
+                    <div><span className="route-dot"/><div><p className="sf-eyebrow">PICKUP · QR{current.pickupArUcoId}</p><strong>{station(current.pickupArUcoId, "PICKUP", current.pickupStationId, current.warehouseId)}</strong></div><span className="sf-muted text-xs">{current.pickupVerified ? "Verified" : "Awaiting"}</span></div>
+                    <div><span className="route-dot route-dot-delivery"/><div><p className="sf-eyebrow">DELIVERY · QR{current.deliveryArUcoId}</p><strong>{station(current.deliveryArUcoId, "DELIVERY", current.deliveryStationId, current.warehouseId)}</strong></div><span className="sf-muted text-xs">{current.deliveryVerified ? "Verified" : "Awaiting"}</span></div>
                 </div>
                 <div className="mt-4 mb-3"><div className="flex justify-between sf-muted text-xs mb-2"><span>Camera-confirmed checkpoints</span><span>{Math.min(current.nextWaypointIndex, current.waypoints?.length ?? 0)} / {current.waypoints?.length ?? 0}</span></div>
                     <div className="flex gap-1" aria-label="Route progress">{current.waypoints?.map((w, i) => <span key={i} title={`QR${w.arucoId} · ${i < current.nextWaypointIndex ? "Reached" : "Upcoming"}`} className={`route-segment ${i < current.nextWaypointIndex ? "reached" : ""}`} />)}</div></div>
                 </details>
                 {current.held && <p role="status" className="sf-notice">Safety hold active. Resolve the robot state before continuing.</p>}
-                <MissionVerificationPanel mission={{ ...current, stationPresenceFresh: current.stationPresenceFresh && fresh }} canVerify={canVerify} onSaved={onSaved} compact pickupPoint={verificationPoint(current.pickupArUcoId)} deliveryPoint={verificationPoint(current.deliveryArUcoId)} />
+                <MissionVerificationPanel mission={{ ...current, stationPresenceFresh: current.stationPresenceFresh && fresh }} canVerify={canVerify} onSaved={onSaved} compact pickupPoint={verificationPoint(current.pickupArUcoId, current.pickupStationId, current.warehouseId)} deliveryPoint={verificationPoint(current.deliveryArUcoId, current.deliveryStationId, current.warehouseId)} />
                 {!needsTransfer(current) && <div className="sf-empty mt-4"><strong>{current.missionStatus === "FAILED" ? "Recovery required" : "Following mission progress"}</strong><p>{current.missionStatus === "FAILED" ? "The assignment remains held until authorized recovery. Use robot safety controls." : "The confirmation form appears when the robot reaches pickup or delivery."}</p></div>}
             </section> : <div className="sf-empty"><span className="sf-empty-icon" aria-hidden="true">↗</span><h3>{selectedRobot ? `${selectedRobot} has no active mission` : "Ready for the next mission"}</h3><p>{canVerify ? "Create and assign a transport task. Its route and handover steps will appear here." : "Assigned missions and transfer progress appear here. Warehouse Operators confirm goods transfers."}</p>
                 {canVerify && <Link className="sf-button sf-button-primary mt-4 inline-flex" to="/dashboard/tasks">Go to tasks</Link>}</div>}

@@ -58,7 +58,7 @@ public sealed class MapSwitchService(SmartFleetDbContext db, IConfiguration conf
         await using var cmd = Command("""
             SELECT jsonb_build_object('id',"Id",'targetKey',"TargetKey",'state',"State",'message',"Message",
             'backupReady',"BackupSha256" IS NOT NULL,'requestedAt',"RequestedAt",'updatedAt',"UpdatedAt")::text
-            FROM "MapSwitchRequests" ORDER BY "RequestedAt" DESC LIMIT 1
+            FROM "MapSwitchRequests" WHERE "Kind"='MAP_SWITCH' ORDER BY "RequestedAt" DESC LIMIT 1
             """);
         var json = await cmd.ExecuteScalarAsync(ct) as string;
         return json == null ? null : JsonSerializer.Deserialize<JsonElement>(json);

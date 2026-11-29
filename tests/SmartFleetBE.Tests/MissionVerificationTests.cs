@@ -18,7 +18,7 @@ public sealed class MissionVerificationTests
 {
     // Set SMARTFLEET_TEST_PG only in the local test runner, never in source.
     // PostgreSQL runs use isolated schemas and never modify operational tables.
-    private sealed class Fixture : IDisposable
+    internal sealed class Fixture : IDisposable
     {
         private readonly string temp = Path.Combine(Path.GetTempPath(), "fe07-" + Guid.NewGuid().ToString("N"));
         private readonly string? schema;
@@ -53,6 +53,8 @@ public sealed class MissionVerificationTests
             Db.Stations.AddRange(new Station { StationId=1, ZoneId=1, StationCode="P1", StationName="Pickup", StationType="PICKUP", QrCodePayload="STATION:P1", IsActive=true, CreatedAt=now },
                 new Station { StationId=2, ZoneId=1, StationCode="D1", StationName="Delivery", StationType="DELIVERY", QrCodePayload="STATION:D1", IsActive=true, CreatedAt=now });
             Db.Users.Add(new User { UserId=1, Username="operator", Email="operator@test.invalid", FullName="Test Operator", PasswordHash="test-only", IsActive=true, CreatedAt=now });
+            Db.Roles.Add(new Role { RoleId=1, RoleName=AppRoles.WarehouseOperator, CreatedAt=now });
+            Db.UserRoles.Add(new UserRole { UserId=1, RoleId=1, AssignedAt=now });
             Db.Robots.Add(new Robot { RobotId=1, WarehouseId=1, RobotCode="R01", RobotType="SIMULATED", Model="Test", ControlSoftware="Test",
                 MqttClientIdentifier="test-r01", OperationalStatus="BUSY", ConnectionStatus="ONLINE", IsActive=true,
                 BatteryPercent=80, LastHeartbeatTime=now, LastTelemetryTime=now, CreatedAt=now });
@@ -62,7 +64,10 @@ public sealed class MissionVerificationTests
             Db.TaskAssignments.Add(new TaskAssignment { AssignmentId=1, TaskId=1, RobotId=1, AssignmentType="MANUAL", AssignmentStatus="ACTIVE", AssignedAt=now });
             Db.Missions.Add(new Mission { MissionId=1, AssignmentId=1, MissionCode="M1", MissionStatus="NAVIGATING_TO_PICKUP", CreatedAt=now });
             Db.SaveChanges();
+            if (schema != null) Db.Database.ExecuteSqlRaw("SELECT setval(pg_get_serial_sequence('\"Users\"', 'UserID'), (SELECT max(\"UserID\") FROM \"Users\"));");
             Db.StationCheckpoints.AddRange(new() { StationId=1, WarehouseId=1, ArucoId=1 }, new() { StationId=2, WarehouseId=1, ArucoId=2 });
+            Db.OperatorStationAssignments.AddRange(new() { StationId=1, UserId=1, CanPickup=true, CanDelivery=false, AssignedBy=1, UpdatedAt=now },
+                new() { StationId=2, UserId=1, CanPickup=false, CanDelivery=true, AssignedBy=1, UpdatedAt=now });
             Db.SaveChanges();
             Routes.ConfigureTask(1,1,2);
             Assert.True(Routes.ReceiveProgress("R01", new() { Event="READY", ArucoId=0, MapRevision=Nav.GetMap().Revision,

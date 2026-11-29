@@ -2,9 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import { apiClient } from "../api/client";
 import { createPortal } from "react-dom";
 import { useAuth } from "../context/AuthContext";
+import { createRequestId } from "../utils/requestId";
 
 type Profile = { key: string; name: string; isActive: boolean };
-type Operation = { id: string; targetKey: string; state: string; message: string; backupReady: boolean };
+type Operation = { id: string; targetKey: string; state: string; message: string; backupReady: boolean; requestedAt?: string; updatedAt?: string };
 type Status = { shared: boolean; activeKey: string; profiles: Profile[];
   selection?: { available: boolean; blockedReason?: string | null; operation?: Operation | null } };
 const terminal = new Set(["SUCCEEDED", "FAILED", "FAILED_HOLD"]);
@@ -87,13 +88,16 @@ export default function SharedMapNotice({ visible, sceneId, onMapChanged }: { vi
         <p className="sf-muted text-sm mt-1">Each warehouse keeps its own tasks and stations. One warehouse world runs at a time for all users.</p></div>
       <div className="flex flex-wrap gap-2" aria-label="Saved map versions">{data.profiles.map(p => <button key={p.key} type="button"
         className={p.isActive ? "sf-button sf-button-primary" : "sf-button"} aria-pressed={p.isActive}
-        disabled={p.isActive || !canSelect} onClick={() => { setTarget(p); setReason(""); setConfirmed(false); setError(""); requestId.current = crypto.randomUUID(); }}>
+        disabled={p.isActive || !canSelect} onClick={() => { setTarget(p); setReason(""); setConfirmed(false); setError(""); requestId.current = createRequestId(); }}>
         {p.key === "map1" ? "Map 1" : "Map 2"}{p.isActive ? " · Active" : ""}</button>)}</div>
     </div>
     {role !== "admin" && <p className="sf-muted text-xs mt-2">An Administrator can change the shared simulation map.</p>}
     {role === "admin" && blocked && !changing && <p className="sf-notice mt-3" role="status">{blocked}</p>}
     {(changing || operation?.state === "FAILED_HOLD" || operation?.state === "FAILED" || operation?.state === "SUCCEEDED") && <div className="sf-notice mt-3" role="status" aria-live="polite">
-      <strong>{stage[operation!.state] ?? "Changing map"}</strong><span className="block text-sm mt-1">{operation!.message}</span>
+      <strong>{operation!.state === "SUCCEEDED" ? "Last completed map change" : stage[operation!.state] ?? "Changing map"}</strong>
+      {operation!.state === "SUCCEEDED" && <span className="block text-xs mt-1">Historical result. Current robot availability is shown below; this does not mean the robots are online now.
+        {(operation!.updatedAt || operation!.requestedAt) && <> Recorded: {new Date(operation!.updatedAt || operation!.requestedAt!).toLocaleString()}.</>}</span>}
+      <span className="block text-sm mt-1">{operation!.message}</span>
       {operation!.backupReady && <span className="block text-xs mt-1">Database backup verified and retained on the simulation host.</span>}
       {changing && <span className="block text-xs mt-1">Dispatch is locked during the change. {unavailable ? "The server is restarting; progress will resume automatically." : "You can keep this page open."}</span>}
     </div>}

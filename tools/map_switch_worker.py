@@ -43,7 +43,7 @@ def claim(host):
     result = sql('''WITH claimed AS (UPDATE "MapSwitchRequests" r SET "State"='CHECKING',"Message"='Validating the selected world.',"UpdatedAt"=now()
         WHERE r."HostId"=''' + quoted(host) + '''::uuid AND r."State"='REQUESTED'
         AND r."Id"=(SELECT "ActiveRequestId" FROM "MapSwitchControl" WHERE "Id"=1)
-        RETURNING r."Id",r."TargetKey") SELECT json_build_object('id',"Id",'target',"TargetKey") FROM claimed;''')
+        RETURNING r."Id",r."TargetKey",r."Kind",r."PayloadJson") SELECT json_build_object('id',"Id",'target',"TargetKey",'kind',"Kind",'payload',"PayloadJson") FROM claimed;''')
     return json.loads(result) if result else None
 
 
@@ -65,6 +65,19 @@ def verify_world(target, timeout=150):
 
 
 def run_job(job):
+    if job.get('kind') == 'SIMULATION_SETUP':
+        from simulation_demo_worker import run_job as arrange
+        try:
+            arrange(job)
+        except Exception:
+            # arrange records the correct pre-stop/after-stop hold itself.
+            traceback.print_exc()
+            state = sql('SELECT "State" FROM "MapSwitchRequests" WHERE "Id"=' + quoted(job['id']) + '::uuid;')
+            if state not in TERMINAL:
+                # If recording the result failed (e.g. database unavailable),
+                # keep the outer worker's durable failure retry active.
+                raise
+        return
     log = private_dir() / ('map-switch-' + job['id'] + '.log')
     with log.open('w', encoding='utf-8') as output:
         result = subprocess.run([sys.executable, '-u', str(ROOT/'tools/select_aiven_map.py'), job['target'],
@@ -92,11 +105,11 @@ def main():
     args = parser.parse_args(); cfg = read_env()
     if args.verify_recovery:
         rid=str(args.verify_recovery)
-        row=json.loads(sql('''SELECT json_build_object('target',r."TargetKey",'host',r."HostId",'state',r."State",'backup',r."BackupName",'hash',r."BackupSha256",'warehouse',m."WarehouseID")
+        row=json.loads(sql('''SELECT json_build_object('target',r."TargetKey",'kind',r."Kind",'host',r."HostId",'state',r."State",'backup',r."BackupName",'hash',r."BackupSha256",'warehouse',m."WarehouseID")
             FROM "MapSwitchRequests" r JOIN "MapSwitchControl" c ON c."ActiveRequestId"=r."Id"
             JOIN "MapDeploymentProfiles" p ON p."Key"=r."TargetKey" AND p."IsSelected"
             JOIN "MapConfigurations" m ON m."MapID"=p."MapID" WHERE r."Id"='''+quoted(rid)+'::uuid;'))
-        assert row['state']=='FAILED_HOLD' and row['host']==cfg['MAP_SWITCH_HOST_ID'] and row['target']==cfg['AIVEN_MAP_KEY']
+        assert row['kind']=='MAP_SWITCH' and row['state']=='FAILED_HOLD' and row['host']==cfg['MAP_SWITCH_HOST_ID'] and row['target']==cfg['AIVEN_MAP_KEY']
         assert str(row['warehouse'])==cfg['AIVEN_WAREHOUSE_ID']
         archive=(private_dir()/row['backup']).resolve();assert archive.parent==private_dir().resolve()
         assert hashlib.sha256(archive.read_bytes()).hexdigest()==row['hash']
@@ -113,6 +126,10 @@ def main():
             saved = backup('before-web-map-manager-schema')
             sql((ROOT/'Database/20261127_web_map_switch.sql').read_text())
             print('Schema installed after database backup:', saved)
+        if not sql('SELECT to_regclass(\'public."SimulationDemoLayouts"\');'):
+            saved = backup('before-simulation-demo-schema')
+            sql((ROOT/'Database/20261129_simulation_demo_layout.sql').read_text())
+            print('Simulation layout schema installed after database backup:', saved)
         host = cfg.get('MAP_SWITCH_HOST_ID') or str(uuid.uuid4())
         update_env({'MAP_SWITCH_HOST_ID': str(uuid.UUID(host))})
         print('Host identity and queue configured. Safely recreate backend before starting this worker.')

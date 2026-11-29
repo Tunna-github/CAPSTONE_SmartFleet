@@ -24,6 +24,8 @@ public sealed class MissionExecutionService(SmartFleetDbContext db, QrDemoRouteS
     private List<VerificationAttempt>? readAttempts;
     private List<MissionStatusHistory>? readHistory;
     private HashSet<long>? readHeldTasks;
+    private List<OperatorStationAssignment>? readPermissions;
+    private int? permissionUser;
 
     // Called INSIDE the assignment transaction. No robot receives an unpersisted route.
     public static async Task<string> PrepareAsync(SmartFleetDbContext db, QrDemoRouteService routes,
@@ -79,14 +81,30 @@ public sealed class MissionExecutionService(SmartFleetDbContext db, QrDemoRouteS
     }
 
     private IQueryable<MissionExecution> Executions() => db.MissionExecutions
-        .Include(x => x.Mission).ThenInclude(m => m.Assignment).ThenInclude(a => a.Robot);
+        .Include(x => x.Mission).ThenInclude(m => m.Assignment).ThenInclude(a => a.Robot)
+        .Include(x => x.Mission).ThenInclude(m => m.Assignment).ThenInclude(a => a.Task)
+        .Include(x => x.Mission).ThenInclude(m => m.MissionWaypoints);
 
-    public async Task<object?> ViewAsync(long id, CancellationToken ct)
+    // Station IDs are the persisted mission waypoint identities, not a QR label
+    // or a mutable catalog/task field supplied by a browser.
+    private static int? StationFor(MissionExecution e, QrDemoRouteService.MissionView route, string stage) =>
+        e.Mission.MissionWaypoints.SingleOrDefault(w => w.SequenceNumber ==
+            (stage == "PICKUP" ? route.PickupWaypointIndex + 1 : route.Waypoints.Count))?.StationId;
+
+    public async Task<object?> ViewAsync(long id, CancellationToken ct, int? userId = null)
     {
         var e = readExecutions != null ? readExecutions.SingleOrDefault(e => e.MissionId == id) :
             await Executions().AsNoTracking().SingleOrDefaultAsync(e => e.MissionId == id, ct);
         if (e == null) return null;
         var route = ReadRoute(e);
+        if (userId.HasValue && (readPermissions == null || permissionUser != userId)) {
+            readPermissions = await OperatorStationService.Effective(db, userId.Value).AsNoTracking()
+                .Include(a => a.Station).ThenInclude(s => s.Zone).ToListAsync(ct);
+            permissionUser = userId;
+        }
+        var pickupStationId = StationFor(e, route, "PICKUP");
+        var deliveryStationId = StationFor(e, route, "DELIVERY");
+        var warehouseId = e.Mission.Assignment.Task.WarehouseId;
         var verifications = readVerifications?.Where(v => v.MissionId == id).ToList() ??
             await db.DeliveryVerifications.AsNoTracking().Where(v => v.MissionId == id).ToListAsync(ct);
         var attemptRows = readAttempts?.Where(v => v.MissionId == id).ToList() ??
@@ -96,6 +114,11 @@ public sealed class MissionExecutionService(SmartFleetDbContext db, QrDemoRouteS
             await db.MissionStatusHistories.AsNoTracking().Where(h => h.MissionId == id).OrderBy(h => h.ChangedAt).ThenBy(h => h.MissionStatusHistoryId).ToListAsync(ct);
         var held = readHeldTasks?.Contains(e.Mission.Assignment.TaskId) ?? await IsHeld(e.Mission.Assignment.TaskId, ct);
         return new { route.TaskId, route.MissionId, e.Mission.AssignmentId, route.MapRevision, route.RobotCode,
+            WarehouseId = warehouseId, PickupStationId = pickupStationId, DeliveryStationId = deliveryStationId,
+            CanVerifyPickup = userId.HasValue && readPermissions!.Any(a => a.StationId == pickupStationId && a.CanPickup &&
+                a.Station.Zone.WarehouseId == warehouseId && a.Station.StationType is "PICKUP" or "TRANSFER"),
+            CanVerifyDelivery = userId.HasValue && readPermissions!.Any(a => a.StationId == deliveryStationId && a.CanDelivery &&
+                a.Station.Zone.WarehouseId == warehouseId && a.Station.StationType is "DELIVERY" or "TRANSFER"),
             route.StartArUcoId, route.PickupArUcoId, route.DeliveryArUcoId, route.PickupWaypointIndex,
             route.NextWaypointIndex, route.LastReachedArUcoId, route.PickupReached, route.DeliveryReached, route.Waypoints,
             e.Mission.MissionStatus, e.Mission.Assignment.AssignmentStatus,
@@ -112,7 +135,7 @@ public sealed class MissionExecutionService(SmartFleetDbContext db, QrDemoRouteS
             StatusHistory = history.Select(h => new { h.PreviousStatus, h.NewStatus, h.Source, h.ChangedBy, h.Reason, h.ChangedAt }).ToList() };
     }
 
-    public async Task<IReadOnlyList<object>> ViewsAsync(CancellationToken ct)
+    public async Task<IReadOnlyList<object>> ViewsAsync(CancellationToken ct, int? userId = null)
     {
         // Five bounded queries instead of one round-trip per section per mission.
         readExecutions = await Executions().AsNoTracking().OrderByDescending(e => e.Mission.Assignment.AssignmentStatus == "ACTIVE")
@@ -124,7 +147,7 @@ public sealed class MissionExecutionService(SmartFleetDbContext db, QrDemoRouteS
         readHistory = await db.MissionStatusHistories.AsNoTracking().Where(h => ids.Contains(h.MissionId)).OrderBy(h => h.ChangedAt).ThenBy(h => h.MissionStatusHistoryId).ToListAsync(ct);
         readHeldTasks = (await db.TaskInterventions.Where(x => tasks.Contains(x.TaskId) && (x.Paused || x.State != "NORMAL")).Select(x => x.TaskId).ToListAsync(ct)).ToHashSet();
         var result = new List<object>();
-        foreach (var id in ids) if (await ViewAsync(id, ct) is { } item) result.Add(item);
+        foreach (var id in ids) if (await ViewAsync(id, ct, userId) is { } item) result.Add(item);
         return result;
     }
 
@@ -173,14 +196,18 @@ public sealed class MissionExecutionService(SmartFleetDbContext db, QrDemoRouteS
             throw new ArgumentException("Manual verification requires a reason.");
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { userId, request }, Json))));
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        var e = await Executions().SingleOrDefaultAsync(e => e.MissionId == id, ct)
+            ?? throw new KeyNotFoundException("Persisted mission not found.");
+        var route = ReadRoute(e);
+        if (!await OperatorStationService.CanVerifyAsync(db, userId, StationFor(e, route, request.Stage),
+            e.Mission.Assignment.Task.WarehouseId, request.Stage, ct))
+            throw new UnauthorizedAccessException("Only the Operator assigned to this mission's station may confirm this transfer.");
         var previous = await db.VerificationAttempts.SingleOrDefaultAsync(v => v.MissionId == id && v.RequestId == request.RequestId, ct);
         if (previous != null)
         {
             if (previous.RequestHash != hash) throw new InvalidOperationException("Request ID was already used for different verification data.");
             return new(previous.Accepted, previous.Result, true);
         }
-        var e = await Executions().SingleOrDefaultAsync(e => e.MissionId == id, ct)
-            ?? throw new KeyNotFoundException("Persisted mission not found.");
         var a = e.Mission.Assignment;
         if (a.AssignmentStatus != "ACTIVE" || await IsHeld(a.TaskId, ct))
             throw new InvalidOperationException("Mission is inactive or held for safety.");
@@ -199,7 +226,6 @@ public sealed class MissionExecutionService(SmartFleetDbContext db, QrDemoRouteS
         if (request.Type == "QRCODE" && failures >= MaxQrAttempts)
             throw new InvalidOperationException("QR retry limit reached. Investigate and use a reasoned manual verification or Maintenance recovery.");
         var expected = request.Stage == "PICKUP" ? e.ExpectedPickupQr : e.ExpectedDeliveryQr;
-        var route = ReadRoute(e);
         var checkpointId = route.Waypoints[request.Stage == "PICKUP" ? route.PickupWaypointIndex : route.Waypoints.Count - 1].ArucoId;
         var accepted = request.Type == "MANUAL" || MatchesStationQr(request.ScannedQr, expected, checkpointId) &&
             (string.IsNullOrEmpty(e.PackageCode) || request.ScannedPackageCode?.Trim() == e.PackageCode);

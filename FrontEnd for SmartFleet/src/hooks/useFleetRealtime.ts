@@ -58,13 +58,17 @@ export function useFleetRealtime(
     onRobot: (event: RobotUpdated) => void,
     onReconnect: () => Promise<void>,
     onLidar?: (event: RobotLidarUpdated) => void,
+    onMission?: () => void,
+    onAssignments?: () => void,
+    enabled = true,
 ): FleetConnectionStatus {
     const [status, setStatus] = useState<FleetConnectionStatus>("CONNECTING");
 
-    const callbacksRef = useRef({ onBattery, onRobot, onReconnect, onLidar });
-    callbacksRef.current = { onBattery, onRobot, onReconnect, onLidar };
+    const callbacksRef = useRef({ onBattery, onRobot, onReconnect, onLidar, onMission, onAssignments });
+    callbacksRef.current = { onBattery, onRobot, onReconnect, onLidar, onMission, onAssignments };
 
     useEffect(() => {
+        if (!enabled) { setStatus("DISCONNECTED"); return; }
         let disposed = false;
         let retryTimer: ReturnType<typeof setTimeout> | undefined;
         let startPromise: Promise<void> | null = null;
@@ -84,6 +88,10 @@ export function useFleetRealtime(
                 callbacksRef.current.onBattery(event);
             }
         });
+        connection.on("MissionUpdated", () => { if (!disposed) callbacksRef.current.onMission?.(); });
+        connection.on("TaskUpdated", () => { if (!disposed) callbacksRef.current.onMission?.(); });
+        connection.on("StationAssignmentsChanged", () => { if (!disposed) callbacksRef.current.onAssignments?.(); });
+        connection.on("SimulationLayoutChanged", () => { if (!disposed) void callbacksRef.current.onReconnect().catch(() => {}); });
 
         connection.on("RobotUpdated", (event: RobotUpdated) => {
             if (!disposed && event && typeof event.robotId === "number") {
@@ -122,7 +130,10 @@ export function useFleetRealtime(
 
             try {
                 await pending;
-                if (!disposed) setStatus("CONNECTED");
+                if (!disposed) {
+                    setStatus("CONNECTED");
+                    void callbacksRef.current.onReconnect().catch(() => {});
+                }
             } catch (error: unknown) {
                 if (!disposed) {
                     setStatus("DISCONNECTED");
@@ -179,7 +190,7 @@ export function useFleetRealtime(
                 });
             }
         };
-    }, []);
+    }, [enabled]);
 
     return status;
 }

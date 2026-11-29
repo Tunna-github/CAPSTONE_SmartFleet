@@ -14,6 +14,11 @@ optional mode. Physical acceptance is still pending.
 
 ## Local setup
 
+For station-specific Operator accounts on both warehouses/maps, see
+[multi-Operator deployment and testing](docs/station-operators.md). Each transfer
+station has its own responsible account; verification is enforced by the backend
+using the mission's frozen StationId. Generic Operators have no implicit override.
+
 For the current R03 physical demo on Map 1, start with the Vietnamese
 [home test and handoff guide](docs/physical-demo-home-test.md). It covers the
 saved Aiven/Docker configuration, hotspot MQTT, ROS/Jupyter startup, QR6 → QR7,
@@ -167,3 +172,11 @@ not implement this handshake and still needs its separate hardware integration.
 Live tracking, persistent Webots viewer and pickup/delivery handover workflow: [workspace guide](docs/live-tracking-workspace.md).
 
 Task endpoints: both selectors show all saved QR points. The SIM preset enables QR0, QR2–QR8 for both pickup and delivery via TRANSFER stations; QR1 remains visible and transit-only. P1/QR2 and D1/QR7 are examples, not exclusive choices. See [FE-02 scope clarification](docs/warehouse-station-management.md#scope-clarification-any-eligible-qr-can-be-a-task-endpoint).
+
+## Bàn giao ngày 29/11/2026
+
+Xem [thay đổi trong ngày và hướng dẫn cập nhật/chuyển máy chủ](docs/handoff-2026-11-29.md): operator theo trạm cho hai map, nhiều màn hình LAN, demo hybrid và bàn giao khóa điều phối Aiven. Chỉ một backend được điều phối tại một thời điểm; các operator dùng chung địa chỉ web máy chủ.
+
+## Cấu hình demo hỗn hợp
+
+Admin có thể chọn 0/1/2 robot Webots và QR/hướng bắt đầu ngay tại **Live tracking & handover**. Vị trí JetRacer lấy từ camera thật. Xem [hướng dẫn demo hỗn hợp](docs/hybrid-demo-setup.md).

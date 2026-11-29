@@ -9,15 +9,17 @@ namespace SmartFleetBE.Controllers;
 
 [ApiController, Authorize(Roles = AppRoles.AdminOrWarehouseOperator + "," + AppRoles.MaintenanceTechnician)]
 [Route("api/v1/missions")]
+[ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
 public sealed class MissionsController(MissionExecutionService service, FleetRealtimePublisher realtime,
     SmartFleetDbContext db, ILogger<MissionsController> logger) : ControllerBase
 {
     [HttpGet]
-    public async Task<IActionResult> List(CancellationToken ct) => Ok(await service.ViewsAsync(ct));
+    public async Task<IActionResult> List(CancellationToken ct) => Ok(await service.ViewsAsync(ct,
+        int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!)));
 
     [HttpGet("{id:long}")]
     public async Task<IActionResult> Get(long id, CancellationToken ct) =>
-        await service.ViewAsync(id, ct) is { } mission ? Ok(mission) : NotFound(new { message = "Persisted mission not found." });
+        await service.ViewAsync(id, ct, int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!)) is { } mission ? Ok(mission) : NotFound(new { message = "Persisted mission not found." });
 
     [HttpPost("{id:long}/verifications"), Authorize(Roles = AppRoles.WarehouseOperator)]
     public async Task<IActionResult> Verify(long id, VerificationRequest request, CancellationToken ct)
@@ -31,6 +33,7 @@ public sealed class MissionsController(MissionExecutionService service, FleetRea
             return result.Accepted ? Ok(result) : UnprocessableEntity(result);
         }
         catch (ArgumentException ex) { return BadRequest(new { message = ex.Message }); }
+        catch (UnauthorizedAccessException ex) { return StatusCode(403, new { message = ex.Message }); }
         catch (KeyNotFoundException ex) { return NotFound(new { message = ex.Message }); }
         catch (InvalidOperationException ex) { return Conflict(new { message = ex.Message }); }
         catch (Exception ex) when (MissionExecutionService.IsConflict(ex))

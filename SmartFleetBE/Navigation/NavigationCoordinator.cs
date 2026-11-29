@@ -180,6 +180,27 @@ public sealed class NavigationCoordinator
         }
     }
 
+    // Host-confirmed stopped Webots only. Caller must validate registry type,
+    // scene gate and idle DB state; this method never acts on a physical identity.
+    public bool CanRemoveStoppedSimulation(string code)
+    {
+        lock(_gate) return !_intersections.Values.Any(t=>string.Equals(t.ActiveRobotCode,code,StringComparison.OrdinalIgnoreCase));
+    }
+
+    public void RemoveStoppedSimulationOccupancy(string code)
+    {
+        if(code is not ("R01" or "R02")) throw new InvalidOperationException("Only commissioned simulation identities may be reset.");
+        lock(_gate) {
+            if(!CanRemoveStoppedSimulation(code)) throw new InvalidOperationException("Simulation owns an intersection; recover it before placement.");
+            foreach(var traffic in _intersections.Values) {
+                traffic.Waiting.Remove(code);
+                if(traffic.Waiting.Count==0) traffic.QueueOpenedAtUtc=DateTime.MinValue;
+            }
+            _robots.Remove(code); _sequence.Remove(code); _stored.RobotOccupancies.Remove(code);
+            SaveLocked();
+        }
+    }
+
     public WarehouseMapDocument GetMap()
     {
         lock (_gate) return CopyMap(_stored.Map!);

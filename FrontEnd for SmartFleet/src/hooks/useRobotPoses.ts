@@ -38,6 +38,12 @@ export default function useRobotPoses(revision: number | null) {
             } catch { /* retain last measured position and let its freshness expire */ }
         }
         connection.on("RobotPoseUpdated", receive);
+        connection.on("SimulationLayoutChanged", () => {
+            if (!disposed) {
+                setPoses(old => Object.fromEntries(Object.entries(old).filter(([, p]) => p.source !== "SIMULATION_GROUND_TRUTH")));
+                void snapshot();
+            }
+        });
         connection.on("RobotTelemetryUpdated", (event: {robotCode: string; encoderDistanceM: number | null; receivedAt: string}) => {
             if (!disposed && Number.isFinite(event.encoderDistanceM) && event.encoderDistanceM! >= 0)
                 setTelemetry(old => ({...old, [event.robotCode]: {encoderDistanceM: event.encoderDistanceM!, receivedAt: event.receivedAt}}));

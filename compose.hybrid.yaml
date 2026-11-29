@@ -1,0 +1,9 @@
+# Load after compose.physical-line.yaml to keep physical R03 and enable the
+# shared Webots R01/R02 world. This does not move or rename physical devices.
+services:
+  backend:
+    environment:
+      Simulation__Enabled: 'true'
+      Dispatch__AllowMixedRobotTypes: 'true'
+  webots:
+    profiles: !reset []

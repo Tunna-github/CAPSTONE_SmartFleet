@@ -76,8 +76,11 @@ INSERT INTO "SystemAuditLogs" ("UserID","ActionCategory","ActionName","EntityTyp
 SELECT ''' + str(int(actor)) + ''','SIMULATION','RELOCATE_VIRTUAL_FLEET','Robot',r."RobotID"::text,
  json_build_object('fromWarehouse',r."WarehouseID",'toWarehouse',''' + str(target_warehouse) + ''')::text
 FROM "Robots" r WHERE r."RobotCode" IN ('R01','R02') AND r."WarehouseID"<>''' + str(target_warehouse) + ''';
-UPDATE "Robots" SET "WarehouseID"=''' + str(target_warehouse) + ''',"RegistryRevision"="RegistryRevision"+1
- WHERE "RobotCode" IN ('R01','R02') AND "WarehouseID"<>''' + str(target_warehouse) + ''';
+UPDATE "Robots" SET "WarehouseID"=''' + str(target_warehouse) + ''',"IsActive"=true,"RegistryRevision"="RegistryRevision"+1
+ WHERE "RobotCode" IN ('R01','R02');
+-- A full warehouse/world change creates a fresh simulator volume with both
+-- commissioned virtual robots. Retain old setup history, mark it unapplied.
+UPDATE "SimulationDemoLayouts" SET "AppliedAt"=NULL WHERE "MapKey"=''' + quoted(target) + ''';
 UPDATE "MapDeploymentProfiles" SET "IsSelected"=false WHERE "IsSelected";
 UPDATE "MapDeploymentProfiles" SET "IsSelected"=true WHERE "Key"=''' + quoted(target) + ''';
 INSERT INTO "SystemAuditLogs" ("UserID","ActionCategory","ActionName","EntityType","EntityID","Description")

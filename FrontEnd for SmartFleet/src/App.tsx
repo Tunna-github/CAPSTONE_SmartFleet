@@ -21,6 +21,8 @@ import { TasksPage } from "./pages/TasksPage"
 import { AdminDashboard } from "./pages/AdminDashboard"
 import RobotRegistryPage from "./pages/RobotRegistryPage"
 import AnalyticsPage from "./pages/AnalyticsPage"
+import MyStationsPage from "./pages/MyStationsPage"
+import StationOperatorsPage from "./pages/StationOperatorsPage"
 
 import WarehouseMapsPage from "./pages/WarehouseMapsPage"
 import QrMissionMonitorPage from "./pages/QrMissionMonitorPage"
@@ -175,6 +177,7 @@ export default function App() {
                   <Route path="/dashboard" element={<OperatorDashboard />} />
 
                   <Route path="/dashboard/tasks" element={<TasksPage />} />
+                  <Route path="/dashboard/my-stations" element={<MyStationsPage />} />
 
                 </Route>
 
@@ -223,6 +226,7 @@ export default function App() {
                   />
 
                   <Route path="/admin/maps" element={<WarehouseMapsPage />} />
+                  <Route path="/admin/station-operators" element={<StationOperatorsPage />} />
                   <Route path="/admin/qr-missions" element={<QrMissionMonitorPage />} />
                   <Route path="/admin/navigation" element={<NavigationTrafficPage />} />
                 </Route>
