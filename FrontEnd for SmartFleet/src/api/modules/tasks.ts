@@ -78,6 +78,8 @@ export interface TransportTaskDetails {
 }
 
 export interface AvailableRobot {
+    canAssignWhenClear?: boolean;
+    assignWhenClearPending?: boolean;
     energyEstimate?: import("./energy").EnergyEstimate | null;
     isEligible: boolean;
     ineligibilityReason: string | null;
@@ -248,6 +250,8 @@ function normalizeAvailableRobot(
     return {
         energyEstimate: item.energyEstimate as import("./energy").EnergyEstimate | null | undefined,
         isEligible: item.isEligible === true,
+        canAssignWhenClear: item.canAssignWhenClear === true,
+        assignWhenClearPending: item.assignWhenClearPending === true,
         ineligibilityReason: typeof item.ineligibilityReason === "string" ? item.ineligibilityReason : null,
         robotId:
             typeof item.robotId === "number"
@@ -417,6 +421,7 @@ export async function getAvailableRobotsForTask(
 // =====================================================
 
 export interface ManualAssignTaskResponse {
+    deferred?: boolean;
     taskId: number;
     taskTrackingCode: string | null;
     robotId: number;
@@ -435,14 +440,19 @@ export interface ManualAssignTaskResponse {
 
 export async function assignRobotToTask(
     taskId: number | string,
-    robotId: number
+    robotId: number,
+    assignWhenClear = false
 ): Promise<ManualAssignTaskResponse> {
     const { data } = await apiClient.post<
         ApiResult<ManualAssignTaskResponse>
     >(
         ENDPOINTS.transportTasks.assign(taskId),
-        { robotId }
+        assignWhenClear ? { robotId, assignWhenClear } : { robotId }
     );
 
     return unwrapApiResponse(data);
+}
+
+export async function cancelDeferredAssignment(taskId: number | string): Promise<void> {
+    await apiClient.delete(`/api/v1/transport-tasks/${taskId}/deferred-assignment`);
 }

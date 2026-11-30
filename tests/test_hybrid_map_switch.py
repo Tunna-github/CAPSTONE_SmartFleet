@@ -16,6 +16,21 @@ from select_aiven_map import select_sql
 
 
 class RuntimeTests(unittest.TestCase):
+    def test_map2_starts_all_four_robots_at_distinct_charging_bays(self):
+        sys.path.insert(0, str(ROOT/'simulation/controllers/smartfleet_observer'))
+        from demo_layout import placements
+        manifest = json.loads((ROOT/'simulation/config/dual-lane-manifest.json').read_text())
+        layout = starting_layout(manifest, {'revision': 9}, {}, 1, 'map2')
+        self.assertEqual({'R01':67, 'R02':68, 'R04':69, 'R05':70},
+                         {r['robotCode']:r['arucoId'] for r in layout['request']['robots']})
+        self.assertEqual(4, len(placements(layout, manifest)))
+        del layout['placementKind']
+        with self.assertRaises(ValueError):
+            placements(layout, manifest)
+        with self.assertRaises(RuntimeError):
+            starting_layout(manifest, {'revision': 9},
+                            {'qr-demo-state.json':{'robotPositions':{'R06':68}}}, 1, 'map2')
+
     def test_physical_checkpoint_and_configuration_survive_virtual_cleanup(self):
         data={'navigation-state.json':{'robotOccupancies':{'R01':{'currentArUcoId':0},'R03':{'currentArUcoId':6}},
             'robotConfigs':{'R03':{'normalSpeed':0.1}},'intersectionLocks':[]},

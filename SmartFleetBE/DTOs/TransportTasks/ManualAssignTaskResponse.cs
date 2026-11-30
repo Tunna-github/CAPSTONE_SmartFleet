@@ -11,6 +11,7 @@ public sealed class ManualAssignTaskResponse
     public string RobotCode { get; set; } = string.Empty;
 
     public long AssignmentId { get; set; }
+    public bool Deferred { get; set; }
 
     public long MissionId { get; set; }
 

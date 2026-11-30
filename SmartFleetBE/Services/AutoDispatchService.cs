@@ -232,11 +232,13 @@ public sealed class AutoDispatchService(
                 var routes = configuration.GetValue<bool>("DemoRoute:Enabled")
                     ? scope.ServiceProvider.GetService<QrDemoRouteService>() : null;
                 if (routes != null && await TaskLocationPolicy.SynchronizeRouteAsync(db, taskId, routes, cancellationToken) != null) return false;
+                var reservations = routes != null ? await DispatchStationAvailability.Reservations(db, task, cancellationToken) : [];
                 var energy=new EnergyPlanningService(db,configuration,routes);
                 Robot? robot=null; TaskEnergyEstimate? energyEstimate=null;
                 foreach(var candidate in candidates) {
                     if(configuration.GetValue<bool>("DemoRoute:Enabled") &&
-                        (routes==null || !routes.CanDispatchTask(taskId,candidate.RobotCode,out _,task.WarehouseId)))continue;
+                        (routes==null || DispatchStationAvailability.BlockReason(routes, task, candidate.RobotCode, reservations) != null ||
+                         !routes.CanDispatchTask(taskId,candidate.RobotCode,out _,task.WarehouseId)))continue;
                     var estimate=await energy.Estimate(task,candidate,cancellationToken);
                     if(energy.Blocks(candidate,estimate)) { await energy.Alert(task,candidate,estimate,cancellationToken);continue; }
                     robot=candidate;energyEstimate=estimate;break;

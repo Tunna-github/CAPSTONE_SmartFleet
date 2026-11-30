@@ -132,6 +132,11 @@ public sealed class TaskDispatchService : ITaskDispatchService
         var robots = new List<AvailableRobotResponse>();
         var energy = new EnergyPlanningService(_db,_configuration,_routes);
         var fleetMode=await DemoFleetModePolicy.Read(_db,_configuration,cancellationToken);
+        var navigationEnabled = _configuration.GetValue<bool>("DemoRoute:Enabled");
+        var reservations = navigationEnabled && _routes != null && mappingError == null
+            ? await DispatchStationAvailability.Reservations(_db, task, cancellationToken) : [];
+        var pending = includeIneligible && navigationEnabled
+            ? await _db.DeferredManualAssignments.AsNoTracking().SingleOrDefaultAsync(x => x.TaskId == taskId, cancellationToken) : null;
         foreach (var robot in allRobots)
         {
             var reasons = new List<string>();
@@ -143,10 +148,14 @@ public sealed class TaskDispatchService : ITaskDispatchService
             if (robot.ConnectionStatus != "ONLINE") reasons.Add("Robot OFFLINE");
             if (robot.OperationalStatus != "AVAILABLE") reasons.Add($"Robot status: {robot.OperationalStatus}");
             if (!RobotPresencePolicy.IsFresh(robot, now, _configuration)) reasons.Add("Heartbeat/telemetry missing or stale");
-            if (_configuration.GetValue<bool>("DemoRoute:Enabled"))
+            string? stationBlock = null;
+            if (navigationEnabled)
             {
+                if (_routes != null && mappingError == null)
+                    stationBlock = DispatchStationAvailability.BlockReason(_routes, task, robot.RobotCode, reservations);
                 var routeReason = "Camera/IMU localization is unavailable.";
-                if (_routes == null || !_routes.CanDispatchTask(taskId, robot.RobotCode, out routeReason, task.WarehouseId))
+                if (_routes == null || !_routes.CanDispatchTask(taskId, robot.RobotCode, out routeReason, task.WarehouseId,
+                        ignoreOccupancyForPreview: stationBlock != null))
                     reasons.Add(routeReason);
             }
             if (robot.BatteryPercent == null || robot.BatteryPercent < MinimumBatteryPercent) reasons.Add("Battery must be at least 20%");
@@ -156,7 +165,10 @@ public sealed class TaskDispatchService : ITaskDispatchService
             if (maintenance.Contains(robot.RobotId)) reasons.Add("Maintenance scheduled or in progress");
             if (incidents.Contains(robot.RobotId)) reasons.Add("Unresolved serious incident");
             var estimate=await energy.Estimate(task,robot,cancellationToken);
-            if(energy.Blocks(robot,estimate))reasons.Add(estimate!.Reason);
+            if (stationBlock == null && energy.Blocks(robot, estimate)) reasons.Add(estimate!.Reason);
+            var canDefer = reasons.Count == 0 && stationBlock != null &&
+                task.DispatchMode == "MANUAL" && task.TaskStatus == TransportTaskStatuses.Queued;
+            if (stationBlock != null) reasons.Insert(0, stationBlock);
             var eligible = reasons.Count == 0;
             if (!includeIneligible && !eligible) continue;
             robots.Add(new AvailableRobotResponse {
@@ -164,6 +176,8 @@ public sealed class TaskDispatchService : ITaskDispatchService
                 BatteryPercent = robot.BatteryPercent, ConnectionStatus = robot.ConnectionStatus,
                 EnergyEstimate = estimate,
                 OperationalStatus = robot.OperationalStatus, IsEligible = eligible,
+                CanAssignWhenClear = canDefer,
+                AssignWhenClearPending = pending?.RobotId == robot.RobotId && pending.Matches(task),
                 IneligibilityReason = eligible ? null : string.Join("; ", reasons),
                 LastHeartbeatTime = robot.LastHeartbeatTime, LastTelemetryTime = robot.LastTelemetryTime
             });
@@ -188,7 +202,23 @@ public sealed class TaskDispatchService : ITaskDispatchService
             long taskId,
             int robotId,
             int operatorUserId,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default) =>
+        await AssignWithRetry(taskId, robotId, operatorUserId, cancellationToken);
+
+    public Task<TransportTaskServiceResult<ManualAssignTaskResponse>> QueueManualAssignmentAsync(
+        long taskId, int robotId, int operatorUserId, CancellationToken ct = default) =>
+        AssignWithRetry(taskId, robotId, operatorUserId, ct, defer: true);
+
+    public Task<TransportTaskServiceResult<ManualAssignTaskResponse>> DispatchDeferredAsync(
+        DeferredManualAssignment request, CancellationToken ct) =>
+        AssignWithRetry(request.TaskId, request.RobotId, request.RequestedBy, ct, expectedRequest: request.RequestId);
+
+    public async Task<bool> CancelDeferredManualAssignmentAsync(long taskId, CancellationToken ct = default) =>
+        await _db.DeferredManualAssignments.Where(p => p.TaskId == taskId).ExecuteDeleteAsync(ct) > 0;
+
+    private async Task<TransportTaskServiceResult<ManualAssignTaskResponse>> AssignWithRetry(
+        long taskId, int robotId, int operatorUserId, CancellationToken cancellationToken,
+        bool defer = false, Guid? expectedRequest = null)
     {
         const int maxAttempts = 5;
         for (int attempt = 1; attempt <= maxAttempts; attempt++)
@@ -196,7 +226,7 @@ public sealed class TaskDispatchService : ITaskDispatchService
             try
             {
                 return await AssignManualCoreAsync(
-                    taskId, robotId, operatorUserId, cancellationToken);
+                    taskId, robotId, operatorUserId, cancellationToken, defer, expectedRequest);
             }
             catch (Exception ex) when (
                 !cancellationToken.IsCancellationRequested &&
@@ -253,7 +283,7 @@ public sealed class TaskDispatchService : ITaskDispatchService
             long taskId,
             int robotId,
             int operatorUserId,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken, bool defer, Guid? expectedRequest)
     {
         await using var transaction =
             await _db.Database.BeginTransactionAsync(
@@ -277,6 +307,16 @@ public sealed class TaskDispatchService : ITaskDispatchService
             return TransportTaskServiceResult<ManualAssignTaskResponse>
                 .NotFound($"Task {taskId} was not found.");
         }
+        var navigationEnabled = _configuration.GetValue<bool>("DemoRoute:Enabled");
+        var pending = navigationEnabled || defer || expectedRequest.HasValue
+            ? await _db.DeferredManualAssignments.SingleOrDefaultAsync(p => p.TaskId == taskId, cancellationToken) : null;
+        if (defer && (!navigationEnabled || task.TaskStatus != TransportTaskStatuses.Queued || task.DispatchMode != "MANUAL"))
+            return TransportTaskServiceResult<ManualAssignTaskResponse>.Conflict("Assign when clear requires a queued MANUAL task on a navigation map.");
+        if (expectedRequest.HasValue && (pending == null || pending.RequestId != expectedRequest ||
+            !pending.Matches(task) || task.TaskStatus != TransportTaskStatuses.Queued ||
+            !await _db.UserRoles.AnyAsync(ur => ur.UserId == operatorUserId && ur.User.IsActive &&
+                ur.Role.RoleName == AppRoles.WarehouseOperator, cancellationToken)))
+            return TransportTaskServiceResult<ManualAssignTaskResponse>.Conflict("The waiting assignment is no longer valid.");
         if (!await TaskLocationPolicy.IsValidAsync(_db, taskId, cancellationToken))
             return TransportTaskServiceResult<ManualAssignTaskResponse>
                 .Conflict("Warehouse, zones or pickup/delivery stations are invalid or inactive.");
@@ -353,10 +393,19 @@ public sealed class TaskDispatchService : ITaskDispatchService
         if (await _db.StationBerths.AnyAsync(b => b.RobotId == robotId, cancellationToken) &&
             !(_configuration.GetValue<bool>("Charging:Enabled") && await _db.ChargingJobs.AnyAsync(j => j.RobotId == robotId && j.State == "READY", cancellationToken)))
             return TransportTaskServiceResult<ManualAssignTaskResponse>.Conflict("Release robot berth reservation before dispatch.");
-        if (_configuration.GetValue<bool>("DemoRoute:Enabled"))
+        string? stationBlock = null;
+        if (navigationEnabled)
         {
             var reason = "Camera/IMU localization is unavailable.";
-            if (_routes == null || !_routes.CanDispatchTask(taskId, robot.RobotCode, out reason, task.WarehouseId))
+            if (_routes != null)
+            {
+                var reservations = await DispatchStationAvailability.Reservations(_db, task, cancellationToken);
+                stationBlock = DispatchStationAvailability.BlockReason(_routes, task, robot.RobotCode, reservations);
+            }
+            if (!defer && stationBlock != null)
+                return TransportTaskServiceResult<ManualAssignTaskResponse>.Conflict(stationBlock);
+            if (_routes == null || !_routes.CanDispatchTask(taskId, robot.RobotCode, out reason, task.WarehouseId,
+                    ignoreOccupancyForPreview: defer && stationBlock != null))
                 return TransportTaskServiceResult<ManualAssignTaskResponse>.Conflict(reason);
         }
 
@@ -406,7 +455,7 @@ public sealed class TaskDispatchService : ITaskDispatchService
 
         var energy = new EnergyPlanningService(_db,_configuration,_routes);
         var energyEstimate=await energy.Estimate(task,robot,cancellationToken);
-        if(energy.Blocks(robot,energyEstimate)) {
+        if(stationBlock == null && energy.Blocks(robot,energyEstimate)) {
             await energy.Alert(task,robot,energyEstimate,cancellationToken);
             await _db.SaveChangesAsync(cancellationToken); await transaction.CommitAsync(cancellationToken);
             return TransportTaskServiceResult<ManualAssignTaskResponse>.Conflict(energyEstimate!.Reason);
@@ -476,6 +525,30 @@ public sealed class TaskDispatchService : ITaskDispatchService
         }
 
         var now = DateTime.UtcNow;
+        if (defer)
+        {
+            if (pending == null)
+            {
+                pending = new DeferredManualAssignment { TaskId = taskId };
+                _db.DeferredManualAssignments.Add(pending);
+            }
+            pending.RequestId = Guid.NewGuid();
+            pending.RobotId = robotId;
+            pending.RequestedBy = operatorUserId;
+            pending.PickupStationId = task.PickupStationId;
+            pending.DeliveryStationId = task.DeliveryStationId;
+            pending.QueuedAt = task.QueuedAt;
+            pending.RequestedAt = now;
+            await _db.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            return TransportTaskServiceResult<ManualAssignTaskResponse>.Success(new()
+            {
+                TaskId = taskId, TaskTrackingCode = task.TaskTrackingCode, RobotId = robotId,
+                RobotCode = robot.RobotCode, TaskStatus = task.TaskStatus, RobotStatus = robot.OperationalStatus,
+                Deferred = true, Message = stationBlock ?? "Waiting assignment saved."
+            });
+        }
+        if (pending != null) _db.DeferredManualAssignments.Remove(pending);
 
         // STEP 9: CREATE MANUAL ASSIGNMENT
 

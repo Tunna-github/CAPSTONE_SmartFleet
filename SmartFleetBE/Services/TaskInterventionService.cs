@@ -205,6 +205,11 @@ public sealed class TaskInterventionService(SmartFleetDbContext db,
                     if (task.TaskStatus is not ("PENDING" or "QUEUED" or "CRITICAL"))
                         throw new InvalidOperationException("Operational task requires Maintenance recovery.");
                     control.State = "CANCELLED_HOME";
+                    if (configuration.GetValue<bool>("DemoRoute:Enabled"))
+                    {
+                        var waiting = await db.DeferredManualAssignments.FindAsync([taskId], ct);
+                        if (waiting != null) db.DeferredManualAssignments.Remove(waiting);
+                    }
                 }
                 CancelTask(task, request.Reason.Trim(), userId, now);
                 break;

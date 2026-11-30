@@ -97,6 +97,76 @@ public sealed class BusinessRegressionTests
     }
 
     [Theory]
+    [InlineData(1, "Pickup")]
+    [InlineData(2, "Delivery")]
+    public async Task DeferredManualAssignmentWaitsForStationAndOriginallySelectedRobot(int occupied, string stage)
+    {
+        using var f = new Fixture();
+        f.Config["DemoRoute:Enabled"] = "true";
+        var map = f.Navigation.GetMap();
+        for (var qr = 0; qr < 4; qr++)
+            map.Cells[0][qr] = new() { Type = "qr", Label = $"QR{qr}", ArucoId = qr,
+                MarkerYawDeg = 0, MarkerSizeM = .04 };
+        map.Links.AddRange([["QR0", "QR1"], ["QR1", "QR2"], ["QR2", "QR3"]]);
+        Assert.True(f.Navigation.ReplaceMap(map).Success);
+        foreach (var station in f.Db.Stations.ToList())
+        {
+            station.QrCodePayload = $"QR{station.StationId}";
+            f.Db.StationCheckpoints.Add(new() { StationId = station.StationId, WarehouseId = 1, ArucoId = station.StationId });
+        }
+        f.Db.UserRoles.Add(new() {
+            User = new() { UserId = 42, IsActive = true },
+            Role = new() { RoleId = 1, RoleName = AppRoles.WarehouseOperator }
+        });
+        await f.Db.SaveChangesAsync();
+        Assert.True(f.Routes.ReceiveProgress("R01", new() { Event = "READY", ArucoId = 0,
+            MapRevision = f.Navigation.GetMap().Revision, LocalizationSource = "ARUCO_IMU",
+            HeadingDeg = 0, ReprojectionErrorPx = 0.1, StableFrames = 5 }).Accepted);
+        f.Navigation.RecordCameraCheckpoint("R02", occupied);
+        var dispatch = new TaskDispatchService(f.Db, f.Config, NullLogger<TaskDispatchService>.Instance, f.Routes);
+        var robot = Assert.Single((await dispatch.GetAvailableRobotsAsync(1, includeIneligible: true)).Value!);
+        Assert.True(robot.CanAssignWhenClear);
+        Assert.False(robot.IsEligible);
+        Assert.Equal($"{stage} QR{occupied} occupied by R02.", robot.IneligibilityReason);
+
+        var queued = await dispatch.QueueManualAssignmentAsync(1, 1, 42);
+        Assert.True(queued.Value!.Deferred);
+        Assert.Equal("QUEUED", f.Db.TransportTasks.Single().TaskStatus);
+        Assert.Empty(f.Db.TaskAssignments);
+        Assert.Empty(f.Db.RobotCommandOutbox);
+        var pending = await f.Db.DeferredManualAssignments.AsNoTracking().SingleAsync();
+        Assert.Equal(TransportTaskResultStatus.Conflict, (await dispatch.DispatchDeferredAsync(pending, default)).Status);
+
+        f.Navigation.RecordCameraCheckpoint("R02", 3);
+        var selected = f.Db.Robots.Single();
+        var other = new Robot { RobotId = 2, RobotCode = "R02", WarehouseId = 1 };
+        var active = new TaskAssignment { Robot = other, AssignmentStatus = "ACTIVE",
+            Task = new TransportTask { TaskId = 2, WarehouseId = 1, PickupStationId = 1,
+                DeliveryStationId = 2, TaskStatus = "EXECUTING" } };
+        f.Db.TaskAssignments.Add(active);
+        await f.Db.SaveChangesAsync();
+        var reserved = await dispatch.DispatchDeferredAsync(pending, default);
+        Assert.Equal(TransportTaskResultStatus.Conflict, reserved.Status);
+        Assert.Contains("reserved by R02", reserved.Error);
+
+        active.AssignmentStatus = "COMPLETED";
+        selected.OperationalStatus = "BUSY";
+        await f.Db.SaveChangesAsync();
+        Assert.Equal(TransportTaskResultStatus.Conflict, (await dispatch.DispatchDeferredAsync(pending, default)).Status);
+        selected.OperationalStatus = "AVAILABLE";
+        await f.Db.SaveChangesAsync();
+
+        Assert.Equal(TransportTaskResultStatus.Success, (await dispatch.DispatchDeferredAsync(pending, default)).Status);
+        Assert.Empty(f.Db.DeferredManualAssignments);
+        var assignment = Assert.Single(f.Db.TaskAssignments.Where(a => a.TaskId == 1));
+        Assert.Equal(1, assignment.RobotId);
+        Assert.Equal(42, assignment.AssignedBy);
+        Assert.Single(f.Db.RobotCommandOutbox);
+        Assert.Equal(TransportTaskResultStatus.Conflict, (await dispatch.DispatchDeferredAsync(pending, default)).Status);
+        Assert.Single(f.Db.TaskAssignments.Where(a => a.TaskId == 1));
+    }
+
+    [Theory]
     [InlineData(true,"SIMULATION",true)]
     [InlineData(true,"PHYSICAL",false)]
     [InlineData(false,"PHYSICAL",true)]

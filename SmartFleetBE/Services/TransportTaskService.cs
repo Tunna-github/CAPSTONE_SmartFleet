@@ -381,7 +381,12 @@ public sealed class TransportTaskService : ITransportTaskService
         task.PayloadWeightKg = request.PayloadWeightKg;
         task.ScheduledTime = NormalizeUtc(request.ScheduledTime);
 
-        try { await _repository.SaveChangesAsync(cancellationToken); }
+        try
+        {
+            if (_configuration.GetValue<bool>("DemoRoute:Enabled"))
+                await _repository.RemoveDeferredAssignmentAsync(taskId, cancellationToken);
+            await _repository.SaveChangesAsync(cancellationToken);
+        }
         catch (DbUpdateConcurrencyException)
         {
             return TransportTaskServiceResult<TransportTaskResponse>

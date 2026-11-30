@@ -47,10 +47,14 @@ def claim(host):
     return json.loads(result) if result else None
 
 
-def verify_world(target, timeout=150):
+def verify_world(target, timeout=150, verify_charging_starts=False):
     cfg = read_env(); deadline = time.monotonic() + timeout
     manifest=json.loads((ROOT / ('simulation/config/dual-lane-manifest.json' if target=='map2' else 'simulation/config/scene-manifest.json')).read_text())
     codes={r['code'] for r in manifest['robots']}
+    starts = {}
+    if target == 'map2' and verify_charging_starts:
+        bays = sorted(a['arucoId'] for a in manifest['anchors'] if a.get('operationalRole') == 'CHARGING')
+        starts = dict(zip((r['code'] for r in manifest['robots']), bays))
     expected_scene = 'smartfleet-dual-lane-r2025a-v2' if target == 'map2' else 'smartfleet-demo-r2025a-v1'
     while time.monotonic() < deadline:
         try:
@@ -59,11 +63,12 @@ def verify_world(target, timeout=150):
             positions = api('/api/v1/demo-routing/robots/positions', token)
             poses = api('/api/v1/simulation/poses', token)['poses']
             if (scene['mapCompatible'] and scene['sceneId'] == expected_scene and scene.get('streamReady') and
-                all(code in positions for code in codes) and {p['robotCode'] for p in poses} >= codes):
+                all(code in positions for code in codes) and {p['robotCode'] for p in poses} >= codes and
+                all(positions.get(code) == qr for code, qr in starts.items())):
                 return
         except Exception: pass
         time.sleep(2)
-    raise RuntimeError('New world did not report fresh camera localization for both demo robots')
+    raise RuntimeError('New world did not verify all simulation robot starting checkpoints')
 
 
 def run_job(job):
@@ -86,7 +91,7 @@ def run_job(job):
             '--request-id', job['id']], cwd=ROOT, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT)
     if result.returncode == 0:
         try:
-            verify_world(job['target'])
+            verify_world(job['target'], verify_charging_starts=True)
             finish(job['id'], 'SUCCEEDED', 'Map and Webots world changed. All commissioned simulation robots localized; dispatch is enabled.')
             return
         except Exception: pass

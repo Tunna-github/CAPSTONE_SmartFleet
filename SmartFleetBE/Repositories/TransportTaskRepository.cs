@@ -134,6 +134,12 @@ public sealed class TransportTaskRepository : ITransportTaskRepository
         return _dbContext.SaveChangesAsync(cancellationToken);
     }
 
+    public async Task RemoveDeferredAssignmentAsync(long taskId, CancellationToken ct)
+    {
+        var request = await _dbContext.DeferredManualAssignments.FindAsync([taskId], ct);
+        if (request != null) _dbContext.DeferredManualAssignments.Remove(request);
+    }
+
     private IQueryable<TransportTask> BaseQuery(bool asNoTracking)
     {
         IQueryable<TransportTask> query = _dbContext.TransportTasks

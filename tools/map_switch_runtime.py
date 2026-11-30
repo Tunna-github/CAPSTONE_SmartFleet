@@ -118,9 +118,19 @@ def starting_layout(manifest, map_document, retained, warehouse, target):
             occupied.add(o['currentArUcoId'])
             if o.get('nextArUcoId') is not None: occupied.add(o['nextArUcoId'])
     occupied.update(qr for code, qr in retained.get('qr-demo-state.json', {}).get('robotPositions', {}).items() if code not in CODES)
+    codes = [r['code'] for r in manifest['robots']]
+    if target == 'map2':
+        bays = sorted(a['arucoId'] for a in manifest['anchors'] if a.get('operationalRole') == 'CHARGING')
+        if len(bays) != len(codes) or occupied.intersection(bays) or set(bays).intersection(manifest['intersections']):
+            raise RuntimeError('Map 2 requires one unoccupied charging bay per simulation robot')
+        # The four bay exits face +world X (heading 180 on this map).
+        slots = [dict(robotCode=code, enabled=True, arucoId=qr, headingDeg=180)
+                 for code, qr in zip(codes, bays)]
+        return dict(sceneId=manifest['sceneId'], worldSha256=manifest['worldSha256'], warehouseId=warehouse,
+                    mapRevision=map_document['revision'], placementKind='MAP2_CHARGING_START',
+                    request=dict(expectedMapKey=target, expectedMapRevision=map_document['revision'], robots=slots))
     candidates = sorted(a['arucoId'] for a in manifest['anchors'] if a['arucoId'] not in occupied
                         and a['arucoId'] not in manifest['intersections'] and a.get('operationalRole') != 'CHARGING')
-    codes=[r['code'] for r in manifest['robots']]
     if len(candidates) < len(codes):
         raise RuntimeError('Not enough unoccupied start checkpoints; physical reservations retained')
     return dict(sceneId=manifest['sceneId'], worldSha256=manifest['worldSha256'], warehouseId=warehouse,
