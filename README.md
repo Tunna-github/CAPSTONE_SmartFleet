@@ -190,6 +190,8 @@ Xem [thay đổi trong ngày và hướng dẫn cập nhật/chuyển máy chủ
 
 Map 1 có ba chế độ **Simulation only / Physical only / Hybrid**, tối đa hai robot ảo R01/R02 và đăng ký xe thật riêng. Map 2 chỉ mô phỏng, có R01/R02/R04/R05 và bốn bay sạc. Vị trí JetRacer lấy từ camera thật và giữ tại Map 1 khi chuyển world. Xem [hướng dẫn demo hỗn hợp](docs/hybrid-demo-setup.md) và [nâng cấp chuyển map ngày 30/11](docs/hybrid-map-switch-2026-11-30.md).
 
+Xem [hướng dẫn cập nhật và demo thu hồi robot tại giao lộ](docs/crossing-recovery-demo.md) để kiểm tra R06 gặp lỗi khi giữ QR1 và R03 tiếp tục task sau khi Maintenance xác nhận thu hồi.
+
 ## Pin và thời gian dự kiến
 
 [Hướng dẫn energy planning](docs/energy-planning.md): pin Webots giảm theo encoder/thời gian, pin vật lý lấy telemetry thật, ước lượng tuyến/thời gian/pin dự trữ trước dispatch và cảnh báo Maintenance sạc thủ công. Tính năng bật bằng overlay `compose.energy.yaml` sau migration bổ sung; chưa tự bật trên Aiven đang do laptop khác điều phối.

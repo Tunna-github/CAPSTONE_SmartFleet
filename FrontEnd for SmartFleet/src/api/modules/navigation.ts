@@ -39,6 +39,9 @@ export interface IntersectionTraffic {
   activeRobotCode: string | null;
   activeRobotEntered: boolean;
   blockedPendingPhysicalClearance: boolean;
+  clearanceToken?: string | null;
+  heldRobotCode?: string | null;
+  recovery?: { requestId: string; robotCode: string; taskId: number | null; reason: string } | null;
   lastServedRobotId: number;
   approachingCount: number;
   waitingCount: number;
@@ -87,6 +90,29 @@ export async function getNavigationIntersections(): Promise<IntersectionTraffic[
 export async function getNavigationIntersection(id: number): Promise<IntersectionTraffic> {
   const { data } = await apiClient.get<IntersectionTraffic>(`${BASE}/intersections/${id}`);
   return data;
+}
+
+export async function clearNavigationIntersection(id: number, expectedClearanceToken: string, reason: string): Promise<void> {
+  await apiClient.post(`${BASE}/intersections/${id}/physical-clear`, {
+    expectedClearanceToken,
+    physicalAreaConfirmedClear: true,
+    reason,
+  });
+}
+
+export async function requestCrossingRecovery(id: number, expectedClearanceToken: string, reason: string): Promise<string> {
+  const { data } = await apiClient.post<{ message: string }>(`${BASE}/intersections/${id}/recovery`, {
+    expectedClearanceToken, reason,
+  });
+  return data.message;
+}
+
+export async function completeCrossingRecovery(id: number, request: {
+  requestId: string; reason: string; robotIsolatedOffRoute: boolean; crossingAndExitsClear: boolean;
+  loadReturnedToPickup: boolean;
+}): Promise<string> {
+  const { data } = await apiClient.post<{ message: string }>(`${BASE}/intersections/${id}/recovery/complete`, request);
+  return data.message;
 }
 
 /** Development-only, Administrator-only. BE skips publishing MQTT navigation commands. */

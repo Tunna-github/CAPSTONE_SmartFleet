@@ -3,7 +3,9 @@ import { useAuth } from "../context/AuthContext";
 import { useWarehouseMap } from "../context/WarehouseMapContext";
 import { WarehouseGrid } from "../components/WarehouseGrid";
 import { PageHeader } from "../components/SharedUI";
+import CrossingRecoveryControls from "../components/CrossingRecoveryControls";
 import {
+  clearNavigationIntersection,
   getNavigationIntersections,
   navigationErrorMessage,
   simulateNavigationScan,
@@ -33,6 +35,12 @@ export default function NavigationTrafficPage() {
   const [simBusy, setSimBusy] = useState(false);
   const [simResult, setSimResult] = useState<string | null>(null);
   const [simError, setSimError] = useState<string | null>(null);
+  const [inspection, setInspection] = useState<IntersectionTraffic | null>(null);
+  const [reason, setReason] = useState("");
+  const [confirmed, setConfirmed] = useState(false);
+  const [clearing, setClearing] = useState(false);
+  const [clearError, setClearError] = useState<string | null>(null);
+  const [clearResult, setClearResult] = useState<string | null>(null);
 
   const refreshTraffic = useCallback(async () => {
     try {
@@ -60,6 +68,25 @@ export default function NavigationTrafficPage() {
   const approachingTotal = traffic.reduce((n, x) => n + x.approachingCount, 0);
   const insideTotal = traffic.reduce((n, x) => n + x.insideCount, 0);
   const waitingTotal = traffic.reduce((n, x) => n + x.waitingCount, 0);
+
+  const onClear = async (event: FormEvent<HTMLFormElement>, current: IntersectionTraffic) => {
+    event.preventDefault();
+    const token = inspection?.clearanceToken;
+    if (role !== "admin" || clearing || !confirmed || reason.trim().length < 10 ||
+        !token || token !== current.clearanceToken || trafficError || mapError || mapLoading) return;
+    setClearing(true);
+    setClearError(null);
+    try {
+      await clearNavigationIntersection(current.intersectionArUcoId, token, reason.trim());
+      setInspection(null);
+      setClearResult(`Crossing QR${current.intersectionArUcoId} cleared. Waiting robots must request permission again.`);
+    } catch (error) {
+      setClearError(navigationErrorMessage(error));
+    } finally {
+      await refreshTraffic();
+      setClearing(false);
+    }
+  };
 
   const onSimulate = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -135,6 +162,7 @@ export default function NavigationTrafficPage() {
         </section>
         <section className="rounded-xl border p-4 space-y-3" style={{ background: "var(--surface-2)", borderColor: "var(--border-subtle)" }}>
           <div className="font-semibold text-sm">Crossing activity</div>
+          {clearResult && <p role="status" className="text-sm">{clearResult}</p>}
           {!updatedAt && !trafficError && <p role="status">Loading crossing activity…</p>}
           {updatedAt && !trafficError && traffic.length === 0 && <p className="text-sm" style={{ color: "var(--text-faint)" }}>
             No intersections configured. Use Warehouse Maps to add a QR marker and mark it as an intersection, then Save to Backend.
@@ -158,6 +186,46 @@ export default function NavigationTrafficPage() {
                 </div>
               ))}
               {item.approachingRobots.length === 0 && <p className="text-xs" style={{ color: "var(--text-faint)" }}>No robots are currently reporting an approach.</p>}
+              <CrossingRecoveryControls crossing={item} role={role}
+                unavailable={!!trafficError || !!mapError || mapLoading} onChange={refreshTraffic} />
+              {role === "admin" && inspection?.intersectionArUcoId === item.intersectionArUcoId ? (
+                <form onSubmit={event => void onClear(event, item)} className="space-y-3 rounded-lg border p-3 text-sm">
+                  <h3 className="font-semibold">Physical Clear · QR{item.intersectionArUcoId}</h3>
+                  <p className="sf-muted">Release the crossing after inspecting it. Resume paused missions separately.</p>
+                  {inspection.clearanceToken !== item.clearanceToken && (
+                    <p role="alert">Crossing ownership changed. Close this form and inspect the crossing again.</p>
+                  )}
+                  <label className="block">
+                    Inspection reason
+                    <input className="sf-input mt-1 w-full" required minLength={10} maxLength={500}
+                      disabled={clearing} value={reason} onChange={event => setReason(event.target.value)} />
+                  </label>
+                  <label className="flex items-start gap-2">
+                    <input type="checkbox" required checked={confirmed} disabled={clearing}
+                      onChange={event => setConfirmed(event.target.checked)} />
+                    I confirmed the affected robots are stopped and the crossing and exits are clear.
+                  </label>
+                  {clearError && <p role="alert" className="text-red-500">{clearError}</p>}
+                  <div className="flex flex-wrap gap-2">
+                    <button type="button" className="sf-button" disabled={clearing}
+                      onClick={() => setInspection(null)}>Close</button>
+                    <button type="submit" className="sf-button sf-button-primary"
+                      disabled={clearing || !confirmed || reason.trim().length < 10 || !!trafficError ||
+                        !!mapError || mapLoading || inspection.clearanceToken !== item.clearanceToken}>
+                      {clearing ? "Clearing…" : "Clear after inspection"}
+                    </button>
+                  </div>
+                </form>
+              ) : role === "admin" && item.clearanceToken && !item.heldRobotCode && !item.recovery && (
+                <button type="button" className="sf-button" disabled={clearing || !!trafficError || !!mapError || mapLoading}
+                  onClick={() => {
+                    setInspection(item);
+                    setReason("");
+                    setConfirmed(false);
+                    setClearResult(null);
+                    setClearError(null);
+                  }}>Physical Clear</button>
+              )}
             </div>
           ))}
         </section>

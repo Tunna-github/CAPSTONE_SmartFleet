@@ -185,7 +185,6 @@ export default function App() {
                   <Route path="/dashboard/analytics" element={<AnalyticsPage />} />
                   <Route path="/admin/analytics" element={<AnalyticsPage />} />
                   <Route path="/dashboard/qr-missions" element={<QrMissionMonitorPage />} />
-                  <Route path="/dashboard/navigation" element={<NavigationTrafficPage />} />
                 </Route>
 
                 <Route
@@ -202,6 +201,7 @@ export default function App() {
                   }
                 >
                   <Route path="/dashboard/robots" element={<RobotsPage />} />
+                  <Route path="/dashboard/navigation" element={<NavigationTrafficPage />} />
                 </Route>
 
                 <Route
