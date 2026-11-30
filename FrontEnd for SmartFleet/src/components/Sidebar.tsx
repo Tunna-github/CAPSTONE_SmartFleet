@@ -64,7 +64,7 @@ export function Sidebar({ role, onLogout, isCollapsed, toggleCollapse }: {
                 </div>)}
             </nav>
             <div className="sidebar-safety"><RobotSafetyPanel isCollapsed={isCollapsed} /></div>
-            <NotificationPanel collapsed={isCollapsed} />
+            <NotificationPanel key={user?.userId} collapsed={isCollapsed} />
             {!isCollapsed && <div className="sidebar-health"><span><i className={`status-dot ${health?.mqtt === "CONNECTED" ? "online" : ""}`} />MQTT {health?.mqtt === "CONNECTED" ? "connected" : health?.mqtt ?? "unknown"}</span><strong>{health?.robotCount !== undefined ? `${health.onlineRobotCount} / ${health.robotCount} online` : "—"}</strong></div>}
             <div className="sidebar-account">
                 <button className="sidebar-profile" onClick={() => go("/profile")} aria-label="User profile" title={isCollapsed ? userName : undefined}><span className="sidebar-avatar">{initials}</span>{!isCollapsed && <span><strong>{userName}</strong><small>{roleLabel}</small></span>}</button>
