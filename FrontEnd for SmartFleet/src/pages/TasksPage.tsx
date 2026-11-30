@@ -1,7 +1,7 @@
 import EnergyEstimateView from "../components/EnergyEstimateView";
 import { useState, useEffect, useId, useRef } from "react";
 import { TaskCreateForm } from "./TaskCreationPage";
-import { getAvailableRobotsForTask, assignRobotToTask, getTransportTaskDetailsById, updateTransportTask, priorityToLevel,
+import { getAvailableRobotsForTask, assignRobotToTask, cancelDeferredAssignment, getTransportTaskDetailsById, updateTransportTask, priorityToLevel,
     requeueCancelledTask, type TransportTaskDetails, type AvailableRobot, type ManualAssignTaskResponse } from "../api/modules/tasks";
 import { useData } from "../context/DataContext";
 import { Priority, Task } from "../data/mockData";
@@ -633,9 +633,10 @@ export function TasksPage() {
             {assignTarget && (
                 <TaskAssignmentModal task={assignTarget} onClose={() => setAssignTarget(null)} onAssigned={async (result) => {
                     const display = result.robotCode || `R${result.robotId}`;
-                    setTaskRobot(result.taskId, display);
+                    if (!result.deferred) setTaskRobot(result.taskId, display);
                     setAssignTarget(null);
-                    setToast({ msg: `Assigned ${display} successfully.`, type: "success" });
+                    setToast({ msg: result.deferred ? `Task stays queued for ${display} until the stations are clear.` :
+                        `Assigned ${display} successfully.`, type: "success" });
                 }} />
             )}
             {/* ══ Toast ══ */}
@@ -657,6 +658,9 @@ function TaskAssignmentModal({ task, onClose, onAssigned }: {
     const [selected, setSelected] = useState("");
     const [retry, setRetry] = useState(0);
     const id = useId();
+    const selectedRobot = robots.find(robot => String(robot.robotId) === selected);
+    const pendingRobot = robots.find(robot => robot.assignWhenClearPending);
+    const canSelect = (robot: AvailableRobot) => robot.isEligible || robot.canAssignWhenClear;
 
     useEffect(() => {
         let active = true;
@@ -676,7 +680,7 @@ function TaskAssignmentModal({ task, onClose, onAssigned }: {
                 const items = await getAvailableRobotsForTask(task.taskId!, true);
                 if (active) {
                     setRobots(items);
-                    setSelected(previous => items.some(r => r.isEligible && String(r.robotId) === previous) ? previous : "");
+                    setSelected(previous => items.some(r => canSelect(r) && String(r.robotId) === previous) ? previous : "");
                 }
             } catch (err) {
                 if (active) {
@@ -696,18 +700,19 @@ function TaskAssignmentModal({ task, onClose, onAssigned }: {
             <form className="p-6 space-y-4" aria-busy={loading || busy} onSubmit={async event => {
                 event.preventDefault();
                 const robotId = Number(selected);
-                if (inFlight.current || task.taskId == null || !robots.some(robot => robot.robotId === robotId && robot.isEligible)) return;
+                if (inFlight.current || task.taskId == null || !selectedRobot || !canSelect(selectedRobot)) return;
+                const defer = !selectedRobot.isEligible;
                 inFlight.current = true;
                 setBusy(true);
                 setError("");
                 try {
                     const latest = await getAvailableRobotsForTask(task.taskId, true);
                     setRobots(latest);
-                    if (!latest.some(robot => robot.robotId === robotId && robot.isEligible)) {
+                    if (!latest.some(robot => robot.robotId === robotId && (robot.isEligible || (defer && robot.canAssignWhenClear)))) {
                         setSelected("");
                         throw new Error("Selected robot is no longer eligible or connected. Select another robot.");
                     }
-                    const result = await assignRobotToTask(task.taskId, robotId);
+                    const result = await assignRobotToTask(task.taskId, robotId, defer);
                     inFlight.current = false;
                     setBusy(false);
                     await onAssigned(result);
@@ -721,6 +726,24 @@ function TaskAssignmentModal({ task, onClose, onAssigned }: {
                 }
             }}>
                 <p className="text-[12px]" style={{ color: "var(--text-muted)" }}>{robots.filter(r => r.isEligible).length} eligible / {robots.length} registered robots. Unavailable robots are disabled with a reason. Status refreshes every 5 seconds and is checked again on confirmation.</p>
+                {pendingRobot && <div className="rounded-lg border p-3 text-sm" role="status">
+                    Waiting for {pendingRobot.id}{pendingRobot.ineligibilityReason ? ` · ${pendingRobot.ineligibilityReason}` : ""}.
+                    <button type="button" disabled={busy || task.taskId == null} className="sf-button mt-2" onClick={async () => {
+                        if (inFlight.current || task.taskId == null) return;
+                        inFlight.current = true;
+                        setBusy(true);
+                        setError("");
+                        try {
+                            await cancelDeferredAssignment(task.taskId);
+                            setRetry(value => value + 1);
+                        } catch (err) {
+                            setError((err as Error).message || "Could not cancel the waiting assignment.");
+                        } finally {
+                            inFlight.current = false;
+                            setBusy(false);
+                        }
+                    }}>Cancel waiting assignment</button>
+                </div>}
                 {error && <p role="alert" className="text-[12px] text-red-400">{error}</p>}
                 {loading ? <p role="status">Loading available robots...</p> : (
                     <div>
@@ -730,12 +753,13 @@ function TaskAssignmentModal({ task, onClose, onAssigned }: {
                             style={{ background: "var(--surface-3)", color: "var(--text-primary)", border: "1px solid var(--border-medium)" }}>
                             <option value="">Select a robot</option>
                             {robots.filter(robot => robot.robotId != null).map(robot => (
-                                <option key={robot.robotId} value={robot.robotId!} disabled={!robot.isEligible}>
+                                <option key={robot.robotId} value={robot.robotId!} disabled={!canSelect(robot)}>
                                     {robot.id} | Battery: {robot.battery == null ? "N/A" : `${robot.battery}%`} | {robot.isEligible ? robot.energyEstimate?.decision === "UNKNOWN" ? "Eligible · energy unverified" : "Eligible" : robot.ineligibilityReason || "Unavailable"}
                                 </option>
                             ))}
                         </select>
-                        {!error && !robots.some(r => r.isEligible) && <p className="mt-2 text-[12px]">No available robots for this task. Wait for a connected, eligible robot and reload.</p>}
+                        {!error && !robots.some(canSelect) && <p className="mt-2 text-[12px]">No available robots for this task. Wait for a connected, eligible robot and reload.</p>}
+                        {selectedRobot?.canAssignWhenClear && <p className="mt-2 text-[12px]">The task stays queued until both stations are clear and this robot is eligible.</p>}
                         <ul aria-label="Unavailable robots" className="mt-2 space-y-1 text-[12px]">
                             {robots.filter(r => !r.isEligible).map(r => <li key={r.robotId}>{r.id}: {r.ineligibilityReason || "Unavailable"}</li>)}
                         </ul>
@@ -746,7 +770,7 @@ function TaskAssignmentModal({ task, onClose, onAssigned }: {
                     <button type="button" disabled={busy || loading} onClick={() => setRetry(value => value + 1)} className="rounded-lg border px-3 py-2 transition-all hover:-translate-y-0.5 hover:shadow-md hover:brightness-110 active:scale-95 active:translate-y-0 duration-200 disabled:opacity-50 disabled:hover:translate-y-0 disabled:hover:scale-100 disabled:hover:shadow-none">Reload Robots</button>
                     <button type="button" disabled={busy} onClick={onClose} className="rounded-lg border px-3 py-2 transition-all hover:-translate-y-0.5 hover:shadow-md hover:brightness-110 active:scale-95 active:translate-y-0 duration-200 disabled:opacity-50 disabled:hover:translate-y-0 disabled:hover:scale-100 disabled:hover:shadow-none">Cancel</button>
                     <button type="submit" disabled={busy || loading || !selected} className="rounded-lg bg-cyan-400 text-slate-950 font-bold px-3 py-2 transition-all hover:-translate-y-0.5 hover:shadow-lg hover:brightness-110 active:scale-95 active:translate-y-0 duration-200 disabled:opacity-50 disabled:hover:translate-y-0 disabled:hover:scale-100 disabled:hover:shadow-none">
-                        {busy ? "Assigning..." : "Confirm Assignment"}
+                        {busy ? "Saving..." : selectedRobot?.canAssignWhenClear ? "Assign when clear" : "Confirm Assignment"}
                     </button>
                 </div>
             </form>

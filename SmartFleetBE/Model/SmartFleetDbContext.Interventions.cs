@@ -6,6 +6,7 @@ namespace SmartFleetBE;
 public partial class SmartFleetDbContext
 {
     public DbSet<TaskIntervention> TaskInterventions => Set<TaskIntervention>();
+    public DbSet<DeferredManualAssignment> DeferredManualAssignments => Set<DeferredManualAssignment>();
 
     partial void OnModelCreatingPartial(ModelBuilder modelBuilder)
     {

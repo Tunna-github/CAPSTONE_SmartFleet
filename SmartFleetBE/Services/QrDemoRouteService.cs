@@ -206,7 +206,29 @@ public sealed class QrDemoRouteService
 
     public bool SupportsWarehouse(int warehouseId) => !_navigation.WarehouseId.HasValue || _navigation.WarehouseId == warehouseId;
 
-    public bool CanDispatchTask(long taskId, string code, out string reason, int? warehouseId = null)
+    internal string? StationBlockReason(long taskId, string code, string? pickupReservation, string? deliveryReservation)
+    {
+        int pickup, delivery;
+        lock (_gate)
+        {
+            if (!_store.TaskRoutes.TryGetValue(taskId, out var selection)) return null;
+            pickup = selection.PickupArUcoId;
+            delivery = selection.DeliveryArUcoId;
+        }
+        var occupants = _navigation.GetCheckpointOccupants();
+        foreach (var (stage, qr, reservation) in new[] {
+            ("Pickup", pickup, pickupReservation), ("Delivery", delivery, deliveryReservation) })
+        {
+            var occupant = occupants.FirstOrDefault(p =>
+                !p.Key.Equals(code, StringComparison.OrdinalIgnoreCase) && p.Value.Contains(qr)).Key;
+            if (occupant != null) return $"{stage} QR{qr} occupied by {occupant}.";
+            if (reservation != null) return $"{stage} QR{qr} reserved by {reservation}.";
+        }
+        return null;
+    }
+
+    public bool CanDispatchTask(long taskId, string code, out string reason, int? warehouseId = null,
+        bool ignoreOccupancyForPreview = false)
     {
         if (warehouseId.HasValue && !SupportsWarehouse(warehouseId.Value))
         { reason = "Task/robot warehouse does not match the configured navigation map warehouse."; return false; }
@@ -226,8 +248,8 @@ public sealed class QrDemoRouteService
             try
             {
                 var start = _localizations[code].ArucoId;
-                var pickupRoute = FindPath(map, nodes, start, selection.PickupArUcoId, robotCode: code);
-                var deliveryRoute = FindPath(map, nodes, selection.PickupArUcoId, selection.DeliveryArUcoId, robotCode: code);
+                var pickupRoute = FindPath(map, nodes, start, selection.PickupArUcoId, robotCode: code, ignoreOccupancyForPreview: ignoreOccupancyForPreview);
+                var deliveryRoute = FindPath(map, nodes, selection.PickupArUcoId, selection.DeliveryArUcoId, robotCode: code, ignoreOccupancyForPreview: ignoreOccupancyForPreview);
                 if (_localizations[code].Source!=PhysicalLineDemoPolicy.Source && pickupRoute.Concat(deliveryRoute).Distinct().Any(id =>
                     map.Cells[nodes[id].Row][nodes[id].Col].MarkerYawDeg == null ||
                     map.Cells[nodes[id].Row][nodes[id].Col].MarkerSizeM == null))
@@ -638,9 +660,9 @@ public sealed class QrDemoRouteService
         Dictionary<int, Node> nodes,
         int start,
         int goal,
-        string? initialHeading = null, string? robotCode = null)
+        string? initialHeading = null, string? robotCode = null, bool ignoreOccupancyForPreview = false)
     {
-        var blocked = _navigation.GetBlockedQrIds(robotCode).ToHashSet();
+        var blocked = ignoreOccupancyForPreview ? new HashSet<int>() : _navigation.GetBlockedQrIds(robotCode).ToHashSet();
         foreach (var n in nodes.Values)
             if (n.Id != start && n.Id != goal && map.Cells[n.Row][n.Col].OperationalRole == "CHARGING")
                 blocked.Add(n.Id); // A charging bay is a destination, never a through-road shortcut.

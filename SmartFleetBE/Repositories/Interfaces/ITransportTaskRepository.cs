@@ -49,4 +49,6 @@ public interface ITransportTaskRepository
 
     Task<int> SaveChangesAsync(
         CancellationToken cancellationToken = default);
+
+    Task RemoveDeferredAssignmentAsync(long taskId, CancellationToken ct);
 }

@@ -17,11 +17,12 @@ public static class OperationalAlertService
             Severity = severity, Description = reason, CreatedAt = now, TaskId = taskId, MissionId = missionId };
         db.RobotIncidents.Add(incident);
         var notification = new Notification { NotificationCategory = "ROBOT_ALERT",
-            Title = $"{robot.RobotCode}: {type}", Message = reason, Severity = severity,
+            Title = $"{robot.RobotCode}: {type.Replace('_', ' ').ToLowerInvariant()}", Message = reason, Severity = severity,
             CreatedAt = now, RelatedRobotId = robot.RobotId, RelatedTaskId = taskId,
             RelatedMissionId = missionId, RelatedIncident = incident };
         var recipients = await db.UserRoles.Where(ur => ur.User.IsActive &&
-            (ur.Role.RoleName == AppRoles.WarehouseOperator || ur.Role.RoleName == AppRoles.MaintenanceTechnician))
+            (ur.Role.RoleName == AppRoles.Admin || ur.Role.RoleName == AppRoles.WarehouseOperator ||
+             ur.Role.RoleName == AppRoles.MaintenanceTechnician))
             .Select(ur => ur.UserId).Distinct().ToListAsync(ct);
         foreach (var id in recipients) notification.NotificationRecipients.Add(new NotificationRecipient { UserId = id });
         db.Notifications.Add(notification);

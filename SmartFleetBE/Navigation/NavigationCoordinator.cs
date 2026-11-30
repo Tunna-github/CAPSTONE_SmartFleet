@@ -110,6 +110,9 @@ public sealed class NavigationCoordinator
             state.Blocked = item.Blocked || item.GrantedRobotCode != null;
         }
 
+        if (_mapStore?.SelectedWarehouseId == 2 && configuration["Deployment:MapKey"] == "map1")
+            RemoveLegacyMapOneGrid();
+
         // Enforce restart interlock in the persisted file before handling messages.
         SaveLocked();
     }
@@ -965,6 +968,33 @@ public sealed class NavigationCoordinator
             }
         }
         return null;
+    }
+
+    // One-time upgrade for the commissioned Map 1 layout at revision 5.
+    private void RemoveLegacyMapOneGrid()
+    {
+        var map = GetMap();
+        if (map.Revision != 5 || map.Rows != 18 || map.Columns != 28) return;
+        var seed = DefaultMap();
+        var points = seed.Cells.SelectMany((row, r) => row.Select((cell, c) => (cell, r, c)))
+            .Where(p => p.cell.Label != null).ToList();
+        if (points.Any(p => map.Cells[p.r][p.c].Label != p.cell.Label ||
+                            map.Cells[p.r][p.c].Type != p.cell.Type)) return;
+
+        var qrIds = map.Cells.SelectMany(row => row).Where(c => c.Type == "qr")
+            .Select(c => c.ArucoId).Order().ToArray();
+        if (!qrIds.SequenceEqual(Enumerable.Range(0, 9).Select(id => (int?)id))) return;
+        var labels = points.Select(p => p.cell.Label!).ToHashSet();
+        var legacyEdges = map.Links.Where(edge => edge.Any(labels.Contains)).ToList();
+        if (legacyEdges.Count != seed.Links.Count ||
+            !seed.Links.All(edge => legacyEdges.Any(saved => saved.SequenceEqual(edge)))) return;
+
+        foreach (var point in points)
+            map.Cells[point.r][point.c] = new WarehouseMapCell();
+        map.Links.RemoveAll(edge => edge.Any(labels.Contains));
+        var result = ReplaceMap(map);
+        if (!result.Success)
+            _logger.LogWarning("Map 1 legacy grid cleanup deferred: {Reason}", result.Error);
     }
 
     private static WarehouseMapDocument DefaultMap()

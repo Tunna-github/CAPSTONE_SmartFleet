@@ -12,6 +12,15 @@ def placements(envelope, manifest):
     if len(slots) != len(codes) or {s["robotCode"] for s in slots} != codes:
         raise ValueError("Only this world's commissioned simulation identities can be placed")
     anchors = {a["arucoId"]: a for a in manifest["anchors"]}
+    bay_start = envelope.get("placementKind") == "MAP2_CHARGING_START"
+    if bay_start:
+        bays = sorted(qr for qr, a in anchors.items() if a.get("operationalRole") == "CHARGING")
+        homes = dict(zip((r["code"] for r in manifest["robots"]), bays))
+        if (request.get("expectedMapKey") != "map2" or not manifest.get("directedLinks")
+                or len(bays) != len(slots)
+                or any(not s["enabled"] or homes[s["robotCode"]] != s["arucoId"]
+                       or s["headingDeg"] != 180 for s in slots)):
+            raise ValueError("Invalid Map 2 charging positions")
     occupied = set()
     result = {}
     for slot in slots:
@@ -22,7 +31,8 @@ def placements(envelope, manifest):
             result[code] = None
             continue
         anchor = anchors[slot["arucoId"]]
-        if anchor["arucoId"] in occupied or anchor["arucoId"] in manifest["intersections"] or anchor.get("operationalRole") == "CHARGING":
+        if (anchor["arucoId"] in occupied or anchor["arucoId"] in manifest["intersections"]
+                or (anchor.get("operationalRole") == "CHARGING" and not bay_start)):
             raise ValueError("Duplicate, intersection or charging QR")
         occupied.add(anchor["arucoId"])
         yaw = math.radians(slot["headingDeg"] - manifest["worldToMapYawDeg"])

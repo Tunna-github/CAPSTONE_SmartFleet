@@ -1,0 +1,20 @@
+services:
+  backend:
+    environment:
+      Notifications__EnableTest: 'true'
+      Logging__LogLevel__Default: Information
+      Logging__LogLevel__Microsoft.AspNetCore: Warning
+      Jwt__AccessTokenMinutes: '60'
+      Mqtt__RobotSnapshotIntervalSeconds: '10'
+      Mqtt__StoreTelemetryLogs: 'false'
+      AutoDispatch__PollSeconds: '5'
+      Dispatch__PresenceTimeoutSeconds: '45'
+      Dispatch__AssignmentAckTimeoutSeconds: '30'
+      Verification__MaxQrAttempts: '3'
+      Battery__StaleAfterSeconds: '45'
+      EnergyPlanning__Enabled: 'false'
+      EnergyPlanning__ManualChargingOnly: 'true'
+      EnergyPlanning__RequirePhysicalCalibration: 'false'
+      OperatorStations__MapNumbers__0: '2'
+      OperatorStations__MapNumbers__1: '1'
+      OperatorStations__MapNumbers__2: null

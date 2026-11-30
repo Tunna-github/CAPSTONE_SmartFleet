@@ -83,6 +83,8 @@ def main():
     if not sql('SELECT to_regclass(\'public."RobotEnergyStates"\');'):
         backup('before-energy-planning-schema')
         sql((ROOT/'Database/20261129_energy_planning.sql').read_text())
+    if not sql('SELECT to_regclass(\'public."DeferredManualAssignments"\');'):
+        sql((ROOT/'Database/20261130_deferred_manual_dispatch.sql').read_text())
     update_env({'MAP_SWITCH_HOST_ID': read_env().get('MAP_SWITCH_HOST_ID') or str(uuid.uuid4())})
     if args.join_existing:
         key = sql('''SELECT p."Key" FROM "MapDeploymentProfiles" p JOIN "MapConfigurations" m ON m."MapID"=p."MapID" WHERE p."IsSelected" AND m."IsActive";''')
