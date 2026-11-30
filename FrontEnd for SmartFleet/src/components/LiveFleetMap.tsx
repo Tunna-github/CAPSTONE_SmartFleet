@@ -22,6 +22,8 @@ export default function LiveFleetMap({ robots, selectedRobot, onSelectRobot, sho
     const colors = theme === "light" ? lightColors : darkColors;
     const { poses, telemetry, connected, serverNow } = useRobotPoses(mapRevision);
     const [positions, setPositions] = useState<Record<string, number>>({});
+    const [lastCheckpoints, setLastCheckpoints] = useState<Record<string, number>>({});
+    const [mapRobots, setMapRobots] = useState<string[] | null>(null);
     const [loadedMissions, setMissions] = useState<Mission[]>([]);
     const externalSnapshot = missionSnapshot !== undefined;
     const missions = missionSnapshot ?? loadedMissions;
@@ -50,11 +52,12 @@ export default function LiveFleetMap({ robots, selectedRobot, onSelectRobot, sho
         let disposed = false;
         async function refresh() {
             try {
-                const [localized, routed] = await Promise.all([
+                const [localized, routed, last] = await Promise.all([
                     apiClient.get<Record<string, number>>("/api/v1/demo-routing/robots/positions"),
                     externalSnapshot ? Promise.resolve({ data: [] as Mission[] }) : apiClient.get<Mission[]>("/api/v1/missions"),
+                    apiClient.get<{ robotCodes?: string[]; positions?: Record<string, number> }>("/api/v1/demo-routing/robots/last-checkpoints"),
                 ]);
-                if (!disposed) { setPositions(localized.data); setMissions(Array.isArray(routed.data) ? routed.data : []); setError(""); }
+                if (!disposed) { setPositions(localized.data); setLastCheckpoints(last.data.positions ?? {}); setMapRobots(last.data.robotCodes ?? null); setMissions(Array.isArray(routed.data) ? routed.data : []); setError(""); }
             } catch { if (!disposed) setError("Checkpoint/mission snapshot unavailable; live pose freshness is shown separately."); }
         }
         void refresh(); const timer = window.setInterval(() => void refresh(), 5000);
@@ -64,19 +67,20 @@ export default function LiveFleetMap({ robots, selectedRobot, onSelectRobot, sho
         cell.type === "qr" && cell.arucoId != null ? [{ id: cell.arucoId, x, y }] : []));
     const active = missions.filter(m => m.mapRevision === mapRevision && m.assignmentStatus === "ACTIVE");
     const markers = robots.flatMap((robot, index) => {
-        if (robot.isActive === false) return [];
+        if (robot.isActive === false || mapRobots && !mapRobots.includes(robot.robotCode)) return [];
         const mission = active.find(m => m.robotCode === robot.robotCode);
         const pose = poses[robot.robotCode];
         const hasPose = pose?.mapRevision === mapRevision;
         const fresh = hasPose && serverNow - Date.parse(pose.capturedAtUtc) < 3000;
-        const point = points.find(p => p.id === (mission?.lastReachedArUcoId ?? positions[robot.robotCode]));
+        const liveQr = positions[robot.robotCode];
+        const point = points.find(p => p.id === (mission?.lastReachedArUcoId ?? liveQr ?? lastCheckpoints[robot.robotCode]));
         if (!hasPose && !point) return [];
         const color = fresh ? colors[index % colors.length] : hasPose ? "#94a3b8" : "#eab308";
         return [{ id: robot.robotCode, x: hasPose ? pose.x : point!.x, y: hasPose ? pose.y : point!.y,
             tx: hasPose ? pose.x : point!.x, ty: hasPose ? pose.y : point!.y,
             heading: hasPose ? pose.yaw : undefined, battery: robot.batteryPercent ?? 0,
-            mqtt: (robot.connectionStatus === "ONLINE" && (!hasPose || fresh) ? "ONLINE" : "OFFLINE") as "ONLINE" | "OFFLINE",
-            missionId: null, color, positionLabel: hasPose ? `${fresh ? "Live" : "Stale"} ${pose.source === "ARUCO_IMU_ODOMETRY" ? "physical pose estimate" : "simulation pose"} · ${new Date(pose.capturedAtUtc).toLocaleTimeString()}` : "Last camera-confirmed QR" }];
+            mqtt: (robot.connectionStatus === "ONLINE" && (hasPose ? fresh : liveQr != null) ? "ONLINE" : "OFFLINE") as "ONLINE" | "OFFLINE",
+            missionId: null, color, positionLabel: hasPose ? `${fresh ? "Live" : "Stale"} ${pose.source === "ARUCO_IMU_ODOMETRY" ? "physical pose estimate" : "simulation pose"} · ${new Date(pose.capturedAtUtc).toLocaleTimeString("en-GB")}` : liveQr != null ? "Last camera-confirmed QR" : "Last recorded checkpoint · awaiting fresh camera localization" }];
     });
     const routes = active.filter(m => !selected || selected === m.robotCode).map(m => ({ robotId: m.robotCode,
         color: colors[Math.max(0, robots.findIndex(r => r.robotCode === m.robotCode)) % colors.length],

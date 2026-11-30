@@ -44,10 +44,20 @@ public sealed class RobotRegistryService(SmartFleetDbContext db, IConfiguration 
         if (request.MaxPayloadWeightKg is <= 0 or > 999999.99m || decimal.Round(request.MaxPayloadWeightKg, 2) != request.MaxPayloadWeightKg)
             throw new ArgumentException("Payload capacity must be 0.01..999999.99 kg with at most two decimal places.");
         if (request.RobotType is not ("PHYSICAL" or "SIMULATION")) throw new ArgumentException("Robot type must be PHYSICAL or SIMULATION.");
+        if (!id.HasValue && request.RobotType == "PHYSICAL" && code is "R01" or "R02" or "R04" or "R05")
+            throw new ArgumentException("R01/R02/R04/R05 are reserved simulation identities. Register physical robots with a separate code.");
         if (request.RobotType == "SIMULATION" && !config.GetValue<bool>("Simulation:Enabled")) throw new ArgumentException("Simulation robots can only be registered in the isolated simulation environment.");
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
         if (!await MapSwitchGate.AllowsDispatch(db, config, ct))
             throw new InvalidOperationException("Map change in progress. Wait before changing robot registration.");
+        if (config.GetValue<bool>("SharedDatabase:Enabled")) {
+            var requiredMap=request.RobotType=="PHYSICAL" ? "map1" : code is "R04" or "R05" ? "map2" : null;
+            if (requiredMap != null) {
+                var warehouse=await db.Database.SqlQuery<int>($"SELECT m.\"WarehouseID\" AS \"Value\" FROM \"MapDeploymentProfiles\" p JOIN \"MapConfigurations\" m ON m.\"MapID\"=p.\"MapID\" WHERE p.\"Key\"={requiredMap}").SingleAsync(ct);
+                if (request.WarehouseId!=warehouse) throw new ArgumentException(request.RobotType=="PHYSICAL" ?
+                    "Physical robots belong to Map 1 only. Map 2 supports simulation robots only." : "R04/R05 belong to Map 2 only.");
+            }
+        }
         var robot = id.HasValue ? await db.Robots.SingleOrDefaultAsync(r => r.RobotId == id, ct) ?? throw new KeyNotFoundException() : new Robot();
         if (!await db.Warehouses.AnyAsync(w => w.WarehouseId == request.WarehouseId && w.IsActive, ct)) throw new ArgumentException("Choose an active warehouse.");
         if (await db.Robots.AnyAsync(r => r.RobotId != (id ?? 0) && (r.RobotCode.ToUpper() == code || r.MqttClientIdentifier.ToUpper() == client.ToUpper()), ct))

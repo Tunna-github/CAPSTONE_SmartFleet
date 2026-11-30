@@ -39,7 +39,7 @@ test("@live all station accounts log in with isolated permissions and four brows
             }, data.session);
             const page = await context.newPage();
             await page.goto("http://localhost:8080/dashboard/my-stations", { waitUntil: "domcontentloaded" });
-            await expect(page.getByRole("heading", { name: "My stations · Trạm của tôi" })).toBeVisible();
+            await expect(page.getByRole("heading", { name: "My stations", exact: true })).toBeVisible();
             await expect(page.getByText(data.account.username, { exact: false }).first()).toBeVisible();
             await expect(page.getByText("Realtime: CONNECTED", { exact: false })).toBeVisible({ timeout: 30000 });
             await expect(page.getByText("transfer(s) waiting for your confirmation", { exact: false })).toBeVisible({ timeout: 30000 });

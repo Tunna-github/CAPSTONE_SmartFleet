@@ -15,6 +15,8 @@ import urllib.request
 import uuid
 from aiven_support import ROOT, STATION_SNAPSHOT, backup, private_dir, quoted, read_env, sql, update_env, map_matches_scene
 from map_switch_state import ownership_sql, progress, valid_id
+from map_switch_runtime import (backend_volumes, inspect_backend, prepare_backend, ensure_simulator_safe,
+                                starting_layout, write_layout, copy_batteries, docker)
 
 
 def api(path, token=None, data=None):
@@ -46,12 +48,25 @@ DO $$ BEGIN
  IF EXISTS(SELECT 1 FROM "TaskAssignments" WHERE "AssignmentStatus"='ACTIVE')
  OR EXISTS(SELECT 1 FROM "Missions" WHERE "MissionStatus" NOT IN ('COMPLETED','FAILED','ABORTED'))
  THEN RAISE EXCEPTION 'Active/interrupted mission prevents map switch'; END IF;
- IF EXISTS(SELECT 1 FROM "TaskInterventions" WHERE "State" IN ('CANCEL_STOP_PENDING','RETURNING_HOME','CANCEL_REQUESTED')
+ IF EXISTS(SELECT 1 FROM "TaskInterventions" WHERE "Paused" OR "State" IN ('CANCEL_STOP_PENDING','RETURNING_HOME','CANCEL_REQUESTED')
  OR ("CommandId" IS NOT NULL AND NOT "CommandAcknowledged" AND "State"<>'NORMAL'))
  THEN RAISE EXCEPTION 'A task safety command still needs robot acknowledgement'; END IF;
- IF EXISTS(SELECT 1 FROM "Robots" r WHERE r."RobotType"<>'SIMULATION' OR NOT EXISTS(
- SELECT 1 FROM "MapDeploymentProfiles" p JOIN "MapConfigurations" m ON m."MapID"=p."MapID" WHERE m."WarehouseID"=r."WarehouseID"))
- THEN RAISE EXCEPTION 'Map reset requires the configured simulation fleet'; END IF;
+ IF (SELECT count(*) FROM "Robots" WHERE "RobotCode" IN ('R01','R02','R04','R05') AND "RobotType"='SIMULATION')<>4
+ OR EXISTS(SELECT 1 FROM "Robots" r WHERE r."RobotType" NOT IN ('SIMULATION','PHYSICAL') OR
+ (r."RobotType"='SIMULATION' AND NOT EXISTS(SELECT 1 FROM "MapDeploymentProfiles" p JOIN "MapConfigurations" m
+ ON m."MapID"=p."MapID" WHERE m."WarehouseID"=r."WarehouseID")) OR
+ (r."RobotCode" IN ('R04','R05') AND NOT EXISTS(SELECT 1 FROM "MapDeploymentProfiles" p JOIN "MapConfigurations" m
+ ON m."MapID"=p."MapID" WHERE p."Key"='map2' AND m."WarehouseID"=r."WarehouseID")) OR
+ (r."RobotType"='PHYSICAL' AND (r."RobotCode" IN ('R01','R02','R04','R05') OR NOT EXISTS(SELECT 1 FROM "MapDeploymentProfiles" p
+ JOIN "MapConfigurations" m ON m."MapID"=p."MapID" WHERE p."Key"='map1' AND m."WarehouseID"=r."WarehouseID"))))
+ THEN RAISE EXCEPTION 'Physical robots must stay in Map 1; R01/R02 must be simulations'; END IF;
+ IF EXISTS(SELECT 1 FROM "Robots" WHERE "RobotType"='PHYSICAL' AND "OperationalStatus" NOT IN ('AVAILABLE','MAINTENANCE'))
+ THEN RAISE EXCEPTION 'Physical robot needs safe recovery'; END IF;
+ IF EXISTS(SELECT 1 FROM "ChargingJobs" j JOIN "Robots" r ON r."RobotID"=j."RobotId" WHERE j."State"<>'COMPLETED'
+ AND (r."RobotType"<>'SIMULATION' OR r."RobotCode" NOT IN ('R01','R02','R04','R05')))
+ OR EXISTS(SELECT 1 FROM "StationBerths" b JOIN "Robots" r ON r."RobotID"=b."RobotId"
+ WHERE r."RobotType"<>'SIMULATION' OR r."RobotCode" NOT IN ('R01','R02','R04','R05'))
+ THEN RAISE EXCEPTION 'Non-Webots charging or berth must be safely recovered'; END IF;
  IF EXISTS(SELECT 1 FROM "ChargingJobs" WHERE "State"<>'COMPLETED' AND ("State"<>'PAUSED' OR "StopAcknowledgedAt" IS NULL))
  OR EXISTS(SELECT 1 FROM "StationBerths" b WHERE NOT EXISTS(SELECT 1 FROM "ChargingJobs" j WHERE j."RobotId"=b."RobotId" AND j."StationId"=b."StationId" AND j."State"='PAUSED' AND j."StopAcknowledgedAt" IS NOT NULL))
  THEN RAISE EXCEPTION 'Docked robots need an actual stopped ACK before switching'; END IF;
@@ -62,22 +77,25 @@ UPDATE "MapDeploymentProfiles" p SET "StationSnapshotJson"=(''' + snapshot + '''
 -- occupy physical bays. Keep charging evidence, close the reset cycle explicitly.
 INSERT INTO "RobotStatusHistories" ("RobotID","PreviousOperationalStatus","NewOperationalStatus","Reason")
 SELECT r."RobotID",r."OperationalStatus",'AVAILABLE','Simulation scene reset after actual charging stop acknowledgement'
-FROM "Robots" r WHERE r."RobotID" IN (''' + ids + ''') AND NOT EXISTS(SELECT 1 FROM "RobotIncidents" i
+FROM "Robots" r WHERE r."RobotID" IN (''' + ids + ''') AND r."RobotType"='SIMULATION' AND r."RobotCode" IN ('R01','R02','R04','R05') AND NOT EXISTS(SELECT 1 FROM "RobotIncidents" i
 WHERE i."RobotID"=r."RobotID" AND NOT i."IsResolved" AND i."Severity" IN ('ERROR','FATAL','HIGH','CRITICAL'))
 AND NOT EXISTS(SELECT 1 FROM "RobotMaintenanceRecords" x WHERE x."RobotID"=r."RobotID" AND x."MaintenanceStatus" IN ('SCHEDULED','IN_PROGRESS'));
-UPDATE "Robots" r SET "OperationalStatus"='AVAILABLE' WHERE r."RobotID" IN (''' + ids + ''')
+UPDATE "Robots" r SET "OperationalStatus"='AVAILABLE' WHERE r."RobotID" IN (''' + ids + ''') AND r."RobotType"='SIMULATION' AND r."RobotCode" IN ('R01','R02','R04','R05')
  AND NOT EXISTS(SELECT 1 FROM "RobotIncidents" i WHERE i."RobotID"=r."RobotID" AND NOT i."IsResolved" AND i."Severity" IN ('ERROR','FATAL','HIGH','CRITICAL'))
  AND NOT EXISTS(SELECT 1 FROM "RobotMaintenanceRecords" x WHERE x."RobotID"=r."RobotID" AND x."MaintenanceStatus" IN ('SCHEDULED','IN_PROGRESS'));
-UPDATE "ChargingJobs" SET "State"='COMPLETED',"Reason"='Explicit stopped simulation map reset; previous berth no longer exists',"UpdatedAt"=now(),"Revision"="Revision"+1 WHERE "State"='PAUSED';
-DELETE FROM "StationBerths";
-UPDATE "Robots" SET "ConnectionStatus"='OFFLINE',"LastHeartbeatTime"=NULL,"LastTelemetryTime"=NULL,"UpdatedAt"=now();
+UPDATE "ChargingJobs" j SET "State"='COMPLETED',"Reason"='Explicit stopped simulation map reset; previous berth no longer exists',"UpdatedAt"=now(),"Revision"=j."Revision"+1
+ FROM "Robots" r WHERE r."RobotID"=j."RobotId" AND r."RobotType"='SIMULATION' AND r."RobotCode" IN ('R01','R02','R04','R05') AND j."State"='PAUSED';
+DELETE FROM "StationBerths" b USING "Robots" r WHERE r."RobotID"=b."RobotId" AND r."RobotType"='SIMULATION' AND r."RobotCode" IN ('R01','R02','R04','R05');
+UPDATE "Robots" SET "ConnectionStatus"='OFFLINE',"LastHeartbeatTime"=NULL,"LastTelemetryTime"=NULL,"UpdatedAt"=now()
+ WHERE "RobotType"='SIMULATION' AND "RobotCode" IN ('R01','R02','R04','R05');
 -- Warehouse station/mapping rows remain independent and are never rewritten.
 INSERT INTO "SystemAuditLogs" ("UserID","ActionCategory","ActionName","EntityType","EntityID","Description")
 SELECT ''' + str(int(actor)) + ''','SIMULATION','RELOCATE_VIRTUAL_FLEET','Robot',r."RobotID"::text,
  json_build_object('fromWarehouse',r."WarehouseID",'toWarehouse',''' + str(target_warehouse) + ''')::text
-FROM "Robots" r WHERE r."RobotCode" IN ('R01','R02') AND r."WarehouseID"<>''' + str(target_warehouse) + ''';
+FROM "Robots" r WHERE r."RobotType"='SIMULATION' AND r."RobotCode" IN ('R01','R02') AND r."WarehouseID"<>''' + str(target_warehouse) + ''';
 UPDATE "Robots" SET "WarehouseID"=''' + str(target_warehouse) + ''',"IsActive"=true,"RegistryRevision"="RegistryRevision"+1
- WHERE "RobotCode" IN ('R01','R02');
+ WHERE "RobotType"='SIMULATION' AND "RobotCode" IN ('R01','R02');
+UPDATE "Robots" SET "IsActive"=''' + ('true' if target == 'map2' else 'false') + ''',"RegistryRevision"="RegistryRevision"+1 WHERE "RobotType"='SIMULATION' AND "RobotCode" IN ('R04','R05');
 -- A full warehouse/world change creates a fresh simulator volume with both
 -- commissioned virtual robots. Retain old setup history, mark it unapplied.
 UPDATE "SimulationDemoLayouts" SET "AppliedAt"=NULL WHERE "MapKey"=''' + quoted(target) + ''';
@@ -146,11 +164,38 @@ def main():
         AND ("State"<>'PAUSED' OR "StopAcknowledgedAt" IS NULL);''') != '0':
         raise SystemExit('Before restarting this map, use Maintenance to pause charging and obtain the actual stop ACK. Resume only after fresh camera localization.')
     ready_ids = []; actor = 0
+    volume_values = {}
     if target != current:
         login = api('/api/v1/auth/login', data={'usernameOrEmail': 'maintenance', 'password': cfg['DEMO_MAINTENANCE_PASSWORD']})
         token = login['accessToken']; actor = requested_actor or login['user']['userId']
         if any(m['assignmentStatus'] == 'ACTIVE' for m in api('/api/v1/missions', token)):
             raise SystemExit('Finish/cancel and safely recover the active mission before switching map')
+        traffic = api('/api/v1/navigation/intersections', token)
+        if any(t['blockedPendingPhysicalClearance'] or t.get('activeRobotCode') or t['waitingCount'] for t in traffic):
+            raise SystemExit('Intersection ownership/clearance must be recovered before changing worlds')
+        # Resolve real service mounts; inspect journals without starting any
+        # robot. The source map's backend state will remain in this volume.
+        container = docker('compose', 'ps', '-aq', 'webots').splitlines()
+        if len(container) != 1: raise SystemExit('Expected one commissioned Webots container')
+        info = json.loads(docker('inspect', container[0]))[0]
+        image = info['Config']['Image']
+        backend_info=json.loads(docker('inspect',docker('compose','ps','-aq','backend')))[0]
+        backend_mounts=[m for m in backend_info['Mounts'] if m['Destination']=='/app/App_Data' and m['Type']=='volume']
+        if len(backend_mounts)!=1 or backend_mounts[0]['Name']!=cfg['AIVEN_BACKEND_VOLUME']:
+            raise SystemExit('Backend volume override differs from configuration. Run tools/upgrade_hybrid_map_switch.py before switching.')
+        mounts = [m for m in info['Mounts'] if m['Destination']=='/state' and m['Type']=='volume']
+        if len(mounts)!=1 or mounts[0]['Name']!=cfg['AIVEN_SIMULATOR_VOLUME']:
+            raise SystemExit('Simulation volume does not match the selected map')
+        physical=json.loads(sql('''SELECT coalesce(json_agg(json_build_object('code',"RobotCode",'warehouse',"WarehouseID")),'[]'::json)
+            FROM "Robots" WHERE "RobotType"='PHYSICAL';'''))
+        source_physical=[r['code'] for r in physical if r['warehouse']==source_warehouse]
+        target_physical=[r['code'] for r in physical if r['warehouse']==target_warehouse]
+        inspect_backend(cfg['AIVEN_BACKEND_VOLUME'], image, source_physical)
+        run = target + '-' + uuid.uuid4().hex[:10]
+        volume_values, target_backend = backend_volumes(cfg, current, target, run)
+        volume_values['AIVEN_'+current.upper()+'_SIMULATOR_VOLUME']=cfg['AIVEN_SIMULATOR_VOLUME']
+        if cfg.get('AIVEN_' + target.upper() + '_BACKEND_VOLUME'):
+            inspect_backend(target_backend, image, target_physical)
         jobs = api('/api/v1/charging', token)['jobs']
         if any(j['state'] not in ('READY', 'PAUSED') for j in jobs):
             raise SystemExit('Finish/recover charging return before changing the physical scene')
@@ -166,26 +211,42 @@ def main():
             if all(j['state'] == 'PAUSED' and j['stopAcknowledgedAt'] for j in pending): break
             if attempt == 59: raise SystemExit('No stopped ACK; map unchanged and robots left paused')
             time.sleep(1)
+        ensure_simulator_safe(cfg['AIVEN_SIMULATOR_VOLUME'], image, pending)
         report('STOPPING_WORLD', 'Robots stopped. Stopping the previous simulation world.')
         subprocess.run(['docker', 'compose', 'stop', 'backend', 'webots'], cwd=ROOT, check=True)
         containers = subprocess.run(['docker', 'compose', 'ps', '--status', 'running', '--services'], cwd=ROOT,
             capture_output=True, text=True, check=True).stdout.split()
         if 'backend' in containers or 'webots' in containers: raise SystemExit('Processes still running; shared map unchanged')
+        # Repeat after actual stop: no stale pre-stop snapshot may discard a
+        # corridor/traffic claim received while the backup was being taken.
+        inspect_backend(cfg['AIVEN_BACKEND_VOLUME'], image, source_physical)
+        subprocess.run(['docker','volume','create',target_backend], check=True, stdout=subprocess.DEVNULL)
+        retained = inspect_backend(target_backend, image, target_physical)
+        layout = starting_layout(manifest, saved_map, retained, target_warehouse, target)
+        prepare_backend(target_backend, image, retained, request_id or run, target_physical)
         old_env = private_dir() / ('env-before-' + current + '-to-' + target + '-' + time.strftime('%Y%m%d-%H%M%S'))
         old_env.write_bytes((ROOT / '.env').read_bytes())
         report('SWITCHING_MAP', 'Activating the selected map and its station mappings.')
         sql(select_sql(target, ready_ids, actor, request_id, source_warehouse, target_warehouse))
-        # A world reset gets fresh safety state; previous volumes remain intact.
-        run = target + '-' + uuid.uuid4().hex[:10]
-        cfg['AIVEN_BACKEND_VOLUME'] = 'smartfleet-aiven-backend-' + run
+        # Each warehouse retains its own physical checkpoint/occupancy state.
+        cfg['AIVEN_BACKEND_VOLUME'] = target_backend
         cfg['AIVEN_SIMULATOR_VOLUME'] = 'smartfleet-aiven-simulator-' + run
     values = dict(AIVEN_MAP_KEY=target, AIVEN_WAREHOUSE_ID=str(target_warehouse), AIVEN_CHARGING_ENABLED='true' if target == 'map2' else 'false',
         AIVEN_MANIFEST='config/dual-lane-manifest.json' if target == 'map2' else 'config/scene-manifest.json',
         AIVEN_WORLD='worlds/smartfleet-dual-lane.wbt' if target == 'map2' else 'worlds/smartfleet.wbt',
         AIVEN_BACKEND_VOLUME=cfg['AIVEN_BACKEND_VOLUME'], AIVEN_SIMULATOR_VOLUME=cfg['AIVEN_SIMULATOR_VOLUME'])
+    values.update(volume_values)
     update_env(values)
     for name in [values['AIVEN_BACKEND_VOLUME'], values['AIVEN_SIMULATOR_VOLUME']]:
         subprocess.run(['docker', 'volume', 'create', name], check=True, stdout=subprocess.DEVNULL)
+    if target != current:
+        write_layout(values['AIVEN_SIMULATOR_VOLUME'], image, layout)
+        old_map2=cfg.get('AIVEN_MAP2_SIMULATOR_VOLUME')
+        sources=[(volume_values['AIVEN_'+current.upper()+'_SIMULATOR_VOLUME'],['R01','R02'])]
+        if target=='map2' and old_map2:sources.append((old_map2,['R04','R05']))
+        # On departure from Map 2 retain all four journals in its archived
+        # source volume; on return carry the moving pair's newest battery.
+        copy_batteries(image,sources,values['AIVEN_SIMULATOR_VOLUME'])
     if args.build:
         config = json.loads(subprocess.run(['docker', 'compose', 'config', '--format', 'json'], cwd=ROOT,
             capture_output=True, text=True, check=True).stdout)

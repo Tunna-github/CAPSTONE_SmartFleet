@@ -8,6 +8,8 @@ namespace SmartFleetBE.Services;
 
 public sealed class SimulationScene
 {
+    public sealed record SimulationRobot(string Code, string DefName);
+    public List<SimulationRobot> Robots { get; set; } = [new("R01","SF_R01"),new("R02","SF_R02")];
     public sealed record Anchor(int ArucoId,int Row,int Col,double MarkerYawDeg,double MarkerSizeM,string? OperationalRole=null);
     public string SceneId { get; set; } = "";
     public int WarehouseId { get; set; }

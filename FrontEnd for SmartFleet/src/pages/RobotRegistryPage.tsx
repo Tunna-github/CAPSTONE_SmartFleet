@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { apiClient } from "../api/client";
+import { useSearchParams } from "react-router-dom";
 
 interface RegisteredRobot {
     robotId:number; warehouseId:number; robotCode:string; robotType:string; model:string; controlSoftware:string;
@@ -8,10 +9,19 @@ interface RegisteredRobot {
 }
 interface Registry {robots:RegisteredRobot[]; warehouses:{warehouseId:number;code:string;name:string;isActive:boolean}[];simulationRegistrationAllowed:boolean}
 export default function RobotRegistryPage() {
+    const [params,setParams]=useSearchParams();
     const [data,setData]=useState<Registry|null>(null),[editing,setEditing]=useState<Partial<RegisteredRobot>|null>(null);
     const [error,setError]=useState(""),[message,setMessage]=useState(""),[busy,setBusy]=useState(false),[search,setSearch]=useState("");
     const reload=useCallback(async()=>{try{const {data}=await apiClient.get<Registry>("/api/v1/robot-registry");setData(data);setError("");}catch(e){setError((e as Error).message);}},[]);
     useEffect(()=>{void reload();},[reload]);
+    useEffect(()=>{
+        if(data && params.get("register")==="PHYSICAL") {
+            const warehouseId=Number(params.get("warehouseId"));
+            if(data.warehouses.some(w=>w.warehouseId===warehouseId && w.isActive))
+                setEditing({robotType:"PHYSICAL",warehouseId,model:"JetRacer",controlSoftware:"ROS_MELODIC_MQTT",maxPayloadWeightKg:10,isActive:true});
+            setParams({}, {replace:true});
+        }
+    },[data,params,setParams]);
     const field="w-full rounded-lg border p-2 bg-[var(--surface-3)] text-[var(--text-primary)]";
     async function save(event:FormEvent<HTMLFormElement>) {
         event.preventDefault();if(!editing||busy)return;setBusy(true);setError("");setMessage("");

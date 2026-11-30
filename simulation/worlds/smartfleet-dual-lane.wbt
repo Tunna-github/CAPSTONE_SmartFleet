@@ -252,4 +252,56 @@ DEF SF_R02 TurtleBot3Burger {
     }
   ]
 }
+DEF SF_R04 TurtleBot3Burger {
+  translation 4.575 -1.0 -0.0004935372
+  rotation 0 0 1 3.141592653589793
+  name "R04"
+  controller "my_controller_testing_fleet"
+  controllerArgs [
+    "--traffic-test-hold=0"
+    "--sim-lidar=true"
+    "--intersection-pilot=true"
+    "--robot-code=R04"
+  ]
+  extensionSlot [
+    Camera {
+      translation 0.080866 0.0077265 0.0906544
+      rotation 0 -1 0 -1.56271
+      fieldOfView 0.85404
+      width 626
+      height 250
+    }
+    InertialUnit {
+    }
+    RobotisLds01 {
+      rotation 0 0 -1 0.261798
+    }
+  ]
+}
+DEF SF_R05 TurtleBot3Burger {
+  translation 4.575 0.5 -0.0004935372
+  rotation 0 0 1 3.141592653589793
+  name "R05"
+  controller "my_controller_testing_fleet"
+  controllerArgs [
+    "--traffic-test-hold=0"
+    "--sim-lidar=true"
+    "--intersection-pilot=true"
+    "--robot-code=R05"
+  ]
+  extensionSlot [
+    Camera {
+      translation 0.080866 0.0077265 0.0906544
+      rotation 0 -1 0 -1.56271
+      fieldOfView 0.85404
+      width 626
+      height 250
+    }
+    InertialUnit {
+    }
+    RobotisLds01 {
+      rotation 0 0 -1 0.261798
+    }
+  ]
+}
 Robot { name "SmartFleet simulation observer" supervisor TRUE controller "smartfleet_observer" }

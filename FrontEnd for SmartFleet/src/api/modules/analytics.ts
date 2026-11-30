@@ -33,4 +33,4 @@ export function useAnalytics(query:string) {
     },[query]);
     return {report,error};
 }
-export const metric=(value:number|null|undefined,suffix='')=>value==null?'N/A':`${value.toLocaleString(undefined,{maximumFractionDigits:2})}${suffix}`;
+export const metric=(value:number|null|undefined,suffix='')=>value==null?'N/A':`${value.toLocaleString("en-GB",{maximumFractionDigits:2})}${suffix}`;

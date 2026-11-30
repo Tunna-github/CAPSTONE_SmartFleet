@@ -10,6 +10,16 @@ namespace SmartFleetBE.Tests;
 public sealed class MapSwitchTests
 {
     [Fact]
+    public void RetainedPhysicalCheckpointNeverCountsAsFreshDispatchLocalizationAfterRestart()
+    {
+        using var f=new MissionVerificationTests.Fixture();
+        f.Routes.RecordCameraProgress("R03",2,0,f.Nav.GetMap().Revision);
+        f.Restart();
+        Assert.Equal(2,f.Routes.GetLastKnownCheckpoints()["R03"]);
+        Assert.False(f.Routes.GetRobotPositions().ContainsKey("R03"));
+        Assert.False(f.Routes.HasFreshLocalization("R03"));
+    }
+    [Fact]
     public void SharedSceneBindsToSelectedWarehouseWithoutChangingPhysicalGeometry()
     {
         var path=Path.GetTempFileName();

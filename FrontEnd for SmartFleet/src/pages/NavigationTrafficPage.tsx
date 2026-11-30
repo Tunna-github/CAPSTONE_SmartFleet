@@ -18,7 +18,7 @@ const buttonStyle = {
 
 function dateLabel(value: string): string {
   const ms = Date.parse(value);
-  return Number.isFinite(ms) ? new Date(ms).toLocaleTimeString() : value;
+  return Number.isFinite(ms) ? new Date(ms).toLocaleTimeString("en-GB") : value;
 }
 
 export default function NavigationTrafficPage() {
@@ -96,7 +96,7 @@ export default function NavigationTrafficPage() {
         <button className="rounded-lg px-3 py-2 text-xs font-semibold" style={buttonStyle}
           onClick={() => void reloadMap().catch(() => {})}>Reload map from Backend</button>
         {updatedAt && <span className="text-xs" style={{ color: "var(--text-faint)" }}>
-          Updated at {updatedAt.toLocaleTimeString()} · polls every 3 seconds
+          Updated at {updatedAt.toLocaleTimeString("en-GB")} · polls every 3 seconds
         </span>}
       </div>
 

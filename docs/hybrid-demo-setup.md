@@ -1,6 +1,12 @@
 # Chọn robot mô phỏng và vị trí bắt đầu khi demo
 
-Đăng nhập **Admin**, mở **Live tracking & handover**. Ngay dưới phần chọn Map có bảng **Simulation robots & starting QR**.
+Đăng nhập **Admin**, mở **Live tracking & handover**. Ngay dưới phần chọn Map có bảng **Simulation robots & starting QR**. Hướng dẫn hiện tại được cập nhật ngày 30/11/2026.
+
+Map 1 có ba nút **Simulation only**, **Physical only**, **Hybrid**. Chọn nút để soạn cấu hình, nhập lý do/xác nhận rồi bấm **Apply simulation setup** để áp dụng. Physical only tắt các body ảo; Simulation only chặn giao task cho xe thật; Hybrid cho phép cả hai loại theo các điều kiện dispatch thông thường. Chế độ chỉ có hiệu lực khi host đã hoàn tất và xác minh cấu hình. Không thay loại robot, vị trí hoặc quyền sở hữu hàng của xe thật.
+
+**Add simulated robot** bật một slot R01/R02 đang tắt và chọn QR còn trống. Map 1 giữ tối đa hai robot ảo. **Add physical robot** trong Physical only/Hybrid mở Robot Registry với warehouse Map 1 đã chọn sẵn. Đăng ký không khởi động driver, không đặt vị trí và không làm xe online; cần profile/agent MQTT của xe thật dùng đúng định danh riêng. R01/R02/R04/R05 là định danh mô phỏng; dùng mã riêng cho xe thật, ví dụ R03 hoặc R06.
+
+Map 2 chỉ mô phỏng, có bốn slot **R01, R02, R04, R05** và bốn bay CHG1–CHG4, mỗi bay một xe. Bốn xe dùng cùng controller, giao task, xác nhận hàng, điều phối đường/giao lộ, telemetry/pin và cơ chế giữ chỗ sạc. R04/R05 chỉ hoạt động trên Map 2; khi chọn Map 1, hai xe này offline/inactive và vẫn thuộc warehouse Map 2.
 
 - Mỗi R01/R02 có checkbox **Enable simulated**, QR khởi đầu và hướng nhìn trên bản đồ 2D.
 - Chạy một Webots và một JetRacer: bật R01, chọn ví dụ QR4, hướng East để đi vào giao lộ giữa bản đồ Map 1; tắt R02.
@@ -32,7 +38,7 @@ Chạy stack theo cấu hình hybrid đã chọn trong `.env`, và chạy `tools
 
 Cài mới môi trường Aiven: `python tools/map_switch_worker.py --configure` cài schema bổ sung sau backup. Build lại `backend`, `web`, `webots` sau khi cập nhật code. Không đổi volume runtime hiện tại. Cấu hình đặt robot được lưu trong database và `demo-layout.json` trong volume simulator hiện có. Bản sao database và cấu hình trước lần đổi nằm trong `%LOCALAPPDATA%/SmartFleet/aiven-migration`.
 
-Map 1 và Map 2 vẫn là hai warehouse khác nhau. Bố trí robot chỉ áp dụng trên map đang hoạt động, không chuyển warehouse hay vị trí của xe thật. Quy tắc an toàn của nút chuyển Map vẫn giữ nguyên.
+Map 1 và Map 2 vẫn là hai warehouse khác nhau. Chuyển Map di chuyển warehouse của R01/R02 theo world, giữ R04/R05 tại Map 2 và giữ toàn bộ xe thật tại Map 1. Luồng host lưu trạng thái backend riêng cho từng map, giữ checkpoint/corridor vật lý và lịch sử. Không cấp tuyến hay grant Map 2 cho xe thật của Map 1. Xem [chi tiết nâng cấp và kiểm tra an toàn](hybrid-map-switch-2026-11-30.md).
 
 Khi thực hiện một lần chuyển warehouse/world đầy đủ, simulator volume mới khởi tạo cả hai robot mô phỏng mặc định. Sau khi chuyển xong, chọn lại cấu hình demo mong muốn tại bảng này; lịch sử cấu hình cũ vẫn được lưu.
 

@@ -51,7 +51,7 @@
   ],
   "limitations": [
     "No automatic physical curved turns or return-to-charge implementation in this straight demo adapter",
-    "No ROS2 migration; existing ROS Melodic reused",
+    "Existing ROS Melodic (ROS 1) reused without changing the robot's installed runtime",
     "No claim of calibrated physical distance or collision safety from software tests"
   ]
 }

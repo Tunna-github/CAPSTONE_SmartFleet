@@ -65,7 +65,7 @@ export default function EnergyPlanningPanel() {
     {message && <p role="status" className="sf-notice">{message}</p>}{error && <p role="alert" className="sf-notice sf-notice-danger">{error}</p>}
     <div className="grid gap-3 md:grid-cols-2">{robots.map(r => <article key={r.robotId} className="rounded-lg border border-[var(--border-subtle)] p-3 text-sm">
       <strong>{r.robotCode} · {r.robotType}</strong><p>{r.batterySource === "SIMULATED" ? "Simulated" : r.batterySource === "MEASURED" ? "Actual measured" : "Unknown source"} battery: {r.batteryPercent == null ? "unknown" : Number(r.batteryPercent.toFixed(2))}% · {r.batteryFresh ? "fresh" : "stale / missing"}</p>
-      <p className="sf-muted text-xs">{r.batteryObservedAt ? new Date(r.batteryObservedAt).toLocaleString() : "No battery sample"}</p>
+      <p className="sf-muted text-xs">{r.batteryObservedAt ? new Date(r.batteryObservedAt).toLocaleString("en-GB") : "No battery sample"}</p>
       {!r.profile.calibrated && <p className="mt-2">Not calibrated: energy sufficiency is unknown. Distance/speed are provisional.</p>}
       <p className="sf-muted text-xs mt-2">{r.profile.note}</p>
       {r.rechargePending && <p role="status">Waiting for stopped controller recharge acknowledgement.</p>}

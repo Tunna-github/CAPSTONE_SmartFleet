@@ -120,10 +120,12 @@ Solid { translation 0 0 -0.05 children [ Shape { appearance PBRAppearance { base
             color = '0.55 0.86 0.63' if a['operationalRole']=='CHARGING' else '0.61 0.79 0.94'
             world += f'Solid {{ translation {x} {y} 0.002 children [ Shape {{ appearance PBRAppearance {{ baseColor {color} roughness 1 metalness 0 }} geometry Plane {{ size 0.40 0.40 }} }} ] name "bay-{m}" }}\n'
         world += f'Solid {{ translation {x} {y} 0.005 rotation 0 0 1 1.5707963267948966 children [ Shape {{ appearance PBRAppearance {{ baseColorMap ImageTexture {{ url [ "textures/dual-lane/QR{m}.png" ] }} metalness 0 roughness 1 }} geometry Plane {{ size 0.04 0.04 }} }} ] name "QR{m}" }}\n'
-    for code,marker in [('R01',0),('R02',67)]:
+    robot_starts=[('R01',0),('R02',67),('R04',68),('R05',69)]
+    for code,marker in robot_starts:
         # Existing validated robot and downward camera assembly. This is only
         # initial placement; heading is determined from camera + IMU.
-        block = re.search(r'DEF SF_'+code+r' TurtleBot3Burger \{.*?\n\}',original,re.S).group()
+        template='R01' if code=='R01' else 'R02'
+        block = re.search(r'DEF SF_'+template+r' TurtleBot3Burger \{.*?\n\}',original,re.S).group().replace(template,code)
         a = anchors[marker]
         block = re.sub(r'translation [^\n]+',f"translation {a['worldX']+.075} {a['worldY']} -0.0004935372",block,count=1)
         block = re.sub(r'rotation [^\n]+','rotation 0 0 1 3.141592653589793',block,count=1)
@@ -139,7 +141,7 @@ Solid { translation 0 0 -0.05 children [ Shape { appearance PBRAppearance { base
         directedLinks=True,markerDictionary='DICT_4X4_250',metersPerGridCell=.5,
         worldToGrid=[[0,2,10],[2,0,7]],worldToMapYawDeg=180.,
         anchors=[{k:v for k,v in a.items() if k != 'isIntersection'} for a in sorted(anchors.values(),key=lambda a:a['arucoId'])],
-        corridors=edges,intersections=[],assets=assets,robots=old['robots'],chargingBays=bays)
+        corridors=edges,intersections=[],assets=assets,robots=[dict(code=c,defName='SF_'+c) for c,_ in robot_starts],chargingBays=bays)
     (root/'config/dual-lane-manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
     print(f'Built {len(anchors)} markers, {len(edges)} directed links, four charging bays. Existing nine station IDs retained.')
 

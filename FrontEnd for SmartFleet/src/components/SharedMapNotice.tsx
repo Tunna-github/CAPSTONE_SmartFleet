@@ -85,7 +85,7 @@ export default function SharedMapNotice({ visible, sceneId, onMapChanged }: { vi
   return <section className="sf-card p-4 mb-4" aria-label="Warehouse map selection">
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div><p className="sf-eyebrow">SIMULATION MAP</p><h2 className="text-base font-semibold">{data.profiles.find(p => p.isActive)?.name ?? data.activeKey}</h2>
-        <p className="sf-muted text-sm mt-1">Each warehouse keeps its own tasks and stations. One warehouse world runs at a time for all users.</p></div>
+        <p className="sf-muted text-sm mt-1">R01/R02 follow the selected world. Map 1 supports hybrid operation; physical robots keep their warehouse and last observed position. Map 2 is simulation only with R01, R02, R04 and R05 and four charging bays.</p></div>
       <div className="flex flex-wrap gap-2" aria-label="Saved map versions">{data.profiles.map(p => <button key={p.key} type="button"
         className={p.isActive ? "sf-button sf-button-primary" : "sf-button"} aria-pressed={p.isActive}
         disabled={p.isActive || !canSelect} onClick={() => { setTarget(p); setReason(""); setConfirmed(false); setError(""); requestId.current = createRequestId(); }}>
@@ -96,16 +96,16 @@ export default function SharedMapNotice({ visible, sceneId, onMapChanged }: { vi
     {(changing || operation?.state === "FAILED_HOLD" || operation?.state === "FAILED" || operation?.state === "SUCCEEDED") && <div className="sf-notice mt-3" role="status" aria-live="polite">
       <strong>{operation!.state === "SUCCEEDED" ? "Last completed map change" : stage[operation!.state] ?? "Changing map"}</strong>
       {operation!.state === "SUCCEEDED" && <span className="block text-xs mt-1">Historical result. Current robot availability is shown below; this does not mean the robots are online now.
-        {(operation!.updatedAt || operation!.requestedAt) && <> Recorded: {new Date(operation!.updatedAt || operation!.requestedAt!).toLocaleString()}.</>}</span>}
+        {(operation!.updatedAt || operation!.requestedAt) && <> Recorded: {new Date(operation!.updatedAt || operation!.requestedAt!).toLocaleString("en-GB")}.</>}</span>}
       <span className="block text-sm mt-1">{operation!.message}</span>
       {operation!.backupReady && <span className="block text-xs mt-1">Database backup verified and retained on the simulation host.</span>}
       {changing && <span className="block text-xs mt-1">Dispatch is locked during the change. {unavailable ? "The server is restarting; progress will resume automatically." : "You can keep this page open."}</span>}
     </div>}
     {target && createPortal(<div className="map-switch-backdrop"><div ref={dialog} className="sf-card w-full max-w-xl p-6" role="dialog" aria-modal="true" aria-labelledby="map-change-title">
       <h2 id="map-change-title" className="text-xl font-semibold">Switch to {target.key === "map1" ? "Map 1" : "Map 2"}?</h2>
-      <p className="sf-muted mt-3">This changes the map for everyone and reloads the Webots world. The system saves a database backup and waits for robot stop acknowledgements first. Active missions block the change.</p>
+      <p className="sf-muted mt-3">This changes the shared world and moves only R01/R02. Physical robots remain in Map 1 and cannot receive Map 2 missions. The system backs up the database and preserves physical checkpoints. Active missions, safety holds and intersection locks block the change.</p>
       <label className="block mt-4">Reason<input className="sf-input mt-2 w-full" value={reason} maxLength={500} onChange={e => setReason(e.target.value)} placeholder="Why are you changing the simulation map?" /></label>
-      <label className="flex items-start gap-2 mt-4 text-sm"><input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)} />I confirm that this is a shared simulation world change.</label>
+      <label className="flex items-start gap-2 mt-4 text-sm"><input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)} />I confirm all physical robots are safely stopped with no pending load recovery, and this changes the shared simulation world.</label>
       {(error || blocked) && <p className="sf-notice sf-notice-danger mt-3" role="alert">{error || blocked}</p>}
       <div className="flex justify-end gap-2 mt-5"><button className="sf-button" disabled={sending} onClick={() => setTarget(null)}>Keep current map</button>
         <button className="sf-button sf-button-primary" disabled={!canSelect || !confirmed || !reason.trim()} onClick={() => void submit()}>{sending ? "Submitting…" : "Back up & switch map"}</button></div>

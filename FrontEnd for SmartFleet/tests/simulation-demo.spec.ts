@@ -2,7 +2,7 @@ import { test, expect, type Page } from "@playwright/test";
 
 async function setup(page: Page, role = "Administrator") {
   const user = { userId: 42, fullName: role, roles: [role] };
-  const state = { available: true, mapKey: "map1", mapRevision: 5, revision: 0, blockedReason: "", blockedQrIds: [] as number[],
+  const state = { available: true, mapKey: "map1", warehouseId: 2, mapRevision: 5, revision: 0, blockedReason: "", blockedQrIds: [] as number[],
     robots: [{ robotCode: "R01", enabled: true, arucoId: 0, headingDeg: 0 }, { robotCode: "R02", enabled: true, arucoId: 4, headingDeg: -90 }],
     physicalRobots: [{ robotCode: "R03", connectionStatus: "ONLINE", arucoId: 6 }], checkpoints: [0, 2, 3, 4, 5, 6, 7, 8].map(arucoId => ({ arucoId })),
     operation: null as null | { id: string; state: string; message: string; backupReady: boolean } };
@@ -27,6 +27,37 @@ async function setup(page: Page, role = "Administrator") {
   });
   return { state, requests };
 }
+
+test("Map 2 exposes four simulation slots and submits all four without physical controls", async ({ page }) => {
+  const {state,requests}=await setup(page);
+  state.mapKey="map2";state.physicalRobots=[];
+  state.robots.push({robotCode:"R04",enabled:true,arucoId:2,headingDeg:0},{robotCode:"R05",enabled:true,arucoId:3,headingDeg:0});
+  await page.goto("/simulation");
+  const panel=page.getByRole("region",{name:"Simulation robot setup"});
+  await expect(panel.getByRole("checkbox",{name:/Enable simulated/})).toHaveCount(4);
+  await expect(panel.getByText("4 simulated robots selected")).toBeVisible();
+  await panel.getByLabel("R04 facing").selectOption("-90");
+  await panel.getByLabel("Simulation setup reason").fill("Four robots for four charging bays");
+  await panel.getByRole("checkbox",{name:/I confirm/}).check();
+  await panel.getByRole("button",{name:"Apply simulation setup"}).click();
+  expect((requests[0].robots as {robotCode:string}[]).map(r=>r.robotCode)).toEqual(["R01","R02","R04","R05"]);
+  await expect(panel.getByRole("group",{name:"Map 1 fleet mode"})).toHaveCount(0);
+});
+
+test("Map 1 mode buttons disable virtual bodies, link physical registration to Map 1, and can add a simulation safely",async({page})=>{
+  const {requests}=await setup(page);await page.goto("/simulation");
+  const panel=page.getByRole("region",{name:"Simulation robot setup"});
+  await panel.getByRole("button",{name:"Physical only",exact:true}).click();
+  await expect(panel.getByRole("checkbox",{name:"Enable simulated R01"})).not.toBeChecked();
+  await expect(panel.getByRole("link",{name:"Add physical robot"})).toHaveAttribute("href","/admin/robots?register=PHYSICAL&warehouseId=2");
+  await panel.getByRole("button",{name:"Simulation only",exact:true}).click();
+  await expect(panel.getByRole("button",{name:"Simulation only",exact:true})).toHaveAttribute("aria-pressed","true");
+  await expect(panel.getByRole("checkbox",{name:"Enable simulated R01"})).toBeChecked();
+  await panel.getByLabel("Simulation setup reason").fill("Use only virtual robots for this demonstration");
+  await panel.getByRole("checkbox",{name:/I confirm/}).check();
+  await panel.getByRole("button",{name:"Apply simulation setup"}).click();
+  expect(requests[0].mode).toBe("SIMULATION_ONLY");
+});
 
 test("Admin selects one virtual robot at QR4 without editing physical camera position", async ({ page }) => {
   const { requests } = await setup(page); await page.goto("/simulation");

@@ -87,6 +87,49 @@ public sealed class SimulationDemoTests
     }
 
     [Fact]
+    public async Task FourRobotMapUsesAllCommissionedIdentitiesAndRejectsPhysicalOrMissingSlots()
+    {
+        using var f=new Fixture();
+        f.Scene.Robots=[new("R01","SF_R01"),new("R02","SF_R02"),new("R04","SF_R04"),new("R05","SF_R05")];
+        foreach(var (id,code) in new[]{(4,"R04"),(5,"R05")})
+            f.Db.Robots.Add(new Robot {RobotId=id,RobotCode=code,RobotType="SIMULATION",WarehouseId=1,Model="Test",
+                ControlSoftware="Test",MqttClientIdentifier="sim-"+code,IsActive=true,OperationalStatus="AVAILABLE",ConnectionStatus="OFFLINE"});
+        await f.Db.SaveChangesAsync();
+        var request=f.Write() with { Robots=[new("R01",true,0,0),new("R02",true,2,0),new("R04",false,null,0),new("R05",false,null,0)] };
+        SimulationDemoService.Validate(request,f.Scene);
+        Assert.Throws<ArgumentException>(()=>SimulationDemoService.Validate(f.Write(),f.Scene));
+        Assert.Throws<ArgumentException>(()=>SimulationDemoService.Validate(request with {Robots=[new("R01",true,0,0),new("R02",true,2,0),new("R04",false,null,0),new("R03",false,null,0)]},f.Scene));
+        await f.Service.Request(request,1,default);
+        f.Db.SceneChangeRequests.Single().State="STOPPING_WORLD";await f.Db.SaveChangesAsync();
+        await f.Service.ConfirmStopped(request.RequestId,default);
+        Assert.False(f.Db.Robots.Single(r=>r.RobotCode=="R04").IsActive);
+        Assert.False(f.Db.Robots.Single(r=>r.RobotCode=="R05").IsActive);
+    }
+
+    [Fact]
+    public async Task ModeChangesTakeEffectOnlyAfterVerifiedSetupAndMap2RejectsPhysicalMode()
+    {
+        using var f=new Fixture();
+        var physical=f.Write(0) with {Mode="PHYSICAL_ONLY"};
+        SimulationDemoService.Validate(physical,f.Scene);
+        Assert.Throws<ArgumentException>(()=>SimulationDemoService.Validate(f.Write(1) with {Mode="PHYSICAL_ONLY"},f.Scene));
+        Assert.Throws<ArgumentException>(()=>SimulationDemoService.Validate(physical with {ExpectedMapKey="map2"},f.Scene));
+        await f.Service.Request(physical,1,default);
+        var cfg=new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?> {
+            ["SharedDatabase:Enabled"]="true",["Deployment:MapKey"]="map1"}).Build();
+        Assert.Equal("HYBRID",await DemoFleetModePolicy.Read(f.Db,cfg,default));
+        var row=f.Db.SimulationDemoLayouts.Single();row.AppliedAt=DateTime.UtcNow;
+        var job=f.Db.SceneChangeRequests.Single();job.State="SUCCEEDED";job.UpdatedAt=DateTime.UtcNow;await f.Db.SaveChangesAsync();
+        Assert.Equal("PHYSICAL_ONLY",await DemoFleetModePolicy.Read(f.Db,cfg,default));
+        // A failed newer draft cannot overwrite the applied authorization mode.
+        row.LayoutJson=row.LayoutJson.Replace("PHYSICAL_ONLY","HYBRID");row.AppliedAt=null;
+        f.Db.SceneChangeRequests.Add(new(){Id=Guid.NewGuid(),HostId=job.HostId,Kind=SimulationDemoService.Kind,
+            TargetKey="map1",SourceKey="map1",State="FAILED",UpdatedAt=DateTime.UtcNow.AddSeconds(1),RequestedBy=1,
+            Reason="Failed draft",PayloadJson=row.LayoutJson});await f.Db.SaveChangesAsync();
+        Assert.Equal("PHYSICAL_ONLY",await DemoFleetModePolicy.Read(f.Db,cfg,default));
+    }
+
+    [Fact]
     public async Task ActiveMissionAndPhysicalIdentityCannotBeRepositioned()
     {
         using var busy = new Fixture(idle:false);

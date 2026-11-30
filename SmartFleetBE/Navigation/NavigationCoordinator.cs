@@ -189,7 +189,7 @@ public sealed class NavigationCoordinator
 
     public void RemoveStoppedSimulationOccupancy(string code)
     {
-        if(code is not ("R01" or "R02")) throw new InvalidOperationException("Only commissioned simulation identities may be reset.");
+        if(code is not ("R01" or "R02" or "R04" or "R05")) throw new InvalidOperationException("Only commissioned simulation identities may be reset.");
         lock(_gate) {
             if(!CanRemoveStoppedSimulation(code)) throw new InvalidOperationException("Simulation owns an intersection; recover it before placement.");
             foreach(var traffic in _intersections.Values) {

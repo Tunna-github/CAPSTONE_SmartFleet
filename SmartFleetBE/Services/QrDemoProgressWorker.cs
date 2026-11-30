@@ -26,9 +26,19 @@ public sealed class QrDemoProgressWorker(IServiceScopeFactory scopes, IConfigura
                 if (report == null || string.IsNullOrWhiteSpace(report.EventId) || report.EventId.Length > 100) return;
                 using var scope = scopes.CreateScope();
                 var db = scope.ServiceProvider.GetRequiredService<SmartFleetDbContext>();
-                var robotType=await db.Robots.Where(r=>r.RobotCode==parts[2] && r.IsActive)
-                    .Select(r=>r.RobotType).SingleOrDefaultAsync(stoppingToken);
-                if(robotType==null) return;
+                var robot=await db.Robots.Where(r=>r.RobotCode==parts[2] && r.IsActive)
+                    .Select(r=>new {r.RobotType,r.WarehouseId}).SingleOrDefaultAsync(stoppingToken);
+                if(robot==null) return;
+                var robotType=robot.RobotType;
+                if (!routes.SupportsWarehouse(robot.WarehouseId))
+                {
+                    // Never send the Map 2 marker graph to the Map 1 JetRacer,
+                    // or let a late report populate the new world's QR cache.
+                    await publisher.PublishAsync($"smartfleet/robot/{parts[2]}/qr-progress-ack",
+                        JsonSerializer.Serialize(new { eventId=report.EventId, missionId=report.MissionId,
+                            accepted=false, reason="Robot warehouse is not the active map. Remain stopped until its map is selected." },Options),stoppingToken);
+                    return;
+                }
                 if (report.Event == "LOCALIZATION_CONFIG")
                 {
                     await publisher.PublishAsync($"smartfleet/robot/{parts[2]}/localization-map",

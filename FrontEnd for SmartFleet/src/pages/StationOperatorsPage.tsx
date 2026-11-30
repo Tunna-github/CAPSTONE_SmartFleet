@@ -71,7 +71,7 @@ export default function StationOperatorsPage() {
     }
     const stations = catalog?.stations.filter(s => s.warehouseId === warehouseId && s.isActive &&
         s.arucoId != null && ["PICKUP", "DELIVERY", "TRANSFER"].includes(s.type)) ?? [];
-    return <main className="sf-data-page flex-1 overflow-auto p-6"><h1 className="text-xl font-bold">Station Operators · Phân công trạm</h1>
+    return <main className="sf-data-page flex-1 overflow-auto p-6"><h1 className="text-xl font-bold">Station Operators</h1>
         <p className="sf-muted mt-2">One responsible account per station. Map 1 and Map 2 are independent. Assignment changes are audited; existing accounts and passwords are preserved.</p>
         <div className="flex flex-wrap gap-3 items-end mt-5"><label className="sf-label">Warehouse<select aria-label="Warehouse" className="sf-input block mt-1" value={warehouseId}
             onChange={e => { setWarehouseId(Number(e.target.value)); setCredentials([]); setMessage(""); }}>

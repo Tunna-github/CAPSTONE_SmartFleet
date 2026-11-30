@@ -25,7 +25,7 @@ export default function NotificationPanel({ collapsed }: { collapsed: boolean })
             {error && <p role="alert">{error}</p>}
             {!items.length && !error && <p className="py-3 text-sm">No notifications.</p>}
             {items.map(item => <article className="border-t py-3 text-sm" key={item.notificationId}>
-                <strong>{item.title}</strong><p>{item.message}</p><p className="text-xs opacity-60">{item.severity} · {new Date(item.createdAt).toLocaleString()}</p>
+                <strong>{item.title}</strong><p>{item.message}</p><p className="text-xs opacity-60">{item.severity} · {new Date(item.createdAt).toLocaleString("en-GB")}</p>
                 {!item.isRead && <button className="mt-2 rounded border px-2 py-1" onClick={() => void read(item.notificationId)}>Mark as read</button>}
             </article>)}
         </section>}

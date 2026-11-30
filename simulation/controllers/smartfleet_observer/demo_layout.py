@@ -1,9 +1,6 @@
 """Validated virtual placement. No physical robot, navigation or mission writes."""
 import math
 
-CODES = {"R01", "R02"}
-
-
 def placements(envelope, manifest):
     if envelope.get("sceneId") != manifest["sceneId"] or envelope.get("worldSha256") != manifest["worldSha256"]:
         raise ValueError("Saved simulation setup belongs to a different commissioned world")
@@ -11,8 +8,9 @@ def placements(envelope, manifest):
     if envelope["mapRevision"] != request["expectedMapRevision"]:
         raise ValueError("Map revision does not match placement request")
     slots = request["robots"]
-    if len(slots) != 2 or {s["robotCode"] for s in slots} != CODES:
-        raise ValueError("Only the two commissioned simulation identities can be placed")
+    codes = {r['code'] for r in manifest['robots']}
+    if len(slots) != len(codes) or {s["robotCode"] for s in slots} != codes:
+        raise ValueError("Only this world's commissioned simulation identities can be placed")
     anchors = {a["arucoId"]: a for a in manifest["anchors"]}
     occupied = set()
     result = {}

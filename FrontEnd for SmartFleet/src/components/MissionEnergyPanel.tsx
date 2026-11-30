@@ -24,7 +24,7 @@ export default function MissionEnergyPanel({ missionId }: { missionId: number })
   return <div className="sf-notice mt-3 text-xs space-y-1" aria-label="Mission energy forecast">
     <strong>Remaining task estimate</strong>
     <p>{duration(data.remainingSecondsMax)} {e.timeBasis === "SIMULATION_SECONDS" ? "simulation time" : "real time"}, from the last camera-confirmed checkpoint.</p>
-    {data.held ? <p>Paused / safety hold — no finish time scheduled.</p> : data.waitingForOperator ? <p>Waiting for operator verification — finish time is unknown.</p> : data.estimatedFinishUtc ? <p>Approximate finish: {new Date(data.estimatedFinishUtc).toLocaleTimeString()}</p> : <p>Finish time is not available yet.</p>}
+    {data.held ? <p>Paused / safety hold — no finish time scheduled.</p> : data.waitingForOperator ? <p>Waiting for operator verification — finish time is unknown.</p> : data.estimatedFinishUtc ? <p>Approximate finish: {new Date(data.estimatedFinishUtc).toLocaleTimeString("en-GB")}</p> : <p>Finish time is not available yet.</p>}
     <p>{e.batterySource}: {e.batteryPercent == null ? "?" : Number(e.batteryPercent.toFixed(2))}%. {e.decision === "INSUFFICIENT" ? "Energy risk — Maintenance must inspect and recharge manually after a safe stop/recovery." : e.decision === "SUFFICIENT" ? `Estimated arrival ${e.arrivalBatteryPercent?.toFixed(1)}% with ${e.reservePercent}% reserve.` : "Battery sufficiency is not verified."}</p>
   </div>;
 }

@@ -133,6 +133,12 @@ public sealed class QrDemoRouteService
             .ToDictionary(p => p.Key, p => p.Value, StringComparer.OrdinalIgnoreCase);
     }
 
+    // Display-only history, never a source of dispatch/localization freshness.
+    public IReadOnlyDictionary<string, int> GetLastKnownCheckpoints()
+    {
+        lock (_gate) return new Dictionary<string,int>(_store.RobotPositions, StringComparer.OrdinalIgnoreCase);
+    }
+
     public IReadOnlyDictionary<string, RobotLocalization> GetRobotLocalizations()
     {
         var revision = _navigation.GetMap().Revision;
@@ -150,7 +156,7 @@ public sealed class QrDemoRouteService
     }
     public void RemoveStoppedSimulationPosition(string code)
     {
-        if(code is not ("R01" or "R02")) throw new InvalidOperationException("Physical camera positions cannot be edited.");
+        if(code is not ("R01" or "R02" or "R04" or "R05")) throw new InvalidOperationException("Physical camera positions cannot be edited.");
         lock(_gate) {
             _freshRobotPositions.Remove(code); _localizations.Remove(code); _store.RobotPositions.Remove(code); SaveLocked();
         }

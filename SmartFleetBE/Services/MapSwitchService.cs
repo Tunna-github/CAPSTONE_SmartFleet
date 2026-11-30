@@ -3,26 +3,41 @@ using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
+using SmartFleetBE.Navigation;
 
 namespace SmartFleetBE.Services;
 
 public sealed record MapSwitchWrite(Guid RequestId, string TargetKey, string ExpectedActiveKey, string Reason, bool Confirmed);
 
-public sealed class MapSwitchService(SmartFleetDbContext db, IConfiguration config)
+public sealed class MapSwitchService(SmartFleetDbContext db, IConfiguration config, NavigationCoordinator navigation)
 {
     // Physical geometry/manifest validation is repeated on the host before backup
     // and inside the stopped-world transaction before any activation.
-    private const string BlockedSql = """
+    public const string BlockedSql = """
         SELECT CASE
         WHEN EXISTS(SELECT 1 FROM "TaskAssignments" WHERE "AssignmentStatus"='ACTIVE')
           OR EXISTS(SELECT 1 FROM "Missions" WHERE "MissionStatus" NOT IN ('COMPLETED','FAILED','ABORTED'))
           THEN 'A robot has an active or interrupted mission. Finish or safely recover it first.'
-        WHEN EXISTS(SELECT 1 FROM "TaskInterventions" WHERE "State" IN ('CANCEL_STOP_PENDING','RETURNING_HOME','CANCEL_REQUESTED')
+        WHEN EXISTS(SELECT 1 FROM "TaskInterventions" WHERE "Paused" OR "State" IN ('CANCEL_STOP_PENDING','RETURNING_HOME','CANCEL_REQUESTED')
           OR ("CommandId" IS NOT NULL AND NOT "CommandAcknowledged" AND "State"<>'NORMAL'))
           THEN 'A robot safety command is still awaiting acknowledgement.'
-        WHEN EXISTS(SELECT 1 FROM "Robots" r WHERE r."RobotType"<>'SIMULATION' OR NOT EXISTS(
-          SELECT 1 FROM "MapDeploymentProfiles" p JOIN "MapConfigurations" m ON m."MapID"=p."MapID" WHERE m."WarehouseID"=r."WarehouseID"))
-          THEN 'Map switching requires robots registered to the configured simulation warehouses.'
+        WHEN (SELECT count(*) FROM "Robots" WHERE "RobotCode" IN ('R01','R02','R04','R05') AND "RobotType"='SIMULATION')<>4
+          OR EXISTS(SELECT 1 FROM "Robots" r WHERE r."RobotType" NOT IN ('SIMULATION','PHYSICAL') OR
+            (r."RobotType"='SIMULATION' AND NOT EXISTS(SELECT 1 FROM "MapDeploymentProfiles" p
+              JOIN "MapConfigurations" m ON m."MapID"=p."MapID" WHERE m."WarehouseID"=r."WarehouseID")) OR
+            (r."RobotCode" IN ('R04','R05') AND NOT EXISTS(SELECT 1 FROM "MapDeploymentProfiles" p
+              JOIN "MapConfigurations" m ON m."MapID"=p."MapID" WHERE p."Key"='map2' AND m."WarehouseID"=r."WarehouseID")) OR
+            (r."RobotType"='PHYSICAL' AND (r."RobotCode" IN ('R01','R02','R04','R05') OR NOT EXISTS(
+              SELECT 1 FROM "MapDeploymentProfiles" p JOIN "MapConfigurations" m ON m."MapID"=p."MapID"
+              WHERE p."Key"='map1' AND m."WarehouseID"=r."WarehouseID"))))
+          THEN 'Commission R01/R02 and Map 2-only R04/R05 as simulation robots. Physical robots must remain in Map 1.'
+        WHEN EXISTS(SELECT 1 FROM "Robots" WHERE "RobotType"='PHYSICAL' AND "OperationalStatus" NOT IN ('AVAILABLE','MAINTENANCE'))
+          THEN 'A physical robot is busy or faulted. Stop and safely recover it before switching maps.'
+        WHEN EXISTS(SELECT 1 FROM "ChargingJobs" j JOIN "Robots" r ON r."RobotID"=j."RobotId"
+          WHERE j."State"<>'COMPLETED' AND (r."RobotCode" NOT IN ('R01','R02','R04','R05') OR r."RobotType"<>'SIMULATION'))
+          OR EXISTS(SELECT 1 FROM "StationBerths" b JOIN "Robots" r ON r."RobotID"=b."RobotId"
+          WHERE r."RobotCode" NOT IN ('R01','R02','R04','R05') OR r."RobotType"<>'SIMULATION')
+          THEN 'A non-Webots charging job or berth needs recovery. Physical reservations are never reset.'
         WHEN EXISTS(SELECT 1 FROM "ChargingJobs" WHERE "State" NOT IN ('READY','PAUSED','COMPLETED'))
           THEN 'A robot is returning to charge or needs charging recovery. Wait until it is safely docked.'
         WHEN EXISTS(SELECT 1 FROM "StationBerths" b WHERE NOT EXISTS(SELECT 1 FROM "ChargingJobs" j
@@ -30,6 +45,10 @@ public sealed class MapSwitchService(SmartFleetDbContext db, IConfiguration conf
           THEN 'A reserved charging berth needs recovery.'
         ELSE NULL END
         """;
+
+    private string? TrafficBlock => navigation.GetIntersections().Any(x => x.BlockedPendingPhysicalClearance ||
+        x.ActiveRobotCode != null || x.WaitingCount > 0)
+        ? "An intersection is occupied or held. Recover its traffic lock before switching maps." : null;
 
     private bool Enabled => config.GetValue<bool>("SharedDatabase:Enabled");
     private Guid HostId => Guid.TryParse(config["MapSwitch:HostId"], out var id) ? id : Guid.Empty;
@@ -73,7 +92,7 @@ public sealed class MapSwitchService(SmartFleetDbContext db, IConfiguration conf
         await using var blocked = Command(BlockedSql);
         var reason = await blocked.ExecuteScalarAsync(ct) as string;
         return new { available = online, blockedReason = active is Guid ? "A map change or recovery hold is already in progress." :
-            !online ? "The simulation host map manager is offline. Ask the host administrator to start it." : reason,
+            !online ? "The simulation host map manager is offline. Ask the host administrator to start it." : reason ?? TrafficBlock,
             operation = await Latest(ct) };
     }
 
@@ -101,6 +120,7 @@ public sealed class MapSwitchService(SmartFleetDbContext db, IConfiguration conf
         if (current == value.TargetKey) throw new InvalidOperationException("This map is already active.");
         await using var blocked = Command(BlockedSql);
         if (await blocked.ExecuteScalarAsync(ct) is string reason) throw new InvalidOperationException(reason);
+        if (TrafficBlock is string traffic) throw new InvalidOperationException(traffic);
         await using var save = Command("""
             INSERT INTO "MapSwitchRequests" ("Id","HostId","SourceKey","TargetKey","RequestedBy","Reason")
             VALUES (@id,@host,@source,@target,@actor,@reason);

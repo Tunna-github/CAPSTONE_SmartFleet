@@ -9,6 +9,18 @@ namespace SmartFleetBE.Tests;
 
 public sealed class PhysicalDemoTests
 {
+    [Theory]
+    [InlineData("SIMULATION_ONLY",false,true)]
+    [InlineData("PHYSICAL_ONLY",true,false)]
+    [InlineData("HYBRID",true,true)]
+    [InlineData("INVALID",false,false)]
+    public void FleetModeRestrictsBothDispatchTypesWithoutOverridingDeployment(string mode,bool physical,bool simulation)
+    {
+        var config=new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?> {
+            ["Simulation:Enabled"]="true",["Dispatch:AllowMixedRobotTypes"]="true"}).Build();
+        Assert.Equal(physical,DispatchRobotTypePolicy.Allows(config,"PHYSICAL",mode));
+        Assert.Equal(simulation,DispatchRobotTypePolicy.Allows(config,"SIMULATION",mode));
+    }
     private sealed class Env : IWebHostEnvironment, IDisposable {
         public string ContentRootPath {get;set;}=Path.Combine(Path.GetTempPath(),"physical-demo-"+Guid.NewGuid());
         public string EnvironmentName{get;set;}="Test";public string ApplicationName{get;set;}="Test";

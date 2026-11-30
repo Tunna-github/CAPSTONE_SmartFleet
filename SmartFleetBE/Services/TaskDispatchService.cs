@@ -131,6 +131,7 @@ public sealed class TaskDispatchService : ITaskDispatchService
             (await _db.ChargingJobs.Where(j => j.State == "READY").Select(j => j.RobotId).ToListAsync(cancellationToken)).ToHashSet() : [];
         var robots = new List<AvailableRobotResponse>();
         var energy = new EnergyPlanningService(_db,_configuration,_routes);
+        var fleetMode=await DemoFleetModePolicy.Read(_db,_configuration,cancellationToken);
         foreach (var robot in allRobots)
         {
             var reasons = new List<string>();
@@ -138,8 +139,7 @@ public sealed class TaskDispatchService : ITaskDispatchService
             if (berthed.Contains(robot.RobotId) && !chargeReady.Contains(robot.RobotId)) reasons.Add("Robot must finish safe return/docking before assignment");
             if (robot.WarehouseId != task.WarehouseId) reasons.Add("Different warehouse");
             if (!robot.IsActive) reasons.Add("Robot inactive");
-            var requiredType = DispatchRobotTypePolicy.RequiredType(_configuration);
-            if (!DispatchRobotTypePolicy.Allows(_configuration, robot.RobotType)) reasons.Add("Robot type must be " + requiredType);
+            if (!DispatchRobotTypePolicy.Allows(_configuration, robot.RobotType,fleetMode)) reasons.Add("Robot type is excluded by the current fleet mode or deployment configuration");
             if (robot.ConnectionStatus != "ONLINE") reasons.Add("Robot OFFLINE");
             if (robot.OperationalStatus != "AVAILABLE") reasons.Add($"Robot status: {robot.OperationalStatus}");
             if (!RobotPresencePolicy.IsFresh(robot, now, _configuration)) reasons.Add("Heartbeat/telemetry missing or stale");
@@ -372,11 +372,10 @@ public sealed class TaskDispatchService : ITaskDispatchService
                 .Conflict("Robot is inactive.");
         }
 
-        var requiredRobotType = DispatchRobotTypePolicy.RequiredType(_configuration);
-        if (!DispatchRobotTypePolicy.Allows(_configuration, robot.RobotType))
+        if (!DispatchRobotTypePolicy.Allows(_configuration, robot.RobotType,await DemoFleetModePolicy.Read(_db,_configuration,cancellationToken)))
         {
             return TransportTaskServiceResult<ManualAssignTaskResponse>
-                .Conflict($"Robot must be {requiredRobotType}.");
+                .Conflict("Robot type is excluded by the selected fleet mode or deployment configuration.");
         }
 
         if (robot.WarehouseId != task.WarehouseId)

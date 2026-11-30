@@ -5,6 +5,15 @@ controller is a simulation adapter; `Robot code` contains JetRacer/ROS Melodic
 prototype scripts. Neither the simulated run nor a legacy CIRCLE/line-follow
 test constitutes pickup/delivery verification for production.
 
+The physical robot platform is **ROS Melodic (ROS 1)**, as selected on
+29 November 2026. The JetRacer adapter reuses its existing `rospy`, camera,
+odometry, IMU and LiDAR nodes; MQTT connects the adapter to SmartFleet. Webots
+uses a separate simulation adapter with the same mission/verification protocol.
+Current project documentation and the proposal in `src/imports` use this
+platform baseline. Older review artifacts describe their dated source snapshots;
+the platform decision in [the handoff guide](docs/handoff-2026-11-29.md) supersedes
+their platform recommendations.
+
 The opt-in [physical demo adapter](docs/physical-mission-demo.md) follows the same
 backend waypoint, verification and intersection protocol for task-selected straight
 missions. The marker/line demo does not require metric camera/encoder calibration:
@@ -179,7 +188,7 @@ Xem [thay đổi trong ngày và hướng dẫn cập nhật/chuyển máy chủ
 
 ## Cấu hình demo hỗn hợp
 
-Admin có thể chọn 0/1/2 robot Webots và QR/hướng bắt đầu ngay tại **Live tracking & handover**. Vị trí JetRacer lấy từ camera thật. Xem [hướng dẫn demo hỗn hợp](docs/hybrid-demo-setup.md).
+Map 1 có ba chế độ **Simulation only / Physical only / Hybrid**, tối đa hai robot ảo R01/R02 và đăng ký xe thật riêng. Map 2 chỉ mô phỏng, có R01/R02/R04/R05 và bốn bay sạc. Vị trí JetRacer lấy từ camera thật và giữ tại Map 1 khi chuyển world. Xem [hướng dẫn demo hỗn hợp](docs/hybrid-demo-setup.md) và [nâng cấp chuyển map ngày 30/11](docs/hybrid-map-switch-2026-11-30.md).
 
 ## Pin và thời gian dự kiến
 

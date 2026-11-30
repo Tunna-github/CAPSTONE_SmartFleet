@@ -18,7 +18,7 @@ export default function MyStationsPage() {
     const waiting = active.filter(m => m.missionStatus === "AT_PICKUP" && m.canVerifyPickup && !m.pickupVerified ||
         m.missionStatus === "AT_DELIVERY" && m.canVerifyDelivery && !m.deliveryVerified);
     return <main className="sf-data-page flex-1 overflow-auto p-6">
-        <div className="flex flex-wrap justify-between items-center gap-3"><div><h1 className="text-xl font-bold">My stations · Trạm của tôi</h1>
+        <div className="flex flex-wrap justify-between items-center gap-3"><div><h1 className="text-xl font-bold">My stations</h1>
             <p className="sf-muted text-sm mt-2">View the shared fleet. Confirm goods only at your assigned station, in the correct warehouse. The live map follows the currently selected world; other warehouse tasks wait until their world is active.</p></div>
             <Link className="sf-button sf-button-primary" to="/simulation">Open shared live map</Link></div>
         <p role="status" className="sf-notice mt-4">{fresh ? `${waiting.length} transfer(s) waiting for your confirmation` : "Refreshing current state; confirmation is locked"} · Realtime: {realtime}</p>

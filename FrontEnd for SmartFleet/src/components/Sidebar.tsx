@@ -31,7 +31,7 @@ export function Sidebar({ role, onLogout, isCollapsed, toggleCollapse }: {
     const operations = [
         { label: admin ? "Admin Dashboard" : "Dashboard", path: admin ? "/admin" : "/dashboard", icon: IC.dashboard },
         { label: "Live tracking & handover", path: "/simulation", icon: IC.maps },
-        ...(!admin && !maintenance ? [{ label: "My stations · Trạm của tôi", path: "/dashboard/my-stations", icon: IC.maps }] : []),
+        ...(!admin && !maintenance ? [{ label: "My stations", path: "/dashboard/my-stations", icon: IC.maps }] : []),
         ...(!admin && !maintenance ? [{ label: "Transport tasks", path: "/dashboard/tasks", icon: IC.tasks }] : []),
         { label: "Fleet Status", path: "/dashboard/robots", icon: IC.robots },
         ...(!maintenance ? [

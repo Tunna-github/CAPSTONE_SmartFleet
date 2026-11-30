@@ -1,5 +1,12 @@
 # Physical demo: follow line + ArUco checkpoint events
 
+The project's physical robot platform is **ROS Melodic (ROS 1)**. The Jetson
+keeps its existing Python 2 `rospy` nodes; a local helper bridges raw camera,
+odometry, IMU, LiDAR and motion commands to the Python 3.6/OpenCV mission agent.
+The agent exchanges mission, telemetry and acknowledgement messages with
+SmartFleet over MQTT. Webots is a separate adapter of that same application
+protocol; it does not require a ROS installation to execute its controller.
+
 For the deployed R03/Map 1 setup and copyable notebook cell, see the Vietnamese
 [home test guide](physical-demo-home-test.md). It records startup, recovery,
 current state and the distinction between software and physical validation.

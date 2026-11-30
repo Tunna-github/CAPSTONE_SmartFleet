@@ -75,8 +75,9 @@ thể online ngay khi Webots khởi tạo xong; R03 cần nguồn, mạng và no
 Dịch vụ quản lý map trên Windows chạy riêng với
 `.\tools\start_map_manager.ps1 -InstallStartup` (đã khôi phục trên máy này).
 Thông báo kết quả map cũ là lịch sử; không chứng minh các robot hiện đang online.
-Quy trình đổi world hiện tại vẫn chặn fleet có robot PHYSICAL; bật hybrid Map 1
-không tự bỏ chốt này hoặc di chuyển R03 sang warehouse khác.
+Từ 30/11/2026, chuyển world chỉ di chuyển R01/R02; R04/R05 hoạt động riêng tại Map 2,
+xe thật giữ warehouse/checkpoint Map 1. Map 1 có các nút Simulation only / Physical only / Hybrid.
+Nhiệm vụ hoặc safety hold chưa xử lý vẫn chặn chuyển map. Xem [hướng dẫn nâng cấp](hybrid-map-switch-2026-11-30.md).
 
 ## Admin phân công hoặc đổi ca
 

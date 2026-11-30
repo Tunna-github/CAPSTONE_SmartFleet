@@ -114,9 +114,9 @@ export default function MissionVerificationPanel({ mission, canVerify, onSaved, 
             (stage === "PICKUP" ? mission.canVerifyPickup === true : mission.canVerifyDelivery === true)
             ? <VerificationForm key={`${mission.missionId}-${stage}`} mission={mission} stage={stage} onSaved={onSaved} point={stage === "PICKUP" ? pickupPoint : deliveryPoint} />
             : <p className="mt-3 text-amber-500">Waiting for Warehouse Operator to verify {stage.toLowerCase()}. Only the Operator assigned to this station can confirm.</p>)}
-        {mission.verifications?.map(v => <p key={v.verificationStage} className="text-xs mt-2">{v.verificationStage} · {v.verificationType} · user #{v.verifiedBy} · {new Date(v.verifiedAt).toLocaleString()}{v.note ? ` · ${v.note}` : ""}</p>)}
+        {mission.verifications?.map(v => <p key={v.verificationStage} className="text-xs mt-2">{v.verificationStage} · {v.verificationType} · user #{v.verifiedBy} · {new Date(v.verifiedAt).toLocaleString("en-GB")}{v.note ? ` · ${v.note}` : ""}</p>)}
         {mission.attempts?.length > 0 && <details className="mt-3 text-xs"><summary>Verification history ({mission.attempts.length})</summary>
-            {mission.attempts.map(a => <p key={a.id} className="mt-1">{new Date(a.createdAt).toLocaleString()} · {a.stage} · {a.type} · {a.result} · user #{a.userId}{a.note ? ` · ${a.note}` : ""}</p>)}
+            {mission.attempts.map(a => <p key={a.id} className="mt-1">{new Date(a.createdAt).toLocaleString("en-GB")} · {a.stage} · {a.type} · {a.result} · user #{a.userId}{a.note ? ` · ${a.note}` : ""}</p>)}
         </details>}
     </div>;
 }

@@ -49,6 +49,8 @@ def claim(host):
 
 def verify_world(target, timeout=150):
     cfg = read_env(); deadline = time.monotonic() + timeout
+    manifest=json.loads((ROOT / ('simulation/config/dual-lane-manifest.json' if target=='map2' else 'simulation/config/scene-manifest.json')).read_text())
+    codes={r['code'] for r in manifest['robots']}
     expected_scene = 'smartfleet-dual-lane-r2025a-v2' if target == 'map2' else 'smartfleet-demo-r2025a-v1'
     while time.monotonic() < deadline:
         try:
@@ -57,7 +59,7 @@ def verify_world(target, timeout=150):
             positions = api('/api/v1/demo-routing/robots/positions', token)
             poses = api('/api/v1/simulation/poses', token)['poses']
             if (scene['mapCompatible'] and scene['sceneId'] == expected_scene and scene.get('streamReady') and
-                all(code in positions for code in ('R01','R02')) and {p['robotCode'] for p in poses} >= {'R01','R02'}):
+                all(code in positions for code in codes) and {p['robotCode'] for p in poses} >= codes):
                 return
         except Exception: pass
         time.sleep(2)
@@ -85,7 +87,7 @@ def run_job(job):
     if result.returncode == 0:
         try:
             verify_world(job['target'])
-            finish(job['id'], 'SUCCEEDED', 'Map and Webots world changed. Both robots localized; dispatch is enabled.')
+            finish(job['id'], 'SUCCEEDED', 'Map and Webots world changed. All commissioned simulation robots localized; dispatch is enabled.')
             return
         except Exception: pass
     state = sql('SELECT "State" FROM "MapSwitchRequests" WHERE "Id"=' + quoted(job['id']) + '::uuid;')
@@ -116,7 +118,12 @@ def main():
         pg_command('pg_restore',['--list'],archive.read_bytes())
         assert sql('SELECT count(*) FROM "TaskAssignments" WHERE "AssignmentStatus"=\'ACTIVE\';')=='0'
         assert sql('SELECT count(*) FROM "ChargingJobs" WHERE "State"<>\'COMPLETED\';')=='0'
-        assert sql('''SELECT count(*) FROM "Robots" WHERE "RobotType"<>'SIMULATION' OR ("RobotCode" IN ('R01','R02') AND "WarehouseID"<>'''+str(int(row['warehouse']))+');')=='0'
+        expected=('R01','R02','R04','R05') if row['target']=='map2' else ('R01','R02')
+        names=','.join(quoted(c) for c in expected)
+        assert sql('SELECT count(*) FROM "Robots" WHERE "RobotCode" IN ('+names+') AND "RobotType"=\'SIMULATION\' AND "WarehouseID"='+str(int(row['warehouse']))+';')==str(len(expected))
+        assert sql('''SELECT count(*) FROM "Robots" r WHERE r."RobotType"='PHYSICAL' AND NOT EXISTS(
+            SELECT 1 FROM "MapDeploymentProfiles" p JOIN "MapConfigurations" m ON m."MapID"=p."MapID"
+            WHERE p."Key"='map1' AND m."WarehouseID"=r."WarehouseID");''')=='0'
         verify_world(row['target'],timeout=45)
         finish(rid,'SUCCEEDED','Host recovery verified the retained backup, selected warehouse/world and both fresh camera positions. Dispatch is enabled; device incidents remain unchanged.')
         print('Verified recovery completed; selected world and original device incidents retained.')

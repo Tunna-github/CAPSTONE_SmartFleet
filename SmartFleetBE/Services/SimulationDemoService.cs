@@ -8,7 +8,7 @@ namespace SmartFleetBE.Services;
 
 public sealed record DemoRobotSelection(string RobotCode, bool Enabled, int? ArucoId, int HeadingDeg);
 public sealed record DemoLayoutWrite(Guid RequestId, string ExpectedMapKey, int ExpectedMapRevision,
-    int ExpectedRevision, List<DemoRobotSelection> Robots, string Reason, bool Confirmed);
+    int ExpectedRevision, List<DemoRobotSelection> Robots, string Reason, bool Confirmed, string? Mode = null);
 public sealed record DemoLayoutEnvelope(string SceneId, string WorldSha256, int WarehouseId,
     int MapRevision, DemoLayoutWrite Request);
 
@@ -16,7 +16,7 @@ public sealed class SimulationDemoService(SmartFleetDbContext db, IConfiguration
     NavigationCoordinator navigation, QrDemoRouteService routes, RobotPoseStore poses, FleetRealtimePublisher realtime)
 {
     public const string Kind = "SIMULATION_SETUP";
-    public static readonly string[] Codes = ["R01", "R02"];
+    private string[] Codes => scene.Robots.Select(r=>r.Code).ToArray();
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { PropertyNameCaseInsensitive = true };
     private string MapKey => config["Deployment:MapKey"] ?? "local";
     private Guid HostId => Guid.TryParse(config["MapSwitch:HostId"], out var id) ? id : Guid.Empty;
@@ -24,11 +24,17 @@ public sealed class SimulationDemoService(SmartFleetDbContext db, IConfiguration
 
     public static void Validate(DemoLayoutWrite value, SimulationScene scene)
     {
+        var codes=scene.Robots.Select(r=>r.Code).ToHashSet(StringComparer.Ordinal);
         if (value.RequestId == Guid.Empty || value.ExpectedRevision < 0 || value.ExpectedMapRevision < 0 ||
             value.ExpectedMapKey is not ("map1" or "map2") || !value.Confirmed ||
             string.IsNullOrWhiteSpace(value.Reason) || value.Reason.Length > 500 || value.Robots == null ||
-            value.Robots.Count != 2 || value.Robots.Any(r => r == null) || !value.Robots.Select(r => r.RobotCode).ToHashSet(StringComparer.Ordinal).SetEquals(Codes))
-            throw new ArgumentException("Select R01/R02, the current map/revision, a reason and confirm the idle simulation setup.");
+            value.Robots.Count != codes.Count || value.Robots.Any(r => r == null) || !value.Robots.Select(r => r.RobotCode).ToHashSet(StringComparer.Ordinal).SetEquals(codes))
+            throw new ArgumentException("Select the commissioned simulation identities for this map, its revision, a reason and confirm the idle setup.");
+        var mode=DemoFleetModePolicy.Mode(value);
+        if (mode is not ("SIMULATION_ONLY" or "PHYSICAL_ONLY" or "HYBRID") ||
+            value.ExpectedMapKey=="map2" && mode!="SIMULATION_ONLY" ||
+            mode=="PHYSICAL_ONLY" && value.Robots.Any(r=>r.Enabled))
+            throw new ArgumentException("Map 2 is simulation only. Physical-only mode requires all virtual robots disabled.");
         var occupied = new HashSet<int>();
         foreach (var r in value.Robots) {
             if (r.HeadingDeg is not (0 or 90 or -90 or 180)) throw new ArgumentException("Choose N, E, S or W.");
@@ -99,7 +105,9 @@ public sealed class SimulationDemoService(SmartFleetDbContext db, IConfiguration
             .SelectMany(p => p.Value).Distinct().ToArray();
         var physical = await db.Robots.AsNoTracking().Where(r => r.RobotType == "PHYSICAL" && r.WarehouseId == scene.WarehouseId)
             .Select(r => new { r.RobotCode, r.ConnectionStatus }).ToListAsync(ct);
-        return new { available = worker, mapKey = MapKey, mapRevision = navigation.GetMap().Revision, revision = saved?.Revision ?? 0,
+        var mode=useSaved ? DemoFleetModePolicy.Mode(JsonSerializer.Deserialize<DemoLayoutEnvelope>(saved!.LayoutJson,Json)!.Request) : MapKey=="map2" ? "SIMULATION_ONLY" : "HYBRID";
+        return new { available = worker, mapKey = MapKey, warehouseId=scene.WarehouseId, mode,
+            activeMode=await DemoFleetModePolicy.Read(db,config,ct), mapRevision = navigation.GetMap().Revision, revision = saved?.Revision ?? 0,
             robots = slots, actualRobots = registry.Select(r => new { r.RobotCode, r.IsActive, r.ConnectionStatus }),
             physicalRobots = physical.Select(r => new { r.RobotCode, r.ConnectionStatus,
                 arucoId = live.TryGetValue(r.RobotCode, out var p) ? (int?)p.ArucoId : null,
@@ -137,8 +145,8 @@ public sealed class SimulationDemoService(SmartFleetDbContext db, IConfiguration
         if (await Blocked(ct) is string blocked) throw new InvalidOperationException(blocked);
         CheckOtherOccupants(value);
         var robots = await db.Robots.Where(r => Codes.Contains(r.RobotCode)).ToListAsync(ct);
-        if (robots.Count != 2 || robots.Any(r => r.RobotType != "SIMULATION" || r.WarehouseId != scene.WarehouseId))
-            throw new InvalidOperationException("R01/R02 must be registered SIMULATION devices in the active warehouse. Physical identities cannot be placed.");
+        if (robots.Count != Codes.Length || robots.Any(r => r.RobotType != "SIMULATION" || r.WarehouseId != scene.WarehouseId))
+            throw new InvalidOperationException("Every commissioned virtual robot must be registered SIMULATION in the active warehouse. Physical identities cannot be placed.");
         var row = await db.SimulationDemoLayouts.SingleOrDefaultAsync(x => x.MapKey == MapKey, ct);
         if ((row?.Revision ?? 0) != value.ExpectedRevision) throw new InvalidOperationException("Another Admin changed this setup. Refresh before retrying.");
         var now = DateTime.UtcNow;
@@ -176,7 +184,7 @@ public sealed class SimulationDemoService(SmartFleetDbContext db, IConfiguration
         var (job, layout, envelope, _) = await Owned(id, ct);
         if (job.State != "STOPPING_WORLD") throw new InvalidOperationException("Expected the host's stopped-world stage.");
         var robots = await db.Robots.Where(r => Codes.Contains(r.RobotCode)).ToListAsync(ct);
-        if (robots.Count != 2 || robots.Any(r => r.RobotType != "SIMULATION" || r.WarehouseId != scene.WarehouseId))
+        if (robots.Count != Codes.Length || robots.Any(r => r.RobotType != "SIMULATION" || r.WarehouseId != scene.WarehouseId))
             throw new InvalidOperationException("Simulation registry changed; physical data retained.");
         foreach (var robot in robots) {
             robot.IsActive = envelope.Request.Robots.Single(r => r.RobotCode == robot.RobotCode).Enabled;
@@ -184,7 +192,7 @@ public sealed class SimulationDemoService(SmartFleetDbContext db, IConfiguration
             robot.RegistryRevision++; robot.UpdatedAt = DateTime.UtcNow;
         }
         layout.StoppedAt = DateTime.UtcNow; job.UpdatedAt = DateTime.UtcNow;
-        Audit(job.RequestedBy, id, "SIMULATION_WORLD_STOPPED", "Trusted host confirmed Webots process stopped. Only R01/R02 occupancy is reset; physical poses and locks retained.");
+        Audit(job.RequestedBy, id, "SIMULATION_WORLD_STOPPED", "Trusted host confirmed Webots stopped. Only this world's commissioned simulation occupancy is reset; physical poses and locks retained.");
         await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
         foreach (var code in Codes) {
             navigation.RemoveStoppedSimulationOccupancy(code); routes.RemoveStoppedSimulationPosition(code); poses.RemoveSimulationPose(code);

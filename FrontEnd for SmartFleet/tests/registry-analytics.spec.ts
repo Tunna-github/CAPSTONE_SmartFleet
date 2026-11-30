@@ -35,6 +35,15 @@ test('Admin registers a device without editable runtime status or battery',async
     expect(writes).toHaveLength(1);expect(writes[0].body).toMatchObject({warehouseId:1,robotCode:'R10',mqttClientIdentifier:'smartfleet-R10',maxPayloadWeightKg:10,registryRevision:0,isActive:true});
     expect(writes[0].body).not.toHaveProperty('connectionStatus');await page.screenshot({path:info.outputPath('robot-registry.png'),fullPage:true});
 });
+
+test('Add physical robot from Map 1 opens registration with the correct warehouse and ROS software',async({page})=>{
+    await setup(page);await page.goto('/admin/robots?register=PHYSICAL&warehouseId=1');
+    const form=page.getByRole('form',{name:'Robot registration editor'});
+    await expect(form).toBeVisible();
+    await expect(form.getByLabel('Warehouse',{exact:true})).toHaveValue('1');
+    await expect(form.locator('select[name="robotType"]')).toHaveValue('PHYSICAL');
+    await expect(form.getByLabel('Control software',{exact:true})).toHaveValue('ROS_MELODIC_MQTT');
+});
 test('Unsafe configuration conflict retains editor and immutable identities',async({page})=>{
     const {writes}=await setup(page,'Administrator',true);await page.goto('/admin/robots');await page.getByRole('button',{name:'Configure R09',exact:true}).click();
     await expect(page.getByLabel('Robot code',{exact:true})).toHaveAttribute('readonly','');await page.getByLabel('Maximum payload (kg)').fill('12');await page.getByRole('button',{name:'Save robot',exact:true}).click();

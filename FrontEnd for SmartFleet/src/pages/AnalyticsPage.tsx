@@ -36,7 +36,7 @@ export default function AnalyticsPage() {
         {(error||message)&&<p role="alert" className="text-red-500 border rounded p-3">{error||message}{error&&report?' — showing the last successful snapshot.':''}</p>}
         {!report&&!error&&<p role="status">Loading analytics…</p>}
         {report&&<>
-            <p className="text-sm">Applied period: {report.window.from} to {report.window.to} · Snapshot: {new Date(report.window.generatedAt).toLocaleString()} · Completion duration samples: {report.tasks.completionDurationSamples} · Execution samples: {report.missions.executionDurationSamples}</p>
+            <p className="text-sm">Applied period: {report.window.from} to {report.window.to} · Snapshot: {new Date(report.window.generatedAt).toLocaleString("en-GB")} · Completion duration samples: {report.tasks.completionDurationSamples} · Execution samples: {report.missions.executionDurationSamples}</p>
             <section aria-label="Analytics KPIs" className="space-y-5">
                 <div className="grid sm:grid-cols-2 xl:grid-cols-4 gap-3">{[3,4,5,7].map(i=><article key={cards[i][0]} className="border rounded-xl p-5" style={{background:'var(--surface-1)',borderTop:'3px solid var(--primary)'}}><h2>{cards[i][0]}</h2><p className="font-bold mt-2">{cards[i][1]}</p></article>)}</div>
                 <div className="grid lg:grid-cols-2 gap-4">{[

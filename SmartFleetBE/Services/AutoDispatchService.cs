@@ -172,7 +172,7 @@ public sealed class AutoDispatchService(
                 // STEP 3: FIND THE BEST ELIGIBLE ROBOT
                 // ======================================
 
-                var allowedTypes = DispatchRobotTypePolicy.AllowedTypes(configuration);
+                var allowedTypes = DispatchRobotTypePolicy.AllowedTypes(configuration,await DemoFleetModePolicy.Read(db,configuration,cancellationToken));
                 var chargingEnabled = configuration.GetValue<bool>("Charging:Enabled");
                 var candidates = await db.Robots
                     .Where(r => (!db.StationBerths.Any(b => b.RobotId == r.RobotId) ||

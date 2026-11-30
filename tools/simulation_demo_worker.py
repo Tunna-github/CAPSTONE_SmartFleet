@@ -50,7 +50,7 @@ def run_job(job):
         # journal to make virtual placement succeed.
         check = """import json,pathlib
 p=pathlib.Path('/state')
-for code in ('R01','R02'):
+for code in ('R01','R02','R04','R05'):
  s=p/('.smartfleet-safety-'+code+'.json')
  if s.exists(): raise RuntimeError('Retained safety journal for '+code+' needs recovery')
  c=p/('.smartfleet-charging-'+code+'.json')

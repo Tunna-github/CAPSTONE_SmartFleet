@@ -52,7 +52,7 @@ export default function QrMissionMonitorPage() {
                     setMissions(missionResponse.data);
                     setPositions(positionResponse.data);
                     setLocalizations(localizationResponse.data);
-                    setLastUpdated(new Date().toLocaleTimeString());
+                    setLastUpdated(new Date().toLocaleTimeString("en-GB"));
                     setError("");
             } catch (ex) {
                 setError((ex as { message?: string }).message ?? "Cannot load persisted missions");
@@ -125,7 +125,7 @@ export default function QrMissionMonitorPage() {
                         </p>
                         <MissionVerificationPanel mission={{ ...m, stationPresenceFresh: !error && m.stationPresenceFresh }} canVerify={canVerify} onSaved={reload} pickupPoint={point(m.pickupArUcoId, m.pickupStationId, m.warehouseId)} deliveryPoint={point(m.deliveryArUcoId, m.deliveryStationId, m.warehouseId)} />
                         {m.statusHistory?.length > 0 && <details className="text-xs mt-3"><summary>Mission status history</summary>
-                            {m.statusHistory.map((h, index) => <p key={index} className="mt-1">{new Date(h.changedAt).toLocaleString()} · {h.newStatus} · {h.source}{h.changedBy ? ` #${h.changedBy}` : ""} · {h.reason}</p>)}
+                            {m.statusHistory.map((h, index) => <p key={index} className="mt-1">{new Date(h.changedAt).toLocaleString("en-GB")} · {h.newStatus} · {h.source}{h.changedBy ? ` #${h.changedBy}` : ""} · {h.reason}</p>)}
                         </details>}
                     </section>
                 ))}
