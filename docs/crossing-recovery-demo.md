@@ -8,8 +8,8 @@ Chạy các lệnh từ thư mục gốc của repo trên laptop kết nối hai
 
 ```powershell
 git fetch origin
-git switch notification_feature
-git pull --ff-only origin notification_feature
+git switch feat/aiven-warehouses-task-resume
+git pull --ff-only origin feat/aiven-warehouses-task-resume
 git log -1 --oneline
 docker compose build backend web
 docker compose up -d --no-deps backend web
@@ -17,6 +17,8 @@ docker compose ps
 ```
 
 - Kiểm tra Aiven đang chọn **Map 1** và cấu hình riêng của laptop có `AIVEN_MAP_KEY='map1'`, `AIVEN_WAREHOUSE_ID='2'`. Giữ Map 1 và broker MQTT hiện có. Nếu broker chưa chạy, khởi động bằng `docker compose up -d mqtt` trước khi recreate backend.
+- Chạy `python tools/select_aiven_map.py --status` để xem map đang chọn trên Aiven và `docker compose config --services` để kiểm tra cấu hình trên laptop. Với hai xe thật, dùng `compose.physical-line.yaml` trước `compose.aiven.yaml` để lấy đúng danh sách R03/R06 và volume backend của map. Giữ `compose.mqtt-hotspot.yaml` nếu JetRacer kết nối qua hotspot. Xem [thiết lập Aiven](aiven-shared-maps.md) khi đổi máy điều phối.
+- Aiven lưu map đang chọn cho cả nhóm. Worker đổi map cập nhật cấu hình Docker và volume trên máy điều phối. Khi bàn giao, dùng cấu hình cùng profile và đúng volume trạng thái của map. Các máy operator có thể mở web của máy đang điều phối khi cùng mạng.
 - Mở lại [SmartFleet cổng 8080](http://localhost:8080) và tải lại trang để dùng giao diện mới. Xác nhận R03 và R06 hiển thị đúng thiết bị ở Map 1, mỗi xe có checkpoint mới từ camera, và LiDAR của cả hai hoạt động cho luồng giao lộ.
 - Bản thu hồi giao lộ dùng backend và web mới. Cùng phiên bản notebook JetRacer và schema Aiven hiện có hỗ trợ kịch bản này. Hệ thống lưu yêu cầu thu hồi trong volume điều phối của map.
 
