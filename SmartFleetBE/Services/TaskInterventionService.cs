@@ -215,6 +215,8 @@ public sealed class TaskInterventionService(SmartFleetDbContext db,
                 break;
             case "request-cancel":
                 if (assignment == null) throw new InvalidOperationException("No active assignment; use direct cancellation.");
+                if (request.ExpectedAssignmentId is { } expected && assignment.AssignmentId != expected)
+                    throw new InvalidOperationException("Assignment changed. Refresh before requesting intervention.");
                 control.State = "CANCEL_REQUESTED";
                 control.Paused = true;
                 command = "PAUSE_TASK";

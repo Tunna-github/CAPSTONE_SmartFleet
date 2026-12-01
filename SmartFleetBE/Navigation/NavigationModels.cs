@@ -57,7 +57,14 @@ public sealed class ManualClearRequest
 {
     public bool PhysicalAreaConfirmedClear { get; set; }
     public string Reason { get; set; } = "";
+    public string? ExpectedClearanceToken { get; set; }
 }
+
+public sealed record RequestCrossingRecovery(string ExpectedClearanceToken, string Reason);
+public sealed record ConfirmCrossingRecovery(Guid RequestId, string Reason,
+    bool RobotIsolatedOffRoute, bool CrossingAndExitsClear, bool LoadReturnedToPickup);
+public sealed record CrossingRecoveryView(Guid RequestId, string RobotCode, long? TaskId,
+    long? AssignmentId, int RequestedBy, string Reason, DateTime RequestedAtUtc);
 
 public sealed class RobotNavigationEvent
 {
@@ -111,6 +118,9 @@ public sealed class IntersectionTrafficView
     public string? ActiveRobotCode { get; init; }
     public bool ActiveRobotEntered { get; init; }
     public bool BlockedPendingPhysicalClearance { get; init; }
+    public string? ClearanceToken { get; init; }
+    public string? HeldRobotCode { get; init; }
+    public CrossingRecoveryView? Recovery { get; init; }
     public int LastServedRobotId { get; init; }
     // Waiting + granted but not yet entered. Inside/occupied is counted separately.
     public int ApproachingCount { get; init; }
@@ -147,6 +157,7 @@ public sealed class NavigationStoredState
     public List<StoredIntersectionLock> IntersectionLocks { get; set; } = [];
     // Last camera checkpoint and any claimed corridor remain occupied across disconnects.
     public Dictionary<string, StoredRobotOccupancy> RobotOccupancies { get; set; } = [];
+    public HashSet<string> RobotsRemovedFromTrack { get; set; } = [];
 }
 
 public sealed record StoredRobotOccupancy(int CurrentArUcoId, int? NextArUcoId = null);
@@ -157,4 +168,5 @@ public sealed class StoredIntersectionLock
     public string? GrantedRobotCode { get; set; }
     public int LastServedRobotId { get; set; }
     public bool Blocked { get; set; }
+    public CrossingRecoveryView? Recovery { get; set; }
 }

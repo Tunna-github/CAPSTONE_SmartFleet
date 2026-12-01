@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -191,6 +192,28 @@ public sealed class NavigationController(
         return Ok(new { robotCode, config = coordinator.GetRobotConfig(robotCode) });
     }
 
+    [HttpPost("intersections/{arucoId:int}/recovery")]
+    [Authorize(Roles = AppRoles.AdminOrWarehouseOperator)]
+    public Task<IActionResult> RequestRecovery(int arucoId, RequestCrossingRecovery request,
+        [FromServices] CrossingRecoveryService service, CancellationToken ct) =>
+        ExecuteRecovery(id => service.RequestAsync(arucoId, request, id, ct));
+
+    [HttpPost("intersections/{arucoId:int}/recovery/complete")]
+    [Authorize(Roles = AppRoles.MaintenanceTechnician)]
+    public Task<IActionResult> CompleteRecovery(int arucoId, ConfirmCrossingRecovery request,
+        [FromServices] CrossingRecoveryService service, CancellationToken ct) =>
+        ExecuteRecovery(id => service.CompleteAsync(arucoId, request, id, ct));
+
+    private async Task<IActionResult> ExecuteRecovery(Func<int, Task<string>> action)
+    {
+        if (!int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var id)) return Unauthorized();
+        try { return Ok(new { message = await action(id) }); }
+        catch (ArgumentException ex) { return BadRequest(new { message = ex.Message }); }
+        catch (InvalidOperationException ex) { return Conflict(new { message = ex.Message }); }
+        catch (Exception ex) when (MissionExecutionService.IsConflict(ex))
+        { return Conflict(new { message = "Robot or task state changed. Refresh and retry recovery." }); }
+    }
+
     // Manual intervention only. Never automatically release an unconfirmed crossing.
     [HttpPost("intersections/{arucoId:int}/physical-clear")]
     [Authorize(Roles = AppRoles.Admin)]
@@ -198,7 +221,7 @@ public sealed class NavigationController(
         int arucoId, [FromBody] ManualClearRequest request, CancellationToken ct)
     {
         var result = coordinator.ManuallyClearIntersection(
-            arucoId, request.PhysicalAreaConfirmedClear, request.Reason);
+            arucoId, request.PhysicalAreaConfirmedClear, request.Reason, request.ExpectedClearanceToken);
         if (!result.Success) return Error(result);
         try
         {

@@ -37,6 +37,10 @@ public sealed class NavigationCoordinator
         public bool ActiveRobotEntered { get; set; }
         public int LastServedRobotId { get; set; }
         public bool Blocked { get; set; }
+        public Guid ClearanceId { get; set; } = Guid.NewGuid();
+        public string? RetainedRobotCode { get; set; }
+        public CrossingRecoveryView? Recovery { get; set; }
+        public string? HeldRobotCode => Recovery?.RobotCode ?? ActiveRobotCode ?? RetainedRobotCode;
     }
 
     private static readonly JsonSerializerOptions JsonOptions =
@@ -89,6 +93,7 @@ public sealed class NavigationCoordinator
         _stored.RobotConfigs ??= [];
         _stored.IntersectionLocks ??= [];
         _stored.RobotOccupancies = new(_stored.RobotOccupancies ?? [], StringComparer.OrdinalIgnoreCase);
+        _stored.RobotsRemovedFromTrack = new(_stored.RobotsRemovedFromTrack ?? [], StringComparer.OrdinalIgnoreCase);
         var validation = ValidateMap(_stored.Map);
         if (validation != null)
             throw new InvalidDataException("Invalid saved navigation map: " + validation);
@@ -107,7 +112,9 @@ public sealed class NavigationCoordinator
             var state = GetOrCreateIntersection(item.ArucoId);
             state.LastServedRobotId = item.LastServedRobotId;
             // After restart we cannot prove the last granted robot has exited.
-            state.Blocked = item.Blocked || item.GrantedRobotCode != null;
+            state.Blocked = item.Blocked || item.GrantedRobotCode != null || item.Recovery != null;
+            state.RetainedRobotCode = item.GrantedRobotCode;
+            state.Recovery = item.Recovery;
         }
 
         if (_mapStore?.SelectedWarehouseId == 2 && configuration["Deployment:MapKey"] == "map1")
@@ -137,11 +144,13 @@ public sealed class NavigationCoordinator
 
     public int? WarehouseId => _mapStore?.SelectedWarehouseId;
 
-    public void RecordCameraCheckpoint(string robotCode, int arucoId)
+    public void RecordCameraCheckpoint(string robotCode, int arucoId, bool restoredFromCache = false)
     {
         lock (_gate)
         {
             if (FindQrCell(_stored.Map!, arucoId) == null) return;
+            if (restoredFromCache && _stored.RobotsRemovedFromTrack.Contains(robotCode)) return;
+            if (!restoredFromCache) _stored.RobotsRemovedFromTrack.Remove(robotCode);
             // A replay at the departure QR cannot release a corridor already claimed.
             if (_stored.RobotOccupancies.TryGetValue(robotCode, out var old) && old.CurrentArUcoId == arucoId) return;
             _stored.RobotOccupancies[robotCode] = new(arucoId);
@@ -167,7 +176,7 @@ public sealed class NavigationCoordinator
     {
         lock (_gate)
         {
-            if (_intersections.Values.Any(t => string.Equals(t.ActiveRobotCode, robotCode, StringComparison.OrdinalIgnoreCase)))
+            if (_intersections.Values.Any(t => string.Equals(t.HeldRobotCode, robotCode, StringComparison.OrdinalIgnoreCase)))
                 return false; // Granted/entered ownership still requires EXIT or physical recovery.
             foreach (var traffic in _intersections.Values)
             {
@@ -187,7 +196,7 @@ public sealed class NavigationCoordinator
     // scene gate and idle DB state; this method never acts on a physical identity.
     public bool CanRemoveStoppedSimulation(string code)
     {
-        lock(_gate) return !_intersections.Values.Any(t=>string.Equals(t.ActiveRobotCode,code,StringComparison.OrdinalIgnoreCase));
+        lock(_gate) return !_intersections.Values.Any(t=>string.Equals(t.HeldRobotCode,code,StringComparison.OrdinalIgnoreCase));
     }
 
     public void RemoveStoppedSimulationOccupancy(string code)
@@ -362,6 +371,8 @@ public sealed class NavigationCoordinator
         lock (_gate)
         {
             var now = DateTime.UtcNow;
+            if (RecoveryBlocksRobot(robotCode))
+                return NavigationOperation.Fail("Robot is held for recovery or fresh camera localization.", true);
             PruneStaleApproachesLocked(now);
             var current = FindQrCell(_stored.Map!, currentId);
             if (current == null)
@@ -441,6 +452,8 @@ public sealed class NavigationCoordinator
 
         lock (_gate)
         {
+            if (RecoveryBlocksRobot(robotCode))
+                return NavigationOperation.Fail("Robot is held for recovery or fresh camera localization.", true);
             PruneStaleApproachesLocked(DateTime.UtcNow);
             var marker = FindQrCell(_stored.Map!, message.IntersectionArUcoId);
             if (marker is not { IsIntersection: true })
@@ -477,6 +490,7 @@ public sealed class NavigationCoordinator
                     if (!string.Equals(traffic.ActiveRobotCode, robotCode, StringComparison.OrdinalIgnoreCase))
                         return NavigationOperation.Fail("Robot has no grant to enter the intersection.", true);
                     // Once the robot enters, retain the lock even on CRITICAL or disconnect.
+                    if (!traffic.ActiveRobotEntered) traffic.ClearanceId = Guid.NewGuid();
                     traffic.ActiveRobotEntered = true;
                     break;
 
@@ -521,7 +535,7 @@ public sealed class NavigationCoordinator
     }
 
     public NavigationOperation ManuallyClearIntersection(
-        int arucoId, bool confirmedClear, string? reason)
+        int arucoId, bool confirmedClear, string? reason, string? expectedClearanceToken = null)
     {
         if (!confirmedClear || string.IsNullOrWhiteSpace(reason) || reason.Trim().Length < 10)
             return NavigationOperation.Fail(
@@ -532,6 +546,12 @@ public sealed class NavigationCoordinator
             if (FindQrCell(_stored.Map!, arucoId) is not { IsIntersection: true })
                 return NavigationOperation.Fail("Unknown intersection.");
             var traffic = GetOrCreateIntersection(arucoId);
+            if (traffic.Recovery != null)
+                return NavigationOperation.Fail("Maintenance must complete the pending crossing recovery.", true);
+            if (expectedClearanceToken != null &&
+                (ClearanceToken(traffic) != expectedClearanceToken ||
+                 (traffic.ActiveRobotCode == null && !traffic.Blocked)))
+                return NavigationOperation.Fail("Crossing ownership changed. Refresh traffic and inspect the crossing again.", true);
             var directives = new List<NavigationDirective>();
             var affected = traffic.Waiting.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
             if (traffic.ActiveRobotCode != null) affected.Add(traffic.ActiveRobotCode);
@@ -547,13 +567,72 @@ public sealed class NavigationCoordinator
             }
             traffic.ActiveRobotCode = null;
             traffic.ActiveRobotEntered = false;
+            traffic.RetainedRobotCode = null;
             traffic.Waiting.Clear();
             traffic.QueueOpenedAtUtc = DateTime.MinValue;
             traffic.Blocked = false;
+            traffic.ClearanceId = Guid.NewGuid();
             SaveLocked();
             _logger.LogWarning(
                 "INTERSECTION PHYSICAL CLEAR: ArUco={Id}; reason={Reason}",
                 arucoId, reason.Trim());
+            return NavigationOperation.Ok(directives);
+        }
+    }
+
+    public NavigationOperation RequestRecovery(int arucoId, string expectedToken, CrossingRecoveryView recovery)
+    {
+        lock (_gate)
+        {
+            if (FindQrCell(_stored.Map!, arucoId) is not { IsIntersection: true })
+                return NavigationOperation.Fail("Unknown intersection.");
+            var traffic = GetOrCreateIntersection(arucoId);
+            if (traffic.Recovery != null || traffic.HeldRobotCode != recovery.RobotCode ||
+                ClearanceToken(traffic) != expectedToken)
+                return NavigationOperation.Fail("Crossing ownership changed. Refresh traffic before requesting recovery.", true);
+
+            traffic.Blocked = true;
+            traffic.Recovery = recovery;
+            traffic.ClearanceId = Guid.NewGuid();
+            SaveLocked();
+            var stopped = traffic.Waiting.Keys.Append(recovery.RobotCode)
+                .Distinct(StringComparer.OrdinalIgnoreCase).Where(_robots.ContainsKey)
+                .Select(code => StopDirective(_robots[code], "CROSSING_RECOVERY_REQUESTED")).ToList();
+            if (!_robots.ContainsKey(recovery.RobotCode))
+                stopped.Add(StopDirective(new RobotState { RobotId = 0, RobotCode = recovery.RobotCode }, "CROSSING_RECOVERY_REQUESTED"));
+            return NavigationOperation.Ok(stopped);
+        }
+    }
+
+    public NavigationOperation CompleteRecovery(int arucoId, Guid requestId)
+    {
+        lock (_gate)
+        {
+            if (FindQrCell(_stored.Map!, arucoId) is not { IsIntersection: true })
+                return NavigationOperation.Fail("Unknown intersection.");
+            var traffic = GetOrCreateIntersection(arucoId);
+            if (traffic.Recovery is not { } recovery || recovery.RequestId != requestId)
+                return NavigationOperation.Fail("Crossing recovery changed. Refresh traffic and inspect it again.", true);
+
+            var robot = _robots.GetValueOrDefault(recovery.RobotCode) ?? new RobotState { RobotId = 0, RobotCode = recovery.RobotCode };
+            robot.IntersectionId = null;
+            robot.CurrentArUcoId = null;
+            robot.NextArUcoId = null;
+            robot.RequiresFreshRouteReport = true;
+            traffic.Waiting.Remove(recovery.RobotCode);
+            _stored.RobotOccupancies.Remove(recovery.RobotCode);
+            _stored.RobotsRemovedFromTrack.Add(recovery.RobotCode);
+            traffic.ActiveRobotCode = null;
+            traffic.ActiveRobotEntered = false;
+            traffic.RetainedRobotCode = null;
+            traffic.Blocked = false;
+            traffic.Recovery = null;
+            traffic.ClearanceId = Guid.NewGuid();
+            SaveLocked();
+
+            PruneStaleApproachesLocked(DateTime.UtcNow);
+            var directives = new List<NavigationDirective> { StopDirective(robot, "CROSSING_RECOVERY_COMPLETED") };
+            if (TryGrant(traffic) is { } grant) directives.Add(grant);
             return NavigationOperation.Ok(directives);
         }
     }
@@ -570,7 +649,7 @@ public sealed class NavigationCoordinator
         var eligible = traffic.Waiting
             .Where(pair => _robots.TryGetValue(pair.Key, out var state) &&
                            now - state.LastApproachAtUtc <= _approachTtl &&
-                           IsLidarSafe(state, now))
+                           !RecoveryBlocksRobot(pair.Key) && IsLidarSafe(state, now))
             .Select(pair => (Code: pair.Key, RobotId: pair.Value))
             .OrderBy(item => item.RobotId > traffic.LastServedRobotId ? 0 : 1)
             .ThenBy(item => item.RobotId)
@@ -583,6 +662,7 @@ public sealed class NavigationCoordinator
             traffic.QueueOpenedAtUtc = DateTime.MinValue;
         traffic.ActiveRobotCode = winner.Code;
         traffic.ActiveRobotEntered = false;
+        traffic.ClearanceId = Guid.NewGuid();
         traffic.LastServedRobotId = winner.RobotId;
         SaveLocked();
         return DirectiveFor(_robots[winner.Code]);
@@ -590,6 +670,8 @@ public sealed class NavigationCoordinator
 
     private NavigationDirective DirectiveFor(RobotState robot)
     {
+        if (RecoveryBlocksRobot(robot.RobotCode))
+            return StopDirective(robot, "ROBOT_RECOVERY_HOLD");
         var config = ConfigFor(robot.RobotCode);
         var now = DateTime.UtcNow;
         if (robot.RequiresFreshRouteReport)
@@ -629,6 +711,14 @@ public sealed class NavigationCoordinator
             robot.LidarStatus == "DETECTED" ? config.ObstacleSpeed : config.NormalSpeed,
             false, robot.LidarStatus == "DETECTED" ? "OBSTACLE_DETECTED" :
                 robot.LidarStatus=="NO_SCAN_DATA" ? "SUPERVISED_STRAIGHT_LINE_DEMO_NO_LIDAR" : "CLEAR_ROAD");
+    }
+
+    private bool RecoveryBlocksRobot(string code) => _stored.RobotsRemovedFromTrack.Contains(code) ||
+        _intersections.Values.Any(t => string.Equals(t.Recovery?.RobotCode, code, StringComparison.OrdinalIgnoreCase));
+
+    public bool IsRobotRecoveryHeld(string code)
+    {
+        lock (_gate) return RecoveryBlocksRobot(code);
     }
 
     private void ClaimCorridor(RobotState robot)
@@ -697,6 +787,8 @@ public sealed class NavigationCoordinator
         return traffic;
     }
 
+    private string ClearanceToken(IntersectionState state) => $"{_stored.Map!.Revision}:{state.ClearanceId:N}";
+
     private IntersectionTrafficView ToView(IntersectionState state)
     {
         var waitingCodes = state.Waiting.OrderBy(pair => pair.Value)
@@ -729,6 +821,9 @@ public sealed class NavigationCoordinator
             ActiveRobotCode = state.ActiveRobotCode,
             ActiveRobotEntered = state.ActiveRobotEntered,
             BlockedPendingPhysicalClearance = state.Blocked,
+            ClearanceToken = state.Blocked || state.ActiveRobotCode != null ? ClearanceToken(state) : null,
+            HeldRobotCode = state.HeldRobotCode,
+            Recovery = state.Recovery,
             LastServedRobotId = state.LastServedRobotId,
             ApproachingCount = approaching.Count,
             WaitingCount = waitingCodes.Count,
@@ -827,9 +922,10 @@ public sealed class NavigationCoordinator
             .Select(item => new StoredIntersectionLock
             {
                 ArucoId = item.ArucoId,
-                GrantedRobotCode = item.ActiveRobotCode,
+                GrantedRobotCode = item.HeldRobotCode,
                 LastServedRobotId = item.LastServedRobotId,
-                Blocked = item.Blocked
+                Blocked = item.Blocked,
+                Recovery = item.Recovery,
             }).ToList();
         var directory = Path.GetDirectoryName(_configPath)
             ?? throw new InvalidOperationException("Invalid navigation state path.");

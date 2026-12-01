@@ -207,6 +207,7 @@ builder.Services.AddScoped<EnergyPlanningService>();
 if(builder.Configuration.GetValue<bool>("EnergyPlanning:Enabled"))builder.Services.AddHostedService<EnergyPlanningWorker>();
 builder.Services.AddHostedService<ChargingWorker>();
 builder.Services.AddScoped<TaskInterventionService>();
+builder.Services.AddScoped<CrossingRecoveryService>();
 builder.Services.AddScoped<CancelledTaskService>();
 builder.Services.AddScoped<RobotHealthMonitor>();
 

@@ -93,6 +93,10 @@ export default function RobotSafetyPanel({ isCollapsed = false }: { isCollapsed?
               {(!pending || paused) && state !== "CANCEL_REQUESTED" && <div className="safety-action"><div><strong>Ask Maintenance</strong><p>Use for a load, device fault or a cancelled robot without a safe QR.</p></div><button className="sf-button" disabled={busy || !!readError || !reason.trim()} onClick={() => void act(row, "request-cancel")}>Request Maintenance cancel</button></div>}
             </>}
             {role === "maintenance" && !pending && <div className="safety-maintenance"><h4>Physical recovery checklist</h4>
+              {state === "NORMAL" && !cancelled && !recovered && <p className="sf-notice text-sm">
+                To end this task, ask a Warehouse Operator to open Robot safety and select <strong>Request Maintenance cancel</strong>.
+                The cancellation button appears here when that request arrives.
+              </p>}
               <label><input type="checkbox" checked={!!checked?.stopped} onChange={e => confirm(row.assignmentId, "stopped", e.target.checked)} /> I physically confirmed the robot is stopped and safe.</label>
               <label><input type="checkbox" checked={!!checked?.unloaded} onChange={e => confirm(row.assignmentId, "unloaded", e.target.checked)} /> I confirmed the load is removed and accounted for.</label>
               {!cancelled && !recovered && <label><input type="checkbox" checked={!!checked?.returned} onChange={e => confirm(row.assignmentId, "returned", e.target.checked)} /> I confirmed the load is back at this task's original pickup station.</label>}

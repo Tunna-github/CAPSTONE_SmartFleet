@@ -113,7 +113,7 @@ public sealed class QrDemoRouteService
             : new StoreDocument();
         _store.TaskRoutes ??= [];
         _store.RobotPositions ??= [];
-        foreach (var (code, qr) in _store.RobotPositions) _navigation.RecordCameraCheckpoint(code, qr);
+        foreach (var (code, qr) in _store.RobotPositions) _navigation.RecordCameraCheckpoint(code, qr, restoredFromCache: true);
     }
 
     private void SaveLocked()
@@ -230,6 +230,8 @@ public sealed class QrDemoRouteService
     public bool CanDispatchTask(long taskId, string code, out string reason, int? warehouseId = null,
         bool ignoreOccupancyForPreview = false)
     {
+        if (_navigation.IsRobotRecoveryHeld(code))
+        { reason = "Robot requires Maintenance recovery and fresh camera localization."; return false; }
         if (warehouseId.HasValue && !SupportsWarehouse(warehouseId.Value))
         { reason = "Task/robot warehouse does not match the configured navigation map warehouse."; return false; }
         reason = "Robot needs a fresh camera/IMU localization on the current map.";

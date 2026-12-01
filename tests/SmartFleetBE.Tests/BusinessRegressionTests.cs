@@ -96,6 +96,53 @@ public sealed class BusinessRegressionTests
         public void Dispose() { Scope.Dispose(); Provider.Dispose(); if (Directory.Exists(root)) Directory.Delete(root, true); }
     }
 
+    [Fact]
+    public async Task CrossingRecoveryFencesFailedTaskAndKeepsTheStopWhenMqttIsUnavailable()
+    {
+        using var f = new Fixture();
+        f.Config["Mqtt:Port"] = "-1"; // Rejected locally before opening any network connection.
+        f.Db.Robots.Single().RobotCode = "R06";
+        f.Db.UserRoles.Add(new()
+        {
+            User = new() { UserId = 41, IsActive = true },
+            Role = new() { RoleId = 1, RoleName = AppRoles.MaintenanceTechnician }
+        });
+        f.Assign();
+        var map = f.Navigation.GetMap();
+        map.Cells[0][0] = new() { Type = "qr", Label = "QR0", ArucoId = 0 };
+        map.Cells[0][1] = new() { Type = "qr", Label = "QR1", ArucoId = 1, IsIntersection = true };
+        map.Links.Add(["QR0", "QR1"]);
+        Assert.True(f.Navigation.ReplaceMap(map).Success);
+        f.Navigation.RecordCameraCheckpoint("R06", 0);
+        f.Navigation.OnLidar(1, "R06", "CLEAR");
+        f.Navigation.OnNavigationEvent(1, "R06", new() { Event = "APPROACH", IntersectionArUcoId = 1, CurrentArUcoId = 0 });
+        await Task.Delay(850);
+        f.Navigation.OnLidar(1, "R06", "CLEAR");
+
+        using var mqtt = new MqttService(f.Config);
+        var service = new CrossingRecoveryService(f.Db, f.Navigation, f.Interventions, f.Routes, mqtt,
+            NullLogger<CrossingRecoveryService>.Instance);
+        var token = f.Navigation.GetIntersection(1)!.ClearanceToken!;
+        await service.RequestAsync(1, new(token, "Robot lost track at crossing"), 42, default);
+        Assert.Equal("CANCEL_REQUESTED", f.Db.TaskInterventions.Single().State);
+        Assert.Contains(f.Db.RobotCommandOutbox, x => x.Payload.Contains("PAUSE_TASK"));
+        Assert.Equal(41, f.Db.NotificationRecipients.Single().UserId);
+        var pending = f.Navigation.GetIntersection(1)!.Recovery!;
+        Assert.Equal(1, pending.AssignmentId);
+        var inspected = new ConfirmCrossingRecovery(pending.RequestId,
+            "Robot isolated and crossing inspected.", true, true, false);
+        await Assert.ThrowsAsync<ArgumentException>(() => service.CompleteAsync(1, inspected, 41, default));
+        Assert.True(f.Navigation.GetIntersection(1)!.BlockedPendingPhysicalClearance);
+
+        await service.CompleteAsync(1, inspected with { LoadReturnedToPickup = true }, 41, default);
+        Assert.Equal("QUEUED", f.Db.TransportTasks.Single().TaskStatus);
+        Assert.Equal("FAILED", f.Db.TaskAssignments.Single().AssignmentStatus);
+        Assert.Equal("MAINTENANCE", f.Db.Robots.Single().OperationalStatus);
+        Assert.Contains(f.Db.RobotCommandOutbox, x => x.Payload.Contains("FORCE_CANCEL"));
+        Assert.Null(f.Navigation.GetIntersection(1)!.Recovery);
+        Assert.False(f.Navigation.GetIntersection(1)!.BlockedPendingPhysicalClearance);
+    }
+
     [Theory]
     [InlineData(1, "Pickup")]
     [InlineData(2, "Delivery")]
