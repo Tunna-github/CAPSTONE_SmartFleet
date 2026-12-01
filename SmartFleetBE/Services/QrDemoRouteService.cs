@@ -43,7 +43,10 @@ public sealed class QrDemoRouteService
         public Guid? ChargingJobId { get; set; }
         public int Generation { get; set; }
         public string? Reason { get; set; }
+        public PhysicalJournalIdentity? Recovery { get; set; }
     }
+
+    public sealed record PhysicalJournalIdentity(long TaskId, long AssignmentId, long MissionId);
 
     public sealed class MissionView
     {

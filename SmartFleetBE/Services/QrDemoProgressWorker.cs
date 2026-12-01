@@ -41,10 +41,16 @@ public sealed class QrDemoProgressWorker(IServiceScopeFactory scopes, IConfigura
                 }
                 if (report.Event == "LOCALIZATION_CONFIG")
                 {
+                    var recovery = report.Recovery;
+                    var released = robotType == "PHYSICAL" && recovery != null &&
+                        await scope.ServiceProvider.GetRequiredService<TaskInterventionService>()
+                            .CanReleasePhysicalJournalAsync(parts[2], recovery.TaskId, recovery.AssignmentId,
+                                recovery.MissionId, stoppingToken);
+                    if (released) routes.RequireFreshLocalization(parts[2]);
                     await publisher.PublishAsync($"smartfleet/robot/{parts[2]}/localization-map",
                         JsonSerializer.Serialize(new { eventId = report.EventId, serverTimeUtc = DateTime.UtcNow,
                             lineDemoAllowed = robotType=="PHYSICAL" && PhysicalLineDemoPolicy.Allows(configuration,parts[2]),
-                            map = routes.GetLocalizationMap() }, Options), stoppingToken);
+                            map = routes.GetLocalizationMap(), recoveredJournal = released ? recovery : null }, Options), stoppingToken);
                     return;
                 }
                 ProgressDecision result;

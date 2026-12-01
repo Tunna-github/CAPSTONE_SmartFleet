@@ -285,14 +285,14 @@ có thể còn MAINTENANCE: kiểm tra incident thật, nhập resolution note v
 sau khi telemetry mới, pin hợp lệ, không task đang active, đặt lại AVAILABLE.
 Maintenance không có nghĩa mọi incident đều có thể Resolve ngay khi chưa đủ điều kiện.
 
-**Giới hạn hiện tại:** journal robot không tự xóa sau server Recovery. Nếu notebook
-còn RECOVERY_HOLD/FAILED, đừng tạo task mới hoặc xóa `mission-hold.json`. Cần đối
-chiếu đúng taskId/assignmentId/missionId: task QUEUED, assignment/mission cũ FAILED,
-lệnh dừng đã ACK, không assignment active khác và hàng đã được xác nhận an toàn;
-sau đó mới đóng controller thuộc lần chạy đó và lưu trữ journal cũ thành bản sao
-recovered trước khi mở session mới. Phần đồng bộ reset journal này hiện chưa có
-nút tự phục vụ hoàn chỉnh; gửi log để xử lý có kiểm chứng nếu gặp lại. Restart
-kernel đơn thuần không bỏ hold. Không sửa DB hoặc ép READY để vượt qua nó.
+Với backend và controller đã cập nhật, Jetson hỏi lại backend về journal khi MQTT
+kết nối và khi làm mới cấu hình map. Sau **Recover & Requeue** hoặc **Force Cancel**,
+Maintenance kiểm tra xe và hàng, xử lý phần giữ giao lộ nếu có, rồi đặt xe về
+**AVAILABLE**. Backend chỉ xác nhận journal đúng robot, task, assignment và mission
+khi lệnh dừng tương ứng đã được xe ACK và xe không có assignment active. Khi cảm biến
+xác nhận xe đứng yên, Jetson lưu journal thành `mission-hold.recovered-*.json` và về
+`IDLE`. READY vẫn cần một lần nhận diện checkpoint mới. Nếu notebook tiếp tục báo
+RECOVERY_HOLD/FAILED, giữ journal và đối chiếu trạng thái thay vì tạo nhiệm vụ mới.
 
 ## 8. Các lỗi đã gặp và cách kiểm tra
 

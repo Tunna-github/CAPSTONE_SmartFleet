@@ -6,7 +6,9 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 ROOT=Path(__file__).resolve().parents[1]
 PHYSICAL=ROOT/'Robot code'/'physical'
@@ -249,6 +251,58 @@ class PhysicalFlowTests(unittest.TestCase):
         self.a.control(dict(command='CANCEL_STOP',commandId='cancel',taskId=1,assignmentId=1,missionId=1))
         self.assertEqual(self.a.state,'RECOVERY_HOLD')
         self.assertEqual(self.a.pending['kind'],'CONTROL_STOPPED')
+
+    def test_recovery_archives_only_the_matching_stopped_mission(self):
+        self.begin()
+        identity = dict(taskId=1, assignmentId=1, missionId=1)
+        self.assertIsNone(self.a.journal_identity())
+        self.assertFalse(self.a.release_journal(identity))
+        self.a.fail('connection lost')
+        self.assertEqual(self.a.journal_identity(), identity)
+        self.assertFalse(self.a.release_journal(dict(identity, assignmentId=2)))
+        self.sample(5, stationary=False)
+        self.assertFalse(self.a.release_journal(identity))
+        self.sample(5)
+        self.time += 1
+        self.assertFalse(self.a.release_journal(identity))
+        self.assertTrue(self.a.path.exists())
+        self.sample(5)
+        self.assertTrue(self.a.release_journal(identity))
+        self.assertEqual(self.a.state, 'IDLE')
+        self.assertFalse(self.a.ready)
+        self.assertIsNone(self.a.route)
+        self.assertFalse(self.a.path.exists())
+        archives = list(self.a.path.parent.glob('mission-hold.recovered-*.json'))
+        self.assertEqual(len(archives), 1)
+        self.assertEqual(json.loads(archives[0].read_text())['route'], self.r)
+        self.assertFalse(self.a.release_journal(identity))
+        self.assertEqual(self.motor[-1], (0, 0))
+
+    def test_runtime_accepts_only_the_current_recovery_reply(self):
+        from runtime import PhysicalRuntime
+
+        self.begin()
+        self.a.fail('connection lost')
+        runtime = PhysicalRuntime.__new__(PhysicalRuntime)
+        runtime.agent, runtime.p = self.a, self.p
+        runtime.io = SimpleNamespace(fault=None)
+        runtime.publish = self.a.publish
+        runtime.clock_anchor = None
+        with patch('runtime.time.monotonic', return_value=self.time):
+            runtime.request_map()
+            old_request = runtime.map_request[0]
+            runtime.request_map()
+            current_request = runtime.map_request[0]
+            reply = dict(eventId=old_request, map=backend_map(self.p),
+                         serverTimeUtc='2026-11-30T10:00:00Z', recoveredJournal=self.a.journal_identity())
+            runtime.receive('localization-map', reply)
+            self.assertTrue(self.a.path.exists())
+            runtime.receive('localization-map', dict(reply, eventId=current_request, recoveredJournal=None))
+            self.assertTrue(self.a.path.exists())
+            runtime.request_map()
+            runtime.receive('localization-map', dict(reply, eventId=runtime.map_request[0]))
+        self.assertEqual(self.a.state, 'IDLE')
+        self.assertFalse(self.a.ready)
 
     def test_missing_lidar_or_vision_stops_without_waypoint_or_release(self):
         self.begin()

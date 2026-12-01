@@ -28,6 +28,70 @@ public sealed class TaskInterventionService(SmartFleetDbContext db,
         await db.TaskInterventions.AnyAsync(x => x.TaskId == taskId &&
             (x.Paused || x.State != "NORMAL"), ct);
 
+    public async Task<bool> CanReleasePhysicalJournalAsync(string robotCode, long taskId,
+        long assignmentId, long missionId, CancellationToken ct)
+    {
+        if (taskId <= 0 || assignmentId <= 0 || missionId <= 0) return false;
+        var assignment = await db.TaskAssignments.AsNoTracking().Where(a =>
+            a.AssignmentId == assignmentId && a.TaskId == taskId && a.EndedAt != null &&
+            a.Mission != null && a.Mission.MissionId == missionId &&
+            a.Robot.RobotCode == robotCode && a.Robot.RobotType == "PHYSICAL" &&
+            a.Robot.IsActive && a.Robot.OperationalStatus == "AVAILABLE" &&
+            !db.TaskAssignments.Any(other => other.RobotId == a.RobotId && other.AssignmentStatus == "ACTIVE"))
+            .Select(a => new { a.AssignmentStatus, a.Mission!.MissionStatus, a.EndedAt }).SingleOrDefaultAsync(ct);
+        var action = (assignment?.AssignmentStatus, assignment?.MissionStatus) switch
+        {
+            ("CANCELLED", "ABORTED") => "force-cancel",
+            ("FAILED", "FAILED") => "recover-requeue",
+            _ => null
+        };
+        if (action == null) return false;
+
+        var audits = await db.SystemAuditLogs.AsNoTracking().Where(a =>
+            a.ActionCategory == "TASK_SAFETY" && a.EntityType == "TransportTask" && a.EntityId == taskId.ToString() &&
+            (a.ActionName == action && a.CreatedAt == assignment!.EndedAt || a.ActionName == "CONTROL_STOPPED"))
+            .Select(a => new { a.ActionName, a.CreatedAt, a.Description }).ToListAsync(ct);
+        var acknowledgements = new List<(DateTime At, string? CommandId)>();
+        var confirmed = false;
+        foreach (var audit in audits)
+        {
+            using var json = JsonDocument.Parse(audit.Description);
+            var data = json.RootElement;
+            if (!data.TryGetProperty("assignmentId", out var id) || id.ValueKind != JsonValueKind.Number ||
+                !id.TryGetInt64(out var auditedId) || auditedId != assignmentId) continue;
+            if (audit.ActionName == "CONTROL_STOPPED")
+                acknowledgements.Add((audit.CreatedAt,
+                    data.TryGetProperty("CommandId", out var commandId) ? commandId.GetString() : null));
+            else if (IsConfirmed(data, "PhysicalSafetyConfirmed") && IsConfirmed(data, "LoadRemovedConfirmed") &&
+                (action == "force-cancel" || IsConfirmed(data, "LoadReturnedToPickupConfirmed"))) confirmed = true;
+        }
+        if (!confirmed || acknowledgements.Count == 0) return false;
+
+        // Legacy audits and assignment timestamps were stored at millisecond precision; outbox timestamps were not.
+        var endedAt = assignment!.EndedAt!.Value;
+        var earliest = endedAt.AddMilliseconds(-1);
+        var latest = endedAt.AddMilliseconds(1);
+        var stops = await db.RobotCommandOutbox.AsNoTracking().Where(o => o.AssignmentId == assignmentId &&
+            o.CreatedAt >= earliest && o.CreatedAt <= latest && o.DeliveredAt != null).ToListAsync(ct);
+        if (!stops.Any(stop =>
+        {
+            using var payload = JsonDocument.Parse(stop.Payload);
+            var command = payload.RootElement;
+            if (command.GetProperty("command").GetString() != "FORCE_CANCEL" ||
+                !command.TryGetProperty("commandId", out var property) || property.GetString() is not { } id) return false;
+            return acknowledgements.Any(ack => ack.CommandId != null ? ack.CommandId == id :
+                Math.Abs((ack.At - stop.DeliveredAt!.Value).TotalMilliseconds) <= 0.5);
+        })) return false;
+
+        if (configuration.GetValue<bool>("Navigation:Enabled") && (navigation == null ||
+            navigation.GetIntersections().Any(i => i.Recovery?.RobotCode == robotCode ||
+                i.HeldRobotCode == robotCode || i.ActiveRobotCode == robotCode && i.ActiveRobotEntered))) return false;
+        return true;
+
+        static bool IsConfirmed(JsonElement data, string name) =>
+            data.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.True;
+    }
+
     // The health monitor uses its existing transaction so state + durable stop
     // either commit together or both roll back. Existing interventions are preserved.
     public async Task QueueSystemPauseAsync(TaskAssignment assignment, string reason, DateTime now, CancellationToken ct)
@@ -247,6 +311,8 @@ public sealed class TaskInterventionService(SmartFleetDbContext db,
         if (assignment != null && command != null) Queue(control, assignment, command, now);
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
+        if (command == "FORCE_CANCEL" && robot?.RobotType == "PHYSICAL")
+            routes.RequireFreshLocalization(robot.RobotCode);
         return new { taskId, taskStatus = task.TaskStatus, state = control.State,
             paused = control.Paused, retryAt = task.ScheduledTime,
             message = action == "recover-requeue" ?
@@ -349,7 +415,7 @@ public sealed class TaskInterventionService(SmartFleetDbContext db,
             Description = JsonSerializer.Serialize(new { reason, taskId, timestamp = now,
                 assignmentId = a?.AssignmentId, robotId = a?.RobotId, robotState = a?.Robot.OperationalStatus,
                 connection = a?.Robot.ConnectionStatus, missionState = a?.Mission?.MissionStatus,
-                control.State, control.Paused, confirmation?.PhysicalSafetyConfirmed,
+                control.State, control.Paused, control.CommandId, confirmation?.PhysicalSafetyConfirmed,
                 confirmation?.LoadRemovedConfirmed, confirmation?.LoadReturnedToPickupConfirmed,
                 confirmation?.ExpectedAssignmentId }) });
 

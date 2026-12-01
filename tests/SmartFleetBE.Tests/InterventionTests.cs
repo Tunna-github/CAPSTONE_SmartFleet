@@ -243,6 +243,45 @@ public sealed class InterventionTests
     }
 
     [Theory]
+    [InlineData("force-cancel", false)]
+    [InlineData("recover-requeue", true)]
+    public async Task PhysicalJournalRequiresMatchedMaintenanceApprovalAndDeviceStop(string action, bool legacy)
+    {
+        var (db, service, _) = Fixture();
+        await service.Act(1, "request-cancel", new("Load stuck"), 42, default);
+        var control = db.TaskInterventions.Single();
+        var stopped = new RobotMissionEvent { Event = "CONTROL_STOPPED", TaskId = 1,
+            AssignmentId = 1, MissionId = 1, CommandId = control.CommandId };
+        Assert.Equal(MissionEventResult.Applied, await service.HandleEvent("R1", stopped, default));
+        await service.Act(1, action, new("Inspected and unloaded", true, true, true, 1), 43, default);
+        db.Robots.Single().OperationalStatus = "AVAILABLE";
+        await db.SaveChangesAsync();
+        Assert.False(await service.CanReleasePhysicalJournalAsync("R1", 1, 1, 1, default));
+
+        stopped.CommandId = control.CommandId;
+        Assert.Equal(MissionEventResult.Applied, await service.HandleEvent("R1", stopped, default));
+        if (legacy)
+        {
+            var stop = db.RobotCommandOutbox.OrderBy(x => x.Id).Last();
+            stop.CreatedAt = stop.CreatedAt.AddTicks(4000);
+            stop.DeliveredAt = stop.DeliveredAt!.Value.AddTicks(4000);
+            var ack = db.SystemAuditLogs.OrderBy(x => x.AuditId).Last();
+            var description = System.Text.Json.Nodes.JsonNode.Parse(ack.Description)!.AsObject();
+            description.Remove("CommandId");
+            ack.Description = description.ToJsonString();
+            await db.SaveChangesAsync();
+        }
+        Assert.False(await service.CanReleasePhysicalJournalAsync("R2", 1, 1, 1, default));
+        Assert.False(await service.CanReleasePhysicalJournalAsync("R1", 1, 1, 2, default));
+        Assert.True(await service.CanReleasePhysicalJournalAsync("R1", 1, 1, 1, default));
+
+        db.TaskAssignments.Add(new TaskAssignment { AssignmentId = 2, TaskId = 1,
+            RobotId = 1, AssignmentStatus = "ACTIVE" });
+        await db.SaveChangesAsync();
+        Assert.False(await service.CanReleasePhysicalJournalAsync("R1", 1, 1, 1, default));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task HomeArrivalReleasesOnlyAfterCorrelatedCameraConfirmation(bool navigation)

@@ -141,9 +141,11 @@ class NativeIO:
                     okay,jpeg=cv.imencode('.jpg',preview,[cv.IMWRITE_JPEG_QUALITY,75])
                     if okay:self.preview_jpeg=jpeg.tobytes()
                     preview_at=self.vision_t
-                log.write(json.dumps(dict(t=begin,seq=frame['seq'],ids=ids,
+                record=dict(t=begin,seq=frame['seq'],ids=ids,
                     corners=[c.reshape(4,2).tolist() for c in corners],headerAgeMs=frame['header_age_ms'],
-                    markers=self.localizer.markers))+'\n')
+                    markers=self.localizer.markers)
+                if self.line_demo:record['line']=self.localizer.line
+                log.write(json.dumps(record)+'\n')
                 time.sleep(max(0,.05-(time.monotonic()-begin)))
         except Exception as ex:
             self.fault='Camera/localization failed: '+str(ex)
@@ -221,6 +223,8 @@ class PhysicalRuntime:
         self.folder.mkdir(parents=True)
         self.io=NativeIO(self.p,self.folder)
         self.messages=queue.Queue(maxsize=256)
+        self.direction_requests=queue.Queue(maxsize=1)
+        self.direction_confirmation=''
         self.running=False
         self.clock_anchor=None
         self.map_request=None
@@ -285,8 +289,15 @@ class PhysicalRuntime:
 
     def request_map(self):
         event=str(uuid.uuid4())
-        self.map_request=(event,time.monotonic())
-        self.publish(self.agent.topic('qr-progress'),dict(event='LOCALIZATION_CONFIG',eventId=event))
+        recovery=self.agent.journal_identity()
+        self.map_request=(event,time.monotonic(),recovery)
+        self.publish(self.agent.topic('qr-progress'),dict(event='LOCALIZATION_CONFIG',eventId=event,recovery=recovery))
+
+    def request_direction_confirmation(self, checkpoint, next_checkpoint):
+        try:
+            self.direction_requests.put_nowait((checkpoint, next_checkpoint))
+        except queue.Full:
+            return
 
     def receive(self,suffix,data):
         a=self.agent
@@ -298,14 +309,23 @@ class PhysicalRuntime:
             if a.connected:self.request_map()
         elif suffix=='disconnect':
             a.ready=False
+            self.map_request=None
             if a.route:a.fail('MQTT disconnected; retain mission/load/traffic locks')
         elif suffix=='localization-map':
-            if not self.map_request or data.get('eventId')!=self.map_request[0]:return
+            if not a.connected or not self.map_request or data.get('eventId')!=self.map_request[0]:return
             elapsed=time.monotonic()-self.map_request[1]
-            if not 0<=elapsed<=1:return
+            if not 0<=elapsed<5:return
             if is_line_demo(self.p) and data.get('lineDemoAllowed') is not True:
                 raise ValueError('Enable this PHYSICAL robot in backend PhysicalRobots:LineDemoRobotCodes; stop/return-to-charge mode must be disabled for this demo')
             validate_map(self.p,data['map'])
+            recovery=self.map_request[2]
+            if recovery is not None and data.get('recoveredJournal')==recovery and not self.io.fault:
+                if a.release_journal(recovery):
+                    # Only a fresh map handshake can establish the clock for READY and motion.
+                    a.map=None
+                    self.clock_anchor=None
+                    print('[RECOVERED] Archived mission journal for task',recovery['taskId'])
+            if elapsed>1:return
             if a.route and data['map']['mapRevision']!=a.route['mapRevision']:
                 a.fail('Map revision changed during physical mission')
                 return
@@ -348,6 +368,16 @@ class PhysicalRuntime:
                         self.publish(self.agent.topic('qr-progress'),dict(event='LOCALIZATION_LOST',eventId=str(uuid.uuid4())))
                 if self.io.fault and self.agent.route and self.agent.state!='FAILED':self.agent.fail(self.io.fault)
                 self.agent.tick(sample)
+                try:direction_request=self.direction_requests.get_nowait()
+                except queue.Empty:direction_request=None
+                if direction_request is not None:
+                    checkpoint,next_checkpoint=direction_request
+                    try:
+                        direction=self.agent.confirm_direction(checkpoint,next_checkpoint)
+                        self.direction_confirmation='QR{} → QR{} ({}) confirmed. Wait for Backend READY before assigning.'.format(
+                            checkpoint,next_checkpoint,direction)
+                    except ValueError as exc:
+                        self.direction_confirmation=str(exc)
                 now=time.monotonic()
                 if self.agent.connected and now>=map_at:
                     self.request_map()

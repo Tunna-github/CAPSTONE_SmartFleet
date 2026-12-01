@@ -6,7 +6,7 @@ import math
 import time
 import uuid
 from pathlib import Path
-from protocol import HEADINGS, utc, validate_route, wrap
+from protocol import HEADINGS, direction as corridor_direction, utc, validate_route, wrap
 from line_vision import is_line_demo
 
 
@@ -33,6 +33,8 @@ class MissionAgent:
         self.communication_warning = None
         self.commands = {}
         self.paused = None
+        self.line_lost_since = None
+        self.confirmed_origin = None
         if self.path.exists():
             saved=json.loads(self.path.read_text())
             self.route=saved.get('route')
@@ -53,6 +55,58 @@ class MissionAgent:
 
     def stop(self):
         self.drive(0, 0)
+
+    def can_confirm_direction(self):
+        return (self.line_demo and self.state == 'IDLE' and self.route is None and
+                self.protected is None and self.map is not None and self.ready and
+                (self.pending is None or self.pending['kind'] == 'READY') and
+                self.sensor_safe(False) and self.at(self.current))
+
+    def confirm_direction(self, checkpoint, next_checkpoint):
+        if not self.can_confirm_direction() or checkpoint != self.current:
+            raise ValueError('Stop at the current ArUco checkpoint and wait for Backend READY before confirming.')
+        if 'checkpointLinks' not in self.map:
+            raise ValueError('Wait for a backend map with checkpoint links before confirming.')
+        markers = {marker['arucoId']: marker for marker in self.map['markers']}
+        edge = (checkpoint, next_checkpoint)
+        edges = {tuple(link) for link in self.map['checkpointLinks']}
+        if (type(next_checkpoint) is not int or not 0<=next_checkpoint<50 or
+                markers[checkpoint]['isIntersection'] or
+                edge not in edges and (self.map.get('directedLinks') or edge[::-1] not in edges)):
+            raise ValueError('Choose a directly connected printed QR from the current checkpoint outside the crossing.')
+        direction = corridor_direction(markers[checkpoint], markers[next_checkpoint])
+        self.stop()
+        self.direction = direction
+        self.confirmed_origin = (checkpoint, self.map['mapRevision'])
+        self.ready = False
+        self.pending = None
+        self.last_ready = -1e9
+        self.publish(self.topic('qr-progress'), dict(event='LOCALIZATION_LOST', eventId=str(uuid.uuid4())))
+        return direction
+
+    def journal_identity(self):
+        if self.state not in ('FAILED', 'RECOVERY_HOLD') or not self.route:
+            return None
+        return {key: self.route[key] for key in ('taskId', 'assignmentId', 'missionId')}
+
+    def release_journal(self, identity):
+        if (identity is None or identity != self.journal_identity() or not self.sensor_safe(False)
+                or self.sample.get('stationary') is not True):
+            return False
+        self.stop()
+        saved_route = json.loads(self.path.read_text()).get('route') or {}
+        if any(saved_route.get(key) != value for key, value in identity.items()):
+            return False
+        archive = self.path.with_name('mission-hold.recovered-{}.json'.format(uuid.uuid4().hex))
+        self.path.rename(archive)
+        self.route = self.pending = self.directive = self.protected = self.paused = None
+        self.current = self.error = self.communication_warning = None
+        self.index = 0
+        self.commands.clear()
+        self.ready = False
+        self.last_ready = -1e9
+        self.state = 'IDLE'
+        return True
 
     def send(self, kind, suffix, body):
         self.stop()
@@ -124,9 +178,12 @@ class MissionAgent:
         if self.line_demo and self.p.get('supervisedNoLidar') and any(w['isIntersection'] for w in data['waypoints']):
             raise ValueError('Supervised no-LiDAR demo supports routes outside reserved intersections only')
         if self.line_demo and hasattr(self,'direction') and direction!=self.direction:
-            raise ValueError('Reposition/reorient the car for the opposite line before starting a new controller session; no automatic U-turn')
+            raise ValueError('Route heading changed. At the starting QR, face the next QR and confirm the direction in Jupyter before assigning.')
+        if self.confirmed_origin is not None and self.confirmed_origin != (self.current, data['mapRevision']):
+            raise ValueError('The starting QR or map changed. Confirm the current direction before assigning.')
         self.direction=direction
         self.route, self.route_hash = copy.deepcopy(data), digest
+        self.confirmed_origin = None
         self.index = 0
         # Idle READY retry is superseded only after the mission validates.
         self.pending = None
@@ -326,6 +383,7 @@ class MissionAgent:
                 self.pending.update(deadline=self.now()+10,retry=self.now())
             if self.state=='MOVING':
                 self.segment_started=self.now()
+                self.line_lost_since=None
             self.directive=None  # a fresh grant is required before resumed motion.
             self.paused=None
             self.persist()
@@ -383,7 +441,8 @@ class MissionAgent:
             return
         if self.state in ('PAUSED','FAILED','RECOVERY_HOLD','STOPPING_CONTROL'):
             return
-        if not self.sensor_safe(False):
+        safe_at_rest=self.sensor_safe(False)
+        if not safe_at_rest and not (self.line_demo and self.state=='MOVING'):
             return
         if self.state=='VERIFY':
             if self.now()>=self.verify_at and self.at(self.current):
@@ -397,14 +456,13 @@ class MissionAgent:
                 else:
                     self.state='MOVING'
                     self.segment_started=self.now()
+                    self.line_lost_since=None
             elif self.protected is None and self.now()>=self.refresh_at:
                 self.begin_segment()
             return
         if self.state!='MOVING':
             return
-        if self.now()-self.segment_started>self.p['segmentTimeoutSeconds']:
-            self.fail('Expected QR not reached before segment timeout')
-            return
+        now=self.now()
         target=self.route['waypoints'][self.index]
         visible=sample.get('markers',{}).get(target['arucoId'],{})
         target_seen=(visible.get('stableFrames',0)>=1 and 0<=self.now()-visible.get('t',-1e9)<.3) if self.line_demo else (
@@ -413,6 +471,21 @@ class MissionAgent:
         # tag must be seen after the center has left the current camera frame.
         if self.line_demo and self.protected is not None and not target['isIntersection'] and self.protected in sample.get('markers',{}):
             target_seen=False
+        if self.line_demo:
+            line=sample.get('line',{})
+            line_fresh=0<=now-line.get('t',-1e9)<.3
+            if line_fresh and line.get('visible') is False and not target_seen:
+                if self.line_lost_since is None:self.line_lost_since=now
+                if now-self.line_lost_since>=self.p.get('lineLostTimeoutSeconds',5):
+                    self.fail('Black line lost; stopped without inventing a waypoint')
+                    return
+            else:
+                self.line_lost_since=None
+        if now-self.segment_started>self.p['segmentTimeoutSeconds']:
+            self.fail('Expected QR not reached before segment timeout')
+            return
+        if not safe_at_rest:
+            return
         if target_seen:
             if not self.at(target['arucoId']):
                 return  # wait for real wheel stop before reporting arrival.
@@ -434,13 +507,8 @@ class MissionAgent:
         if not self.sensor_safe() or not self.permission():
             return
         if self.line_demo:
-            line=sample.get('line',{})
-            if not line.get('visible') or not 0<=self.now()-line.get('t',-1e9)<.3:
-                self.line_lost_since=getattr(self,'line_lost_since',self.now())
-                if self.now()-self.line_lost_since>self.p.get('lineLostTimeoutSeconds',5):
-                    self.fail('Black line lost; stopped without inventing a waypoint')
+            if not line_fresh or line.get('visible') is not True:
                 return
-            if hasattr(self,'line_lost_since'):del self.line_lost_since
             self.drive(min(self.p['maxSpeedMps'],float(self.directive['maxLinearSpeed'])),line['steer'])
             return
         error=wrap(HEADINGS[self.direction]-sample['headingDeg'])

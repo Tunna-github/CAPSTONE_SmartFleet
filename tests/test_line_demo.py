@@ -14,7 +14,7 @@ import cv2
 import test_physical_missions as metric
 from test_physical_missions import PHYSICAL, fixture_profile, backend_map, route
 from mission import MissionAgent
-from protocol import validate_profile,validate_route
+from protocol import line_checkpoint_edges,validate_profile,validate_route
 from line_vision import MarkerLineVision
 
 
@@ -99,6 +99,31 @@ class LineDemoTests(unittest.TestCase):
         self.assertEqual(self.a.route['taskId'],2)
         self.assertGreater(self.motor[-1][0],0)
 
+    def test_stationary_operator_confirmation_changes_direction_without_restarting(self):
+        self.a.map['checkpointLinks'] = [list(edge) for edge in line_checkpoint_edges(self.a.map)]
+        next_route = route(self.geometry, [5, 7])
+        self.a.direction = 'N'
+        with self.assertRaisesRegex(ValueError, 'Route heading changed'):
+            self.a.on_command(next_route)
+        with self.assertRaisesRegex(ValueError, 'directly connected'):
+            self.a.confirm_direction(5, 2)
+        self.sample(5, stationary=False)
+        with self.assertRaisesRegex(ValueError, 'wait for Backend READY'):
+            self.a.confirm_direction(5, 7)
+        self.sample(5)
+        self.assertEqual(self.a.confirm_direction(5, 7), 'E')
+        self.assertFalse(self.a.ready)
+        self.assertEqual(self.motor[-1], (0, 0))
+        self.assertEqual(self.pub[-1][1]['event'], 'LOCALIZATION_LOST')
+        with self.assertRaisesRegex(ValueError, 'READY'):
+            self.a.on_command(next_route)
+        self.a.tick(self.a.sample)
+        self.ack()
+        self.a.on_command(next_route)
+        self.assertEqual(self.a.state, 'START_ACK')
+        with self.assertRaisesRegex(ValueError, 'wait for Backend READY'):
+            self.a.confirm_direction(5, 7)
+
     def test_delayed_verification_ack_keeps_same_task_and_request_stopped(self):
         self.begin();self.a.tick(self.sample(5))
         event=self.a.pending['body']['eventId']
@@ -114,6 +139,30 @@ class LineDemoTests(unittest.TestCase):
         self.assertIsNone(self.a.communication_warning)
         self.assertEqual(self.a.pending['kind'],'SCAN')
         self.assertEqual(self.motor[-1],(0,0))  # Still needs a fresh navigation grant.
+
+    def test_black_line_loss_is_detected_after_navigation_permission_expires(self):
+        self.begin();self.verify_pickup();self.drive_segment()
+        self.a.directive = None
+        def no_line():
+            sample = self.sample(None)
+            sample['line']['visible'] = False
+            self.a.tick(sample)
+        no_line()
+        self.assertEqual(self.motor[-1], (0, 0))
+        for _ in range(25):
+            self.time += .21
+            no_line()
+        self.assertEqual(self.a.state, 'FAILED')
+        self.assertIn('Black line lost', self.a.error)
+        self.assertEqual(self.a.index, 1)
+
+    def test_segment_timeout_is_distinct_when_camera_still_sees_the_line(self):
+        self.begin();self.verify_pickup();self.drive_segment()
+        self.time += self.p['segmentTimeoutSeconds'] + .1
+        self.a.tick(self.sample(None))
+        self.assertEqual(self.a.state, 'FAILED')
+        self.assertIn('Expected QR not reached', self.a.error)
+        self.assertEqual(self.motor[-1], (0, 0))
 
     def test_verification_retry_and_late_continue_cannot_use_a_lost_marker(self):
         self.begin();self.a.tick(self.sample(5))
