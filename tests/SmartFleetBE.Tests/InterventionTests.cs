@@ -18,6 +18,92 @@ namespace SmartFleetBE.Tests;
 
 public sealed class InterventionTests
 {
+    private static async Task<(SmartFleetDbContext db,TaskInterventionService service,System.Text.Json.JsonElement context)> PausedResumeFixture(bool loaded=false)
+    {
+        var (db,service,routes)=Fixture(home:true);
+        db.Robots.Single().RobotType="SIMULATION";
+        if (loaded) {
+            db.Missions.Single().MissionStatus="NAVIGATING_TO_DELIVERY";
+            db.DeliveryVerifications.Add(new(){VerificationId=1,MissionId=1,VerificationStage="PICKUP",IsVerified=true});
+        }
+        db.MissionExecutions.Add(new(){MissionId=1,MapRevision=routes.CurrentMapRevision,NextWaypointIndex=1,RoutePayloadJson="unchanged-route",Revision=8});
+        db.StationBerths.Add(new(){StationId=1,RobotId=1});await db.SaveChangesAsync();
+        await service.Act(1,"pause",new("Pause test",ExpectedAssignmentId:1),42,default);
+        var context=System.Text.Json.JsonSerializer.SerializeToElement(new {resumeToken=Guid.NewGuid(),controllerSessionId=Guid.NewGuid(),mapRevision=routes.CurrentMapRevision,nextWaypointIndex=1,phase="MOVING"});
+        Assert.Equal(MissionEventResult.Applied,await service.HandleEvent("R1",new(){Event="CONTROL_STOPPED",TaskId=1,AssignmentId=1,MissionId=1,
+            CommandId=db.TaskInterventions.Single().CommandId,ResumeContext=context},default));
+        return (db,service,context);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ResumeWaitsForRobotAndPreservesSameMissionLoadProgressAndReservation(bool loaded)
+    {
+        var (db,service,context)=await PausedResumeFixture(loaded);
+        await service.Act(1,"resume",new("Path inspected",PhysicalSafetyConfirmed:true,ExpectedAssignmentId:1),42,default);
+        Assert.True(await service.IsHeld(1,default));
+        var command=db.TaskInterventions.Single().CommandId;
+        Assert.Equal(MissionEventResult.Applied,await service.HandleEvent("R1",new(){Event="CONTROL_RESUMED",TaskId=1,AssignmentId=1,MissionId=1,CommandId=command,ResumeContext=context},default));
+        Assert.False(await service.IsHeld(1,default));Assert.Equal("EXECUTING",db.TransportTasks.Single().TaskStatus);
+        Assert.Equal(loaded?"NAVIGATING_TO_DELIVERY":"NAVIGATING_TO_PICKUP",db.Missions.Single().MissionStatus);
+        Assert.Equal("ACTIVE",db.TaskAssignments.Single().AssignmentStatus);Assert.Single(db.StationBerths);
+        Assert.Equal(1,db.MissionExecutions.Single().NextWaypointIndex);Assert.Equal(8,db.MissionExecutions.Single().Revision);
+        Assert.Equal("unchanged-route",db.MissionExecutions.Single().RoutePayloadJson);
+        Assert.Equal(loaded,db.DeliveryVerifications.Any(v=>v.IsVerified));Assert.Equal("BUSY",db.Robots.Single().OperationalStatus);
+        Assert.Equal(MissionEventResult.Duplicate,await service.HandleEvent("R1",new(){Event="CONTROL_RESUMED",TaskId=1,AssignmentId=1,MissionId=1,CommandId=command,ResumeContext=context},default));
+    }
+
+    [Theory]
+    [InlineData("OFFLINE")][InlineData("STALE")][InlineData("FAULT")][InlineData("BATTERY")]
+    [InlineData("MAINTENANCE")][InlineData("CANCEL")][InlineData("NO_ACK")][InlineData("NO_CONTEXT")]
+    public async Task ResumeFailsClosedForUnsafeOrUnacknowledgedPause(string problem)
+    {
+        var(db,service,_)=await PausedResumeFixture();var robot=db.Robots.Single();var control=db.TaskInterventions.Single();
+        switch(problem) {
+            case "OFFLINE":robot.ConnectionStatus="OFFLINE";break;
+            case "STALE":robot.LastTelemetryTime=DateTime.UtcNow.AddMinutes(-5);break;
+            case "FAULT":db.RobotIncidents.Add(new(){RobotId=1,IncidentType="TEST",Severity="ERROR",IsResolved=false});break;
+            case "BATTERY":robot.BatteryPercent=5;break;
+            case "MAINTENANCE":robot.OperationalStatus="MAINTENANCE";break;
+            case "CANCEL":control.State="CANCEL_REQUESTED";break;
+            case "NO_ACK":control.CommandAcknowledged=false;break;
+            case "NO_CONTEXT":control.PauseContextJson=null;break;
+        }
+        await db.SaveChangesAsync();
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>service.Act(1,"resume",new("Checked",PhysicalSafetyConfirmed:true,ExpectedAssignmentId:1),42,default));
+        Assert.True(control.Paused);Assert.Single(db.RobotCommandOutbox);Assert.Single(db.StationBerths);
+    }
+
+    [Fact] public async Task NewPauseFencesALateResumeAcknowledgement()
+    {
+        var(db,service,context)=await PausedResumeFixture();
+        await service.Act(1,"resume",new("Checked",PhysicalSafetyConfirmed:true,ExpectedAssignmentId:1),42,default);
+        var old=db.TaskInterventions.Single().CommandId;
+        await service.Act(1,"pause",new("New stop overrides pending resume"),42,default);
+        Assert.Equal(MissionEventResult.Rejected,await service.HandleEvent("R1",new(){Event="CONTROL_RESUMED",TaskId=1,AssignmentId=1,MissionId=1,CommandId=old,ResumeContext=context},default));
+        Assert.True(db.TaskInterventions.Single().Paused);
+    }
+
+    [Fact] public void ResumeNavigationRequiresFreshClearSensors()
+    {
+        var nav=new NavigationCoordinator(new TestEnvironment(),new ConfigurationBuilder().Build(),NullLogger<NavigationCoordinator>.Instance);
+        Assert.False(nav.CanResumeMotion("R1",out _));
+        nav.OnLidar(1,"R1","CLEAR");Assert.True(nav.CanResumeMotion("R1",out _));
+        nav.OnLidar(1,"R1","CRITICAL");Assert.False(nav.CanResumeMotion("R1",out _));
+    }
+
+    [Fact] public async Task ResumingAStartingMissionGetsABoundedStartAckGrace()
+    {
+        var(db,service,_)=await PausedResumeFixture();var now=DateTime.UtcNow;
+        db.Missions.Single().MissionStatus="INITIALIZING";db.Missions.Single().CreatedAt=now.AddMinutes(-5);
+        var c=db.TaskInterventions.Single();c.Paused=false;c.ResumedAt=now;
+        await db.SaveChangesAsync();
+        var monitor=new RobotHealthMonitor(db,new ConfigurationBuilder().Build(),service);
+        Assert.Empty(await monitor.CheckAsync(now));Assert.Equal("INITIALIZING",db.Missions.Single().MissionStatus);
+        await monitor.CheckAsync(now.AddSeconds(31));Assert.Equal("FAILED",db.Missions.Single().MissionStatus);
+        Assert.Equal("ACTIVE",db.TaskAssignments.Single().AssignmentStatus);Assert.Single(db.StationBerths);
+    }
     private static (SmartFleetDbContext db, TaskInterventionService service, QrDemoRouteService routes) Fixture(bool assigned = true, bool home = false, bool navigation = false)
     {
         var options = new DbContextOptionsBuilder<SmartFleetDbContext>()
@@ -154,6 +240,45 @@ public sealed class InterventionTests
         Assert.Equal("BUSY", db.Robots.Single().OperationalStatus);
         await service.Act(1, "request-cancel", new("Recover unknown pose"), 42, default);
         Assert.Equal("CANCEL_REQUESTED", control.State);
+    }
+
+    [Theory]
+    [InlineData("force-cancel", false)]
+    [InlineData("recover-requeue", true)]
+    public async Task PhysicalJournalRequiresMatchedMaintenanceApprovalAndDeviceStop(string action, bool legacy)
+    {
+        var (db, service, _) = Fixture();
+        await service.Act(1, "request-cancel", new("Load stuck"), 42, default);
+        var control = db.TaskInterventions.Single();
+        var stopped = new RobotMissionEvent { Event = "CONTROL_STOPPED", TaskId = 1,
+            AssignmentId = 1, MissionId = 1, CommandId = control.CommandId };
+        Assert.Equal(MissionEventResult.Applied, await service.HandleEvent("R1", stopped, default));
+        await service.Act(1, action, new("Inspected and unloaded", true, true, true, 1), 43, default);
+        db.Robots.Single().OperationalStatus = "AVAILABLE";
+        await db.SaveChangesAsync();
+        Assert.False(await service.CanReleasePhysicalJournalAsync("R1", 1, 1, 1, default));
+
+        stopped.CommandId = control.CommandId;
+        Assert.Equal(MissionEventResult.Applied, await service.HandleEvent("R1", stopped, default));
+        if (legacy)
+        {
+            var stop = db.RobotCommandOutbox.OrderBy(x => x.Id).Last();
+            stop.CreatedAt = stop.CreatedAt.AddTicks(4000);
+            stop.DeliveredAt = stop.DeliveredAt!.Value.AddTicks(4000);
+            var ack = db.SystemAuditLogs.OrderBy(x => x.AuditId).Last();
+            var description = System.Text.Json.Nodes.JsonNode.Parse(ack.Description)!.AsObject();
+            description.Remove("CommandId");
+            ack.Description = description.ToJsonString();
+            await db.SaveChangesAsync();
+        }
+        Assert.False(await service.CanReleasePhysicalJournalAsync("R2", 1, 1, 1, default));
+        Assert.False(await service.CanReleasePhysicalJournalAsync("R1", 1, 1, 2, default));
+        Assert.True(await service.CanReleasePhysicalJournalAsync("R1", 1, 1, 1, default));
+
+        db.TaskAssignments.Add(new TaskAssignment { AssignmentId = 2, TaskId = 1,
+            RobotId = 1, AssignmentStatus = "ACTIVE" });
+        await db.SaveChangesAsync();
+        Assert.False(await service.CanReleasePhysicalJournalAsync("R1", 1, 1, 1, default));
     }
 
     [Theory]
@@ -429,6 +554,56 @@ public sealed class InterventionTests
         Assert.Empty(db.Missions);
         Assert.Empty(db.RobotCommandOutbox);
         Assert.Equal("QUEUED", db.TransportTasks.Single().TaskStatus);
+    }
+
+    [Theory]
+    [InlineData("READY", true)]
+    [InlineData("OLD_CYCLE", false)]
+    [InlineData("RETURNING", false)]
+    [InlineData("NO_STOP", false)]
+    [InlineData("NO_BERTH", false)]
+    [InlineData("OPEN_FAILURE", false)]
+    [InlineData("NEW_FAILURE", false)]
+    [InlineData("OFFLINE", false)]
+    public async Task ManualRetryRequiresSafeDockingAfterEveryFailedAttempt(string scenario, bool allowed)
+    {
+        var (db, _, _) = Fixture();
+        var now = DateTime.UtcNow;
+        var task = db.TransportTasks.Single(); task.TaskStatus = "QUEUED"; task.DispatchMode = "AUTO";
+        var old = db.TaskAssignments.Single(); old.AssignmentStatus = "FAILED";
+        old.EndedAt = scenario == "OPEN_FAILURE" ? null : now.AddMinutes(-2);
+        db.Missions.Single().MissionStatus = "FAILED";
+        var robot = db.Robots.Single(); robot.OperationalStatus = "AVAILABLE";
+        if (scenario == "OFFLINE") robot.ConnectionStatus = "OFFLINE";
+        var job = new ChargingJob { Id = Guid.NewGuid(), RobotId = 1, SourceMissionId = 1, StationId = 3,
+            State = scenario == "RETURNING" ? "RETURNING" : "READY",
+            CreatedAt = scenario == "OLD_CYCLE" ? now.AddMinutes(-3) : now.AddMinutes(-1),
+            LastStoppedAt = scenario == "NO_STOP" ? null : now, UpdatedAt = now };
+        db.ChargingJobs.Add(job);
+        if (scenario != "NO_BERTH") db.StationBerths.Add(new() { StationId = 3, RobotId = 1, ReservedAt = now });
+        if (scenario == "NEW_FAILURE") db.TaskAssignments.Add(new() { TaskId = 1, RobotId = 1,
+            AssignmentStatus = "FAILED", EndedAt = now.AddSeconds(-10) });
+        await db.SaveChangesAsync();
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> {
+            ["AutoDispatch:VerifiedPayloadLimitKg"] = "10", ["Charging:Enabled"] = "true" }).Build();
+        var service = new TaskDispatchService(db, config, NullLogger<TaskDispatchService>.Instance);
+        var candidates = await service.GetAvailableRobotsAsync(1, includeIneligible: true);
+        Assert.Equal(allowed, Assert.Single(candidates.Value!).IsEligible);
+
+        if (allowed) {
+            var options = (DbContextOptions<SmartFleetDbContext>)db.GetService<IDbContextOptions>();
+            using var provider = new ServiceCollection().AddScoped(_ => new SmartFleetDbContext(options)).BuildServiceProvider();
+            var factory = provider.GetRequiredService<IServiceScopeFactory>();
+            var auto = new AutoDispatchService(factory, config, new FleetRealtimePublisher(new SinkHub(), factory),
+                NullLogger<AutoDispatchService>.Instance);
+            Assert.False(await auto.TryAssignAsync(1)); // even recovered/docked robot stays excluded from AUTO
+        }
+        var result = await service.AssignManualAsync(1, 1, 42);
+        Assert.Equal(allowed, result.Status == SmartFleetBE.Services.Results.TransportTaskResultStatus.Success);
+        Assert.Equal("FAILED", old.AssignmentStatus); // retain original evidence
+        Assert.Equal("FAILED", db.Missions.Single(m => m.MissionId == 1).MissionStatus);
+        Assert.Equal(allowed ? 1 : 0, db.TaskAssignments.Count(a => a.AssignmentStatus == "ACTIVE"));
+        Assert.Equal(allowed ? "DEPARTING" : job.State, db.ChargingJobs.Single().State);
     }
 
     private static IConfiguration DispatchConfig() => new ConfigurationBuilder()

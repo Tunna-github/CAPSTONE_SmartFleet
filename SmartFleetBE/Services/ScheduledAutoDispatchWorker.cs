@@ -1,12 +1,13 @@
 ﻿
 using Microsoft.EntityFrameworkCore;
 using SmartFleetBE.Constants;
+using SmartFleetBE.Services.Interfaces;
+using SmartFleetBE.Services.Results;
 
 namespace SmartFleetBE.Services;
 
 /// <summary>
-/// Periodically dispatches due AUTO tasks.
-/// MANUAL tasks are never selected by this worker.
+/// Checks due AUTO tasks and explicit operator requests to assign when clear.
 /// </summary>
 public sealed class ScheduledAutoDispatchWorker(
     IServiceScopeFactory scopeFactory,
@@ -42,6 +43,7 @@ public sealed class ScheduledAutoDispatchWorker(
             {
                 try
                 {
+                    await ProcessDeferredAssignmentsAsync(stoppingToken);
                     await ProcessDueTasksAsync(stoppingToken);
                 }
                 catch (OperationCanceledException)
@@ -68,6 +70,39 @@ public sealed class ScheduledAutoDispatchWorker(
 
         logger.LogInformation(
             "ScheduledAutoDispatchWorker stopped.");
+    }
+
+    private async Task ProcessDeferredAssignmentsAsync(CancellationToken ct)
+    {
+        if (!configuration.GetValue<bool>("DemoRoute:Enabled")) return;
+        using var scope = scopeFactory.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<SmartFleetDbContext>();
+        var now = DateTime.UtcNow;
+        var warehouseId = configuration.GetValue<int?>("Navigation:WarehouseId");
+        var pending = await (from request in db.DeferredManualAssignments.AsNoTracking()
+                             join task in db.TransportTasks on request.TaskId equals task.TaskId
+                             where task.TaskStatus == TransportTaskStatuses.Queued && task.DispatchMode == "MANUAL" &&
+                                   (warehouseId == null || task.WarehouseId == warehouseId) &&
+                                   (task.ScheduledTime == null || task.ScheduledTime <= now) &&
+                                   request.PickupStationId == task.PickupStationId &&
+                                   request.DeliveryStationId == task.DeliveryStationId && request.QueuedAt == task.QueuedAt
+                             orderby task.PriorityLevel descending, request.RequestedAt, request.TaskId
+                             select request).ToListAsync(ct);
+        foreach (var request in pending)
+        {
+            try
+            {
+                using var attempt = scopeFactory.CreateScope();
+                var dispatch = attempt.ServiceProvider.GetRequiredService<ITaskDispatchService>();
+                var result = await dispatch.DispatchDeferredAsync(request, ct);
+                if (result.Status == TransportTaskResultStatus.Success)
+                    await attempt.ServiceProvider.GetRequiredService<FleetRealtimePublisher>().TaskUpdatedAsync(request.TaskId, ct);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogError(ex, "Deferred assignment check failed for task {TaskId}.", request.TaskId);
+            }
+        }
     }
 
     // =====================================================

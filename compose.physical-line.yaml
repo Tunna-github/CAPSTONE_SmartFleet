@@ -1,0 +1,16 @@
+# Opt-in physical straight-line demo on the selected 3x3 Map 1.
+# R03 and R06 are the registered physical line-demo identities for Map 1.
+services:
+  backend:
+    environment:
+      PhysicalRobots__Enabled: 'true'
+      PhysicalRobots__LineDemoRobotCodes__0: R03
+      PhysicalRobots__LineDemoRobotCodes__1: R06
+      Dispatch__AllowMixedRobotTypes: 'true'
+      AutoDispatch__EnableOnCreate: 'false'
+    volumes:
+      - physical-line-runtime:/app/App_Data
+  webots:
+    profiles: [optional-webots]
+volumes:
+  physical-line-runtime:

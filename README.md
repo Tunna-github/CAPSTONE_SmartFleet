@@ -5,7 +5,41 @@ controller is a simulation adapter; `Robot code` contains JetRacer/ROS Melodic
 prototype scripts. Neither the simulated run nor a legacy CIRCLE/line-follow
 test constitutes pickup/delivery verification for production.
 
+The physical robot platform is **ROS Melodic (ROS 1)**, as selected on
+29 November 2026. The JetRacer adapter reuses its existing `rospy`, camera,
+odometry, IMU and LiDAR nodes; MQTT connects the adapter to SmartFleet. Webots
+uses a separate simulation adapter with the same mission/verification protocol.
+Current project documentation and the proposal in `src/imports` use this
+platform baseline. Older review artifacts describe their dated source snapshots;
+the platform decision in [the handoff guide](docs/handoff-2026-11-29.md) supersedes
+their platform recommendations.
+
+The opt-in [physical demo adapter](docs/physical-mission-demo.md) follows the same
+backend waypoint, verification and intersection protocol for task-selected straight
+missions. The marker/line demo does not require metric camera/encoder calibration:
+it follows tape, stops on the expected ArUco and waits for transfer verification,
+then remains connected for the next task. Metric pose visualization is a separate
+optional mode. Physical acceptance is still pending.
+
 ## Local setup
+
+For station-specific Operator accounts on both warehouses/maps, see
+[multi-Operator deployment and testing](docs/station-operators.md). Each transfer
+station has its own responsible account; verification is enforced by the backend
+using the mission's frozen StationId. Generic Operators have no implicit override.
+
+For the current R03 physical demo on Map 1, start with the Vietnamese
+[home test and handoff guide](docs/physical-demo-home-test.md). It covers the
+saved Aiven/Docker configuration, hotspot MQTT, ROS/Jupyter startup, QR6 → QR7,
+Pause/Resume, recovery and known limits. Use that configuration when resuming
+the physical demo below; the simulation setup commands are for other presets.
+
+For the separated-lane 3×3 layout with four charging bays and mandatory safe
+return after delivery, use `python tools/setup_demo.py --charging-layout` before
+`docker compose up -d --build`. Existing installations must finish/recover active
+work before this explicit physical scene upgrade. See
+[dual-lane charging](docs/dual-lane-charging.md) for the workflow, map editor,
+recovery and acceptance tests.
 
 For a portable isolated demo with PostgreSQL, MQTT, two Webots robots, live 2D
 tracking and shared 3D viewing, run `python tools/setup_demo.py` then
@@ -37,6 +71,9 @@ database, review and apply the additive patches in order:
 3. `Database/20261124_auth_uniqueness.sql`
 4. `Database/20261124_mission_verification.sql`
 5. `Database/20261126_station_management.sql`
+6. `Database/20261126_robot_registry.sql`
+7. `Database/20261126_transfer_stations.sql`
+8. `Database/20261127_charging_jobs.sql`
 
 The second patch allows multiple safety controls per assignment while retaining
 uniqueness of its original mission command. It changes indexes, not task rows.
@@ -54,8 +91,15 @@ In **Warehouse & Stations**, Admin commissions each operational StationId agains
 one physical ArUco checkpoint. Operator selects warehouse, pickup and delivery
 stations; the backend resolves navigation markers from these database mappings.
 Legacy requests supplying marker IDs must match the selected stations. Unmapped
-legacy stations cannot dispatch until commissioned; upgrades never guess mappings.
+legacy stations cannot dispatch until commissioned; operational upgrades never guess mappings. The isolated, unmodified SIM demo preset has a one-time explicit P1 → QR2 / D1 → QR7 upgrade, so Operators can create tasks immediately without an Admin account switch. See the [demo upgrade safeguards](docs/simulation-deployment.md#ready-to-use-stations-on-older-demo-volumes).
 See [FE-02 setup and acceptance](docs/warehouse-station-management.md).
+
+Admin can register/configure devices in **Robot Registry**. New devices remain
+OFFLINE with unknown battery until real telemetry arrives; registration does not
+spawn Webots robots or bypass assignment eligibility. Admin/Operator have database
+analytics, filtered reports and dashboard summaries. See
+[robot registration and analytics](docs/robot-registration-analytics.md) for
+permissions, metric definitions, migration and verification commands.
 
 Heartbeat timeout is configured by `Dispatch:PresenceTimeoutSeconds` (default
 45). Missing mission-start acknowledgement uses
@@ -133,3 +177,21 @@ recovery/requeue; historical COMPLETED rows are preserved without fabricating pr
 Deploy the matching `Webots_Full_Mission_Controller` driver/module/calibration into
 the Webots project and reload the world. The legacy JetRacer CIRCLE adapter does
 not implement this handshake and still needs its separate hardware integration.
+
+Live tracking, persistent Webots viewer and pickup/delivery handover workflow: [workspace guide](docs/live-tracking-workspace.md).
+
+Task endpoints: both selectors show all saved QR points. The SIM preset enables QR0, QR2–QR8 for both pickup and delivery via TRANSFER stations; QR1 remains visible and transit-only. P1/QR2 and D1/QR7 are examples, not exclusive choices. See [FE-02 scope clarification](docs/warehouse-station-management.md#scope-clarification-any-eligible-qr-can-be-a-task-endpoint).
+
+## Bàn giao ngày 29/11/2026
+
+Xem [thay đổi trong ngày và hướng dẫn cập nhật/chuyển máy chủ](docs/handoff-2026-11-29.md): operator theo trạm cho hai map, nhiều màn hình LAN, demo hybrid và bàn giao khóa điều phối Aiven. Chỉ một backend được điều phối tại một thời điểm; các operator dùng chung địa chỉ web máy chủ.
+
+## Cấu hình demo hỗn hợp
+
+Map 1 có ba chế độ **Simulation only / Physical only / Hybrid**, tối đa hai robot ảo R01/R02 và đăng ký xe thật riêng. Map 2 chỉ mô phỏng, có R01/R02/R04/R05 và bốn bay sạc. Vị trí JetRacer lấy từ camera thật và giữ tại Map 1 khi chuyển world. Xem [hướng dẫn demo hỗn hợp](docs/hybrid-demo-setup.md) và [nâng cấp chuyển map ngày 30/11](docs/hybrid-map-switch-2026-11-30.md).
+
+Xem [hướng dẫn cập nhật và demo thu hồi robot tại giao lộ](docs/crossing-recovery-demo.md) để kiểm tra R06 gặp lỗi khi giữ QR1 và R03 tiếp tục task sau khi Maintenance xác nhận thu hồi.
+
+## Pin và thời gian dự kiến
+
+[Hướng dẫn energy planning](docs/energy-planning.md): pin Webots giảm theo encoder/thời gian, pin vật lý lấy telemetry thật, ước lượng tuyến/thời gian/pin dự trữ trước dispatch và cảnh báo Maintenance sạc thủ công. Tính năng bật bằng overlay `compose.energy.yaml` sau migration bổ sung; chưa tự bật trên Aiven đang do laptop khác điều phối.

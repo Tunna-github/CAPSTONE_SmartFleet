@@ -9,7 +9,7 @@ public sealed class TransportTaskRepository : ITransportTaskRepository
 {
     public Task<SmartFleetBE.Services.TaskLocationPolicy.StationRoute> ResolveStationRouteAsync(int warehouseId, int pickupId, int deliveryId,
         SmartFleetBE.Services.QrDemoRouteService routes, CancellationToken ct) =>
-        SmartFleetBE.Services.TaskLocationPolicy.ResolveRouteAsync(_dbContext, warehouseId, pickupId, deliveryId, routes, ct);
+        SmartFleetBE.Services.TaskLocationPolicy.ResolveRouteAsync(_dbContext, warehouseId, pickupId, deliveryId, routes, ct, allowInactiveWarehouse: true);
     private readonly SmartFleetDbContext _dbContext;
 
     public TransportTaskRepository(SmartFleetDbContext dbContext)
@@ -64,7 +64,7 @@ public sealed class TransportTaskRepository : ITransportTaskRepository
             .AsNoTracking()
             .AnyAsync(
                 s => s.StationId == stationId
-                     && (stationType == null || s.StationType == stationType)
+                     && (stationType == null || s.StationType == stationType || s.StationType == "TRANSFER" && (stationType == "PICKUP" || stationType == "DELIVERY"))
                      && s.IsActive
                      && s.Zone.IsActive
                      && s.Zone.WarehouseId == warehouseId,
@@ -134,9 +134,16 @@ public sealed class TransportTaskRepository : ITransportTaskRepository
         return _dbContext.SaveChangesAsync(cancellationToken);
     }
 
+    public async Task RemoveDeferredAssignmentAsync(long taskId, CancellationToken ct)
+    {
+        var request = await _dbContext.DeferredManualAssignments.FindAsync([taskId], ct);
+        if (request != null) _dbContext.DeferredManualAssignments.Remove(request);
+    }
+
     private IQueryable<TransportTask> BaseQuery(bool asNoTracking)
     {
         IQueryable<TransportTask> query = _dbContext.TransportTasks
+            .Where(t => t.DeletedAt == null)
             .Include(t => t.Warehouse)
             .Include(t => t.PickupStation)
             .Include(t => t.DeliveryStation);

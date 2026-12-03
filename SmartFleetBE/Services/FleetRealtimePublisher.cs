@@ -10,6 +10,10 @@ public sealed class FleetRealtimePublisher(
     IHubContext<FleetHub> hub,
     IServiceScopeFactory scopes)
 {
+    public Task SimulationLayoutChangedAsync(CancellationToken ct = default) =>
+        hub.Clients.All.SendAsync("SimulationLayoutChanged", new { changedAt = DateTime.UtcNow }, ct);
+    public Task StationAssignmentsChangedAsync(CancellationToken ct = default) =>
+        hub.Clients.All.SendAsync("StationAssignmentsChanged", new { changedAt = DateTime.UtcNow }, ct);
     public Task PoseUpdatedAsync(RobotPose pose,CancellationToken ct=default) => hub.Clients.All.SendAsync("RobotPoseUpdated",pose,ct);
     public async Task RobotUpdatedAsync(string robotCode, CancellationToken ct = default)
     {
@@ -53,7 +57,7 @@ public sealed class FleetRealtimePublisher(
             new { robotCode, receivedAt,
                   telemetry.BatteryPercent, telemetry.BatteryVoltage,
                   telemetry.PositionX, telemetry.PositionY, telemetry.Heading,
-                  telemetry.LinearVelocity, telemetry.AngularVelocity,
+                  telemetry.LinearVelocity, telemetry.AngularVelocity, telemetry.EncoderDistanceM,
                   telemetry.CpuTemperature, telemetry.WifiSignalDbm }, ct);
 
     public async Task TaskUpdatedAsync(long taskId, CancellationToken ct = default)

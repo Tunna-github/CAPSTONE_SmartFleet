@@ -2,6 +2,7 @@
 import { useNavigate } from "react-router-dom";
 import { Icon, IC } from "../components/Icons";
 import { useAuth } from "../context/AuthContext";
+import fleetLogo from "../../Icon/icon4.svg";
 
 // Eye Icon for showing password
 const EyeIcon = () => (
@@ -70,8 +71,7 @@ export function LoginPage() {
             >
                 <div className="flex flex-col items-center mb-8">
                     <div className="w-12 h-12 flex items-center justify-center mb-4">
-                        {/* Replace 'logo.svg' with the path to your file */}
-                        <img src="./icon/icon3.svg" alt="SmartFleet Logo" className="w-full h-full object-cover rounded-xl shadow-sm" />
+                        <img src={fleetLogo} alt="SmartFleet Logo" className="w-full h-full object-contain" />
                     </div>
                     <h1 className="text-xl font-bold" style={{ color: "var(--text-primary)" }}>
                         SmartFleet WMS
@@ -84,16 +84,18 @@ export function LoginPage() {
                 <form onSubmit={handleSubmit} className="space-y-4">
                     <div>
                         <label
+                            htmlFor="login-username"
                             className="block text-[11px] font-mono mb-1.5"
                             style={{ color: "var(--text-faint)" }}
                         >
                             USERNAME OR EMAIL
                         </label>
                         <input
+                            id="login-username"
                             type="text"
                             value={usernameOrEmail}
                             onChange={(e) => setUsernameOrEmail(e.target.value)}
-                            placeholder="operator_test"
+                            placeholder="Username or email"
                             autoComplete="username"
                             className="w-full px-3 py-2 rounded-lg text-[13px] focus:outline-none transition-colors"
                             style={{
@@ -107,6 +109,7 @@ export function LoginPage() {
                     {/* PASSWORD FIELD WITH EYE TOGGLE */}
                     <div>
                         <label
+                            htmlFor="login-password"
                             className="block text-[11px] font-mono mb-1.5"
                             style={{ color: "var(--text-faint)" }}
                         >
@@ -114,6 +117,7 @@ export function LoginPage() {
                         </label>
                         <div className="relative">
                             <input
+                                id="login-password"
                                 type={showPassword ? "text" : "password"}
                                 value={password}
                                 onChange={(e) => setPassword(e.target.value)}
@@ -128,6 +132,7 @@ export function LoginPage() {
                             />
                             <button
                                 type="button"
+                                aria-label={showPassword ? "Hide password" : "Show password"}
                                 onClick={() => setShowPassword(!showPassword)}
                                 className="absolute right-3 top-1/2 -translate-y-1/2 transition-colors"
                                 style={{ color: "var(--text-faint)" }}
@@ -171,7 +176,7 @@ export function LoginPage() {
                         color: "var(--text-muted)",
                     }}
                 >
-                    Test users: <strong>operator_test</strong>, <strong>admin_test</strong>, <strong>maintenance_test</strong>
+                    Use the account provided by your administrator.
                 </div>
             </div>
         </div>

@@ -7,7 +7,6 @@ import {
     ReactNode,
 } from "react";
 import * as authApi from "../api/modules/auth";
-import { isOperatorUiPreview } from "../api/client";
 import type { AuthUser } from "../api/types";
 
 export type Role = "admin" | "operator" | "maintenance";
@@ -23,15 +22,6 @@ interface AuthContextType {
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
-
-// In-memory preview account only: never persist this user or create a fake JWT.
-const operatorPreviewUser: AuthUser = {
-    userId: 0,
-    username: "operator_preview",
-    email: "operator_preview@example.invalid",
-    fullName: "Operator (UI Preview)",
-    roles: ["Warehouse Operator"],
-};
 
 /**
  * Backend sends display-name roles like:
@@ -57,19 +47,13 @@ function pickRole(roles: string[] | undefined): Role | null {
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-    const [user, setUser] = useState<AuthUser | null>(() =>
-        isOperatorUiPreview ? operatorPreviewUser : authApi.getCurrentUser()
-    );
-    const [isLoading, setIsLoading] = useState(!isOperatorUiPreview);
+    const [user, setUser] = useState<AuthUser | null>(() => authApi.getCurrentUser());
+    const [isLoading, setIsLoading] = useState(true);
 
     const role: Role | null = user ? pickRole(user.roles) : null;
     const isAuthenticated = !!user && role !== null;
 
     useEffect(() => {
-        // Temporarily skip session validation for local UI editing.
-        // Set VITE_BYPASS_AUTH=false in .env.development.local to restore it.
-        if (isOperatorUiPreview) return;
-
         let isMounted = true;
 
         async function bootstrapSession() {
@@ -103,7 +87,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
 
     const updateUser = useCallback((nextUser: AuthUser) => {
-        if (!isOperatorUiPreview) authApi.saveCurrentUser(nextUser);
+        authApi.saveCurrentUser(nextUser);
         setUser(nextUser);
     }, []);
 

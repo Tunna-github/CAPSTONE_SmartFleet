@@ -77,6 +77,10 @@ public sealed class AutoDispatchService(
                         IsolationLevel.Serializable,
                         cancellationToken);
 
+                if (!await MapSwitchGate.AllowsDispatch(db, configuration, cancellationToken)) return false;
+                if (configuration.GetValue<bool>("Charging:Enabled"))
+                    await DispatchChargingReservation.LockReadyAsync(db, taskId, null, cancellationToken);
+
                 // ======================================
                 // STEP 1: LOAD TASK
                 // ======================================
@@ -168,14 +172,16 @@ public sealed class AutoDispatchService(
                 // STEP 3: FIND THE BEST ELIGIBLE ROBOT
                 // ======================================
 
-                var requiredType = DispatchRobotTypePolicy.RequiredType(configuration);
+                var allowedTypes = DispatchRobotTypePolicy.AllowedTypes(configuration,await DemoFleetModePolicy.Read(db,configuration,cancellationToken));
+                var chargingEnabled = configuration.GetValue<bool>("Charging:Enabled");
                 var candidates = await db.Robots
-                    .Where(r => !db.StationBerths.Any(b => b.RobotId == r.RobotId) &&
+                    .Where(r => (!db.StationBerths.Any(b => b.RobotId == r.RobotId) ||
+                        (chargingEnabled && db.ChargingJobs.Any(j => j.RobotId == r.RobotId && j.State == "READY"))) &&
                         // Same warehouse
                         r.WarehouseId == task.WarehouseId &&
 
                         // Physical and enabled robot
-                        r.RobotType == requiredType &&
+                        allowedTypes.Contains(r.RobotType) &&
                         r.IsActive &&
 
                         // Robot must be online and free
@@ -226,11 +232,21 @@ public sealed class AutoDispatchService(
                 var routes = configuration.GetValue<bool>("DemoRoute:Enabled")
                     ? scope.ServiceProvider.GetService<QrDemoRouteService>() : null;
                 if (routes != null && await TaskLocationPolicy.SynchronizeRouteAsync(db, taskId, routes, cancellationToken) != null) return false;
-                var robot = candidates.FirstOrDefault(r => !configuration.GetValue<bool>("DemoRoute:Enabled") ||
-                    (routes != null && routes.CanDispatchTask(taskId, r.RobotCode, out _, task.WarehouseId)));
+                var reservations = routes != null ? await DispatchStationAvailability.Reservations(db, task, cancellationToken) : [];
+                var energy=new EnergyPlanningService(db,configuration,routes);
+                Robot? robot=null; TaskEnergyEstimate? energyEstimate=null;
+                foreach(var candidate in candidates) {
+                    if(configuration.GetValue<bool>("DemoRoute:Enabled") &&
+                        (routes==null || DispatchStationAvailability.BlockReason(routes, task, candidate.RobotCode, reservations) != null ||
+                         !routes.CanDispatchTask(taskId,candidate.RobotCode,out _,task.WarehouseId)))continue;
+                    var estimate=await energy.Estimate(task,candidate,cancellationToken);
+                    if(energy.Blocks(candidate,estimate)) { await energy.Alert(task,candidate,estimate,cancellationToken);continue; }
+                    robot=candidate;energyEstimate=estimate;break;
+                }
 
                 if (robot is null)
                 {
+                    if(energy.Enabled) { await db.SaveChangesAsync(cancellationToken); await transaction.CommitAsync(cancellationToken); }
                     logger.LogInformation(
                         "AUTO DISPATCH: no eligible robot " +
                         "for Task {TaskId}. " +
@@ -404,9 +420,11 @@ public sealed class AutoDispatchService(
                 if (routes != null)
                 {
                     try { payload = await MissionExecutionService.PrepareAsync(db, routes, assignment, cancellationToken); }
-                    catch (InvalidOperationException ex)
+                    catch (InvalidOperationException ex) when (!IsRetryablePostgresConflict(ex))
                     { logger.LogWarning("Task {TaskId} route/verification setup is not ready: {Reason}", taskId, ex.Message); return false; }
                 }
+                try { await energy.Freeze(mission.MissionId,robot,energyEstimate,cancellationToken); }
+                catch(InvalidOperationException ex) { logger.LogWarning("Task energy changed before dispatch: {Reason}",ex.Message);return false; }
                 db.RobotCommandOutbox.Add(
                     new RobotCommandOutbox
                     {
@@ -423,6 +441,7 @@ public sealed class AutoDispatchService(
                 // STEP 9: SAVE AND COMMIT
                 // ======================================
 
+                if (chargingEnabled) await ChargingService.BeginDeparture(db, robot.RobotId, cancellationToken, routes);
                 await db.SaveChangesAsync(
                     cancellationToken);
 

@@ -115,9 +115,17 @@ public sealed class MqttNavigationWorker(
                 var db = scope.ServiceProvider.GetRequiredService<SmartFleetDbContext>();
                 var robot = await db.Robots.AsNoTracking()
                     .Where(x => x.RobotCode == parts[2] && x.IsActive)
-                    .Select(x => new { x.RobotId, x.RobotCode })
+                    .Select(x => new { x.RobotId, x.RobotCode, x.WarehouseId })
                     .SingleOrDefaultAsync(ct);
                 if (robot == null) return;
+                if (coordinator.WarehouseId.HasValue && robot.WarehouseId != coordinator.WarehouseId ||
+                    configuration.GetValue<bool>("SharedDatabase:Enabled") &&
+                    await db.SceneChangeControls.AnyAsync(x => x.ActiveRequestId != null, ct))
+                {
+                    await PublishPilotAck(robot.RobotCode, kind, eventId, false,
+                        "Robot warehouse is inactive or a shared world change is held. Remain stopped.", ct);
+                    return;
+                }
                 if (eventId != null && _ackCache.TryGetValue(eventId, out var old))
                 {
                     bool sameRequest = string.Equals(old.Robot, robot.RobotCode, StringComparison.OrdinalIgnoreCase)

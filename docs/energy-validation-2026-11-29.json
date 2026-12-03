@@ -1,0 +1,52 @@
+{
+  "date": "2026-11-29",
+  "feature": "Battery provenance, route energy admission, manual recharge and task ETA",
+  "scope": {
+    "productionAivenModified": false,
+    "productionBackendStarted": false,
+    "physicalRobotDriven": false,
+    "deployedToOperationalCoordinator": false,
+    "testInfrastructure": "Separate local Docker Compose project smartfleet-energy-test and temporary PostgreSQL schemas"
+  },
+  "automatedChecks": {
+    "backend": { "passed": 277, "failed": 0 },
+    "python": { "passed": 108, "failed": 0 },
+    "frontendRegression": { "passed": 41, "failed": 0, "flaky": 0 },
+    "frontendFeatureFinalRerun": { "passed": 4, "failed": 0 },
+    "postgresFeatureTests": { "passed": 16, "failed": 0, "includesAdditiveMigrationAppliedTwice": true },
+    "typescript": "passed",
+    "pythonSyntax": "passed",
+    "dockerBuilds": ["backend", "web", "webots"],
+    "gitDiffCheck": "passed"
+  },
+  "isolatedWebotsIntegration": {
+    "route": [0, 1, 2, 8, 7],
+    "totalDistanceMeters": 4,
+    "pickupToDeliveryDistanceMeters": 2,
+    "lowBatteryActualPercent": 20.997727999999935,
+    "requiredBatteryIncludingReservePercent": 21.881,
+    "rejectedAssignmentHttpStatus": 409,
+    "taskRemainedQueued": true,
+    "maintenanceNotifications": 1,
+    "rechargeAcknowledgedByActualController": true,
+    "batteryAfterRechargePercent": 79.99769599999968,
+    "assignmentAcceptedAfterAcknowledgement": true,
+    "observedInitialMotionMeters": 0.039,
+    "controllerEncoderDistanceMeters": 0.08,
+    "pauseAcknowledgedForSameTask": true,
+    "forecastHeld": true,
+    "finishTimeWhilePaused": null,
+    "fullMissionCompletionWaitedFor": false,
+    "operatorRechargePermissionHttpStatus": 403,
+    "liveFleetEnergyPanelRendered": true
+  },
+  "physicalRobotLimits": {
+    "batterySource": "Actual robot telemetry only",
+    "adjacentQrDistanceMetersReportedByUser": [0.6, 1.0],
+    "distanceAndSpeedCalibrated": false,
+    "consumptionPerMeterMeasured": false,
+    "sufficiencyWithoutCalibration": "UNKNOWN; optional strict policy blocks dispatch",
+    "defaultProvisionalMode": "Existing real battery minimum and safety gates still apply; no claim of full-route sufficiency"
+  },
+  "activation": "Apply the additive migration during safe downtime and enable compose.energy.yaml only on the selected coordinator. Follow docs/energy-planning.md."
+}

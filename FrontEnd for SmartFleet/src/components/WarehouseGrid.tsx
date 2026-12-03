@@ -89,7 +89,10 @@ export function WarehouseGrid({
     robots,
     grid = DEFAULT_GRID,
     links,
+    directedLinks = false,
     scale = 1,
+    panOffset = { x: 0, y: 0 },
+    showDirections = true,
     onCellClick,
     onStationClick,
     onPointClick,
@@ -110,7 +113,10 @@ export function WarehouseGrid({
     catalog?: Catalog | null;
     grid?: WarehouseLayout;
     links?: Array<[string, string]>;
+    directedLinks?: boolean;
     scale?: number;
+    panOffset?: { x: number; y: number };
+    showDirections?: boolean;
     onCellClick?: (row: number, col: number) => void;
     onStationClick?: (label: string) => void;
     onPointClick?: (label: string) => void;
@@ -126,6 +132,7 @@ export function WarehouseGrid({
         .map(station => [station.arucoId, station])), [catalog]);
     const isLight = theme === "light";
     const handlePointClick = onPointClick ?? onStationClick;
+    const compactLabels = directedLinks && focusQrNetwork && !onCellClick && !handlePointClick;
 
     const cellTypeStyles = useMemo<Record<string, { fill: string; stroke: string }>>(() => isLight
         ? {
@@ -334,25 +341,30 @@ export function WarehouseGrid({
     }, [focusQrNetwork, stations, robots]);
     const centerX = viewport.x + viewport.width / 2;
     const centerY = viewport.y + viewport.height / 2;
-    const transform = `translate(${centerX} ${centerY}) scale(${scale}) translate(${-centerX} ${-centerY})`;
+    const transform = `translate(${centerX + panOffset.x} ${centerY + panOffset.y}) scale(${scale}) translate(${-centerX} ${-centerY})`;
 
     // Selection changes do not need to rebuild the static map cells.
     const mapCells = useMemo(() => gridWithRoads.map((row, ri) => row.map((cell, ci) => {
         if (qrOnly && (cell.type === "station" || cell.type === "charge")) return null;
-        const style = cellTypeStyles[cell.type] || cellTypeStyles.floor;
+        const style = cellTypeStyles[cell.operationalRole === "CHARGING" ? "charge" : cell.type] || cellTypeStyles.floor;
         const x = ci * CELL;
         const y = ri * CELL;
         const station = cell.type === "qr" && cell.arucoId !== undefined ? stationByMarker.get(cell.arucoId) : undefined;
-        const annotated = !!(cell.displayName?.trim() || station || (cell.operationalRole && cell.operationalRole !== "NAVIGATION"));
+        const transit = directedLinks && cell.type === "qr" && cell.operationalRole === "NAVIGATION" && !cell.isIntersection;
+        if (transit) return <g key={`${ri}-${ci}`}><title>{`QR${cell.arucoId} · lane checkpoint (no goods transfer)`}</title><rect x={x+16} y={y+16} width={8} height={8} rx={2} fill={isLight ? "#0e7490" : "#22d3ee"} /><text x={x+20} y={y+12} textAnchor="middle" fontSize={5} fill={isLight ? "#0e7490" : "#67e8f9"}>{cell.arucoId}</text></g>;
+        const annotated = !compactLabels && !!(cell.displayName?.trim() || station || (cell.operationalRole && cell.operationalRole !== "NAVIGATION"));
+        const compactHeading = compactLabels && (cell.operationalRole === "CHARGING" || !!(cell.displayName?.trim() || station?.name));
         return (
             <g key={`${ri}-${ci}`} pointerEvents="none">
+                {compactLabels && !(cell.displayName && cell.operationalRole !== "CHARGING") && <title>{[cell.arucoId != null ? `QR${cell.arucoId}` : cell.label,cell.displayName || station?.name,cell.operationalRole,station?.isOccupied ? "Occupied or reserved" : null].filter(Boolean).join(" · ")}</title>}
                 <rect x={x} y={y} width={CELL} height={CELL} fill={cell.type === "floor" ? "transparent" : style.fill} stroke={style.stroke} strokeWidth="0.5" />
                 {(cell.type === "station" || cell.type === "qr" || cell.type === "charge") && (
                     <>
                         <rect x={x + 2} y={y + 2} width={CELL - 4} height={CELL - 4} rx="3" fill={style.fill} stroke={style.stroke} strokeWidth="1.5" />
-                        <text x={x + CELL / 2} y={y + (annotated ? 19 : CELL / 2 + 4)} textAnchor="middle" fontSize={qrOnly ? 11 : 8} fontFamily="monospace" fontWeight="bold" fill={style.stroke}>
+                        <text x={x + CELL / 2} y={y + (compactHeading ? 16 : annotated ? 19 : CELL / 2 + 4)} textAnchor="middle" fontSize={compactLabels ? 14 : qrOnly ? 11 : 8} fontFamily="monospace" fontWeight="bold" fill={style.stroke}>
                             {cell.type === "qr" && cell.arucoId !== undefined ? `QR${cell.arucoId}` : cell.label}
                         </text>
+                        {compactLabels && cell.operationalRole === "CHARGING" && <text x={x+CELL/2} y={y+31} textAnchor="middle" fontSize={12} fontWeight="bold" fill={style.stroke}>{station?.code??"CHG"}</text>}
                         {cell.type === "qr" && cell.isIntersection && (
                             <g>
                                 <circle cx={x + CELL - 8} cy={y + 8} r={6} fill="#f59e0b" />
@@ -363,28 +375,29 @@ export function WarehouseGrid({
                 )}
             </g>
         );
-    })), [gridWithRoads, cellTypeStyles, qrOnly, stationByMarker]);
+    })), [gridWithRoads, cellTypeStyles, qrOnly, stationByMarker,directedLinks,isLight,compactLabels]);
 
     const stationLabels = stations.map(({ r, c, label }) => {
         const cell = grid[r]?.[c];
         const station = cell?.type === "qr" && cell.arucoId !== undefined ? stationByMarker.get(cell.arucoId) : undefined;
         if (cell?.type !== "qr") return null;
         const fullName = cell.displayName?.trim() || station?.name;
+        if(compactLabels && (!fullName || cell.operationalRole === "CHARGING")) return null;
         const role = cell.isIntersection ? "Intersection" : cell.operationalRole ?? station?.type;
         const roleLabel = role && (stationRoles[role as keyof typeof stationRoles] ?? (role === "NAVIGATION" ? "Navigation" : role));
         if (!fullName && (!roleLabel || roleLabel === "Navigation" || roleLabel === "Intersection")) return null;
         const description = station && !station.isActive ? `${roleLabel ?? ""} (inactive)` : roleLabel;
         const primary = fullName || description || "";
         const name = primary.length > 19 ? `${primary.slice(0, 18)}…` : primary;
-        const detail = fullName && description;
+        const detail = !compactLabels && fullName && description;
         const color = isLight ? "#4c1d95" : "#f3e8ff";
         const x = c * CELL + CELL / 2;
         const y = r * CELL;
-        const badgeWidth = CELL * 2 - 4;
+        const badgeWidth = compactLabels ? CELL * 3 - 4 : CELL * 2 - 4;
         return <g key={label} pointerEvents="none" aria-label={[fullName, description].filter(Boolean).join(" — ")}>
             <title>{[station?.code, fullName, description].filter(Boolean).join(" · ")}</title>
             <rect x={x - badgeWidth / 2} y={y + 23} width={badgeWidth} height={detail ? 23 : 15} rx="3" fill={cellTypeStyles.qr.fill} stroke={cellTypeStyles.qr.stroke} strokeWidth="0.6" />
-            <text x={x} y={y + 33} textAnchor="middle" fontSize="9" fontWeight="bold" fill={color}
+            <text x={x} y={y + 33} textAnchor="middle" fontSize={compactLabels ? 11 : 9} fontWeight="bold" fill={color}
                 textLength={name.length > 13 ? badgeWidth - 8 : undefined} lengthAdjust="spacingAndGlyphs">{name}</text>
             {detail && <text x={x} y={y + 43} textAnchor="middle" fontSize="8" fill={color}
                 textLength={detail.length > 16 ? badgeWidth - 8 : undefined} lengthAdjust="spacingAndGlyphs">{detail}</text>}
@@ -421,17 +434,41 @@ export function WarehouseGrid({
                     const pa = stations.find((s) => s.label === a);
                     const pb = stations.find((s) => s.label === b);
                     if (!pa || !pb) return null;
+                    const x1 = pa.c * CELL + CELL / 2, y1 = pa.r * CELL + CELL / 2;
+                    const x2 = pb.c * CELL + CELL / 2, y2 = pb.r * CELL + CELL / 2;
+                    const horizontal = Math.abs(x2 - x1), vertical = Math.abs(y2 - y1);
+                    const length = horizontal + vertical;
+                    if (!length) return null;
+                    // A small chevron sits halfway along the road, outside QR nodes.
+                    // Opposite directions on a shared bay spur get separate offsets.
+                    const reverse = directedLinks && linksToDraw.some(([from, to]) => from === b && to === a);
+                    const mid = length / 2;
+                    const dx = mid <= horizontal ? Math.sign(x2 - x1) : 0;
+                    const dy = mid > horizontal ? Math.sign(y2 - y1) : 0;
+                    const mx = mid <= horizontal ? x1 + dx * mid : x2;
+                    const my = mid <= horizontal ? y1 : y1 + dy * (mid - horizontal);
+                    const angle = Math.atan2(dy, dx) * 180 / Math.PI;
+                    const arrow = (opposite: boolean) => {
+                        const direction = opposite ? -1 : 1;
+                        const offset = reverse || !directedLinks ? 3 * direction : 0;
+                        return <path key={String(opposite)} data-lane-direction={`${opposite ? b : a} to ${opposite ? a : b}`}
+                            d="M-3,-2.5 L1,0 L-3,2.5" fill="none"
+                            stroke={isLight ? "#0891b2" : "#67c6d8"} strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"
+                            opacity="0.75" pointerEvents="none"
+                            transform={`translate(${mx - dy * offset} ${my + dx * offset}) rotate(${angle + (opposite ? 180 : 0)})`} />;
+                    };
                     return (
-                        <polyline
-                            key={`${a}::${b}`}
+                        <g key={`${a}::${b}`}>
+                        {(!reverse || a.localeCompare(b) < 0) && <polyline
                             points={`${pa.c * CELL + CELL / 2},${pa.r * CELL + CELL / 2} ${pb.c * CELL + CELL / 2},${pa.r * CELL + CELL / 2} ${pb.c * CELL + CELL / 2},${pb.r * CELL + CELL / 2}`}
                             fill="none"
                             stroke={isLight ? "rgba(6,182,212,0.35)" : "rgba(34,211,238,0.25)"}
                             strokeWidth="6"
                             strokeLinecap="round"
-                            markerStart="url(#arrow)"
-                            markerEnd="url(#arrow)"
-                        />
+                        />}
+                        {showDirections && arrow(false)}
+                        {showDirections && !directedLinks && arrow(true)}
+                        </g>
                     );
                 })}
 

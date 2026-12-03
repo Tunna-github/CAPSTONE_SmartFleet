@@ -18,7 +18,7 @@ public sealed class MissionVerificationTests
 {
     // Set SMARTFLEET_TEST_PG only in the local test runner, never in source.
     // PostgreSQL runs use isolated schemas and never modify operational tables.
-    private sealed class Fixture : IDisposable
+    internal sealed class Fixture : IDisposable
     {
         private readonly string temp = Path.Combine(Path.GetTempPath(), "fe07-" + Guid.NewGuid().ToString("N"));
         private readonly string? schema;
@@ -53,6 +53,8 @@ public sealed class MissionVerificationTests
             Db.Stations.AddRange(new Station { StationId=1, ZoneId=1, StationCode="P1", StationName="Pickup", StationType="PICKUP", QrCodePayload="STATION:P1", IsActive=true, CreatedAt=now },
                 new Station { StationId=2, ZoneId=1, StationCode="D1", StationName="Delivery", StationType="DELIVERY", QrCodePayload="STATION:D1", IsActive=true, CreatedAt=now });
             Db.Users.Add(new User { UserId=1, Username="operator", Email="operator@test.invalid", FullName="Test Operator", PasswordHash="test-only", IsActive=true, CreatedAt=now });
+            Db.Roles.Add(new Role { RoleId=1, RoleName=AppRoles.WarehouseOperator, CreatedAt=now });
+            Db.UserRoles.Add(new UserRole { UserId=1, RoleId=1, AssignedAt=now });
             Db.Robots.Add(new Robot { RobotId=1, WarehouseId=1, RobotCode="R01", RobotType="SIMULATED", Model="Test", ControlSoftware="Test",
                 MqttClientIdentifier="test-r01", OperationalStatus="BUSY", ConnectionStatus="ONLINE", IsActive=true,
                 BatteryPercent=80, LastHeartbeatTime=now, LastTelemetryTime=now, CreatedAt=now });
@@ -62,7 +64,10 @@ public sealed class MissionVerificationTests
             Db.TaskAssignments.Add(new TaskAssignment { AssignmentId=1, TaskId=1, RobotId=1, AssignmentType="MANUAL", AssignmentStatus="ACTIVE", AssignedAt=now });
             Db.Missions.Add(new Mission { MissionId=1, AssignmentId=1, MissionCode="M1", MissionStatus="NAVIGATING_TO_PICKUP", CreatedAt=now });
             Db.SaveChanges();
+            if (schema != null) Db.Database.ExecuteSqlRaw("SELECT setval(pg_get_serial_sequence('\"Users\"', 'UserID'), (SELECT max(\"UserID\") FROM \"Users\"));");
             Db.StationCheckpoints.AddRange(new() { StationId=1, WarehouseId=1, ArucoId=1 }, new() { StationId=2, WarehouseId=1, ArucoId=2 });
+            Db.OperatorStationAssignments.AddRange(new() { StationId=1, UserId=1, CanPickup=true, CanDelivery=false, AssignedBy=1, UpdatedAt=now },
+                new() { StationId=2, UserId=1, CanPickup=false, CanDelivery=true, AssignedBy=1, UpdatedAt=now });
             Db.SaveChanges();
             Routes.ConfigureTask(1,1,2);
             Assert.True(Routes.ReceiveProgress("R01", new() { Event="READY", ArucoId=0, MapRevision=Nav.GetMap().Revision,
@@ -111,6 +116,33 @@ public sealed class MissionVerificationTests
     }
     private static VerificationRequest Request(string stage="PICKUP", string? id=null) => new(id??Guid.NewGuid().ToString(),stage,"QRCODE",
         stage=="PICKUP"?"STATION:P1":"STATION:D1","BOX-1",true,null);
+
+    [Theory]
+    [InlineData("QR6","WH1:QR6",6,true)]
+    [InlineData("qr06","WH1:QR6",6,true)]
+    [InlineData("WH1:QR6","WH1:QR6",6,true)]
+    [InlineData("WH2:QR6","WH1:QR6",6,false)]
+    [InlineData("QR7","WH1:QR6",6,false)]
+    [InlineData("QR6","WH1:QR6",7,false)]
+    [InlineData("QR6","STATION:P1",6,false)]
+    [InlineData("P1","STATION:P1",6,false)]
+    public void ShortQrIsScopedToTheFrozenStationAndCheckpoint(string scanned,string expected,int marker,bool accepted)
+        => Assert.Equal(accepted,MissionExecutionService.MatchesStationQr(scanned,expected,marker));
+
+    [Fact]
+    public async Task NamespacedStationAcceptsShortQrWithoutChangingSnapshotOrBypassingPackage()
+    {
+        using var f=new Fixture();await f.ReachPickup();
+        var execution=f.Db.MissionExecutions.Single();execution.ExpectedPickupQr="WH1:QR1";
+        await f.Db.SaveChangesAsync();
+        Assert.False((await f.Service().VerifyAsync(1,1,Request() with { ScannedQr="WH2:QR1" },default)).Accepted);
+        Assert.False((await f.Service().VerifyAsync(1,1,Request() with { ScannedQr="QR1",ScannedPackageCode="WRONG" },default)).Accepted);
+        Assert.True((await f.Service().VerifyAsync(1,1,Request() with { ScannedQr="QR1" },default)).Accepted);
+        Assert.Equal("WH1:QR1",execution.ExpectedPickupQr);
+        var saved=f.Db.DeliveryVerifications.Single();
+        Assert.Equal("WH1:QR1",saved.ExpectedQrPayload);Assert.Equal("QR1",saved.QrPayloadScanned);
+        Assert.Equal("NAVIGATING_TO_DELIVERY",f.Db.Missions.Single().MissionStatus);
+    }
 
     [Fact]
     public async Task HappyPathRequiresBothVerificationsAndRobotCompletion()
@@ -203,6 +235,60 @@ public sealed class MissionVerificationTests
         var view=JsonSerializer.SerializeToElement(await f.Service().ViewAsync(1,default));
         Assert.True(view.GetProperty("PickupVerified").GetBoolean()); Assert.True(view.GetProperty("DeliveryVerified").GetBoolean());
         Assert.Equal(3,view.GetProperty("NextWaypointIndex").GetInt32());
+    }
+
+    [Fact]
+    public async Task ActiveMissionAndItsViewKeepFrozenCodesAfterCatalogCutover()
+    {
+        using var f = new Fixture(); await f.ReachPickup();
+        var frozenRoute = f.Db.MissionExecutions.Single().RoutePayloadJson;
+        f.Db.Stations.Single(s => s.StationId == 1).QrCodePayload = "QR2";
+        f.Db.Stations.Single(s => s.StationId == 2).QrCodePayload = "QR7";
+        await f.Db.SaveChangesAsync();
+        var view = JsonSerializer.SerializeToElement(await f.Service().ViewAsync(1, default));
+        Assert.Equal("STATION:P1", view.GetProperty("PickupVerificationCode").GetString());
+        Assert.Equal("STATION:D1", view.GetProperty("DeliveryVerificationCode").GetString());
+        Assert.False((await f.Service().VerifyAsync(1, 1, Request() with { ScannedQr = "QR2" }, default)).Accepted);
+        Assert.Equal("AT_PICKUP", f.Db.Missions.Single().MissionStatus);
+        Assert.True((await f.Service().VerifyAsync(1, 1, Request(), default)).Accepted);
+        Assert.True((await f.Service().ProgressAsync("R01", f.Report(2), default)).Accepted);
+        Assert.False((await f.Service().VerifyAsync(1, 1, Request("DELIVERY") with { ScannedQr = "QR7" }, default)).Accepted);
+        Assert.True((await f.Service().VerifyAsync(1, 1, Request("DELIVERY"), default)).Accepted);
+        Assert.Equal("ACTIVE", f.Db.TaskAssignments.Single().AssignmentStatus);
+        Assert.Equal(frozenRoute, f.Db.MissionExecutions.Single().RoutePayloadJson);
+        Assert.All(f.Db.DeliveryVerifications, v => Assert.StartsWith("STATION:", v.ExpectedQrPayload));
+    }
+
+    [Fact]
+    public async Task NewlyAssignedMissionUsesCanonicalCodesAndRejectsLegacyCodes()
+    {
+        using var f = new Fixture();
+        f.Db.Stations.Single(s => s.StationId == 1).QrCodePayload = "QR2";
+        f.Db.Stations.Single(s => s.StationId == 2).QrCodePayload = "QR7";
+        f.Db.TaskAssignments.Single().AssignmentStatus = "COMPLETED";
+        f.Db.Missions.Single().MissionStatus = "COMPLETED";
+        f.Db.TransportTasks.Add(new() { TaskId = 2, TaskTrackingCode = "T2", WarehouseId = 1, PickupStationId = 1,
+            DeliveryStationId = 2, CreatedBy = 1, PackageCode = "BOX-1", PriorityLevel = 2, PayloadWeightKg = 1,
+            TaskStatus = "EXECUTING", DispatchMode = "MANUAL", CreatedAt = DateTime.UtcNow });
+        f.Db.TaskAssignments.Add(new() { AssignmentId = 2, TaskId = 2, RobotId = 1, AssignmentType = "MANUAL", AssignmentStatus = "ACTIVE", AssignedAt = DateTime.UtcNow });
+        f.Db.Missions.Add(new() { MissionId = 2, AssignmentId = 2, MissionCode = "M2", MissionStatus = "NAVIGATING_TO_PICKUP", CreatedAt = DateTime.UtcNow });
+        await f.Db.SaveChangesAsync();
+        await MissionExecutionService.PrepareAsync(f.Db, f.Routes, f.Db.TaskAssignments.Single(a => a.AssignmentId == 2), default);
+        await f.Db.SaveChangesAsync();
+        Assert.Equal("STATION:P1", f.Db.MissionExecutions.Single(e => e.MissionId == 1).ExpectedPickupQr);
+        for (var index = 0; index <= 1; index++) {
+            var report = f.Report(index); report.MissionId = 2;
+            Assert.True((await f.Service().ProgressAsync("R01", report, default)).Accepted);
+        }
+        Assert.False((await f.Service().VerifyAsync(2, 1, Request(), default)).Accepted);
+        Assert.True((await f.Service().VerifyAsync(2, 1, Request() with { ScannedQr = "QR2" }, default)).Accepted);
+        var delivery = f.Report(2); delivery.MissionId = 2;
+        Assert.True((await f.Service().ProgressAsync("R01", delivery, default)).Accepted);
+        Assert.False((await f.Service().VerifyAsync(2, 1, Request("DELIVERY"), default)).Accepted);
+        Assert.True((await f.Service().VerifyAsync(2, 1, Request("DELIVERY") with { ScannedQr = "QR7" }, default)).Accepted);
+        var view = JsonSerializer.SerializeToElement(await f.Service().ViewAsync(2, default));
+        Assert.Equal("QR2", view.GetProperty("PickupVerificationCode").GetString());
+        Assert.Equal("QR7", view.GetProperty("DeliveryVerificationCode").GetString());
     }
 
     [Fact]

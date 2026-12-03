@@ -40,7 +40,13 @@ public sealed class QrDemoRouteService
         public double? ReprojectionErrorPx { get; set; }
         public int StableFrames { get; set; }
         public bool RobotStopped { get; set; }
+        public Guid? ChargingJobId { get; set; }
+        public int Generation { get; set; }
+        public string? Reason { get; set; }
+        public PhysicalJournalIdentity? Recovery { get; set; }
     }
+
+    public sealed record PhysicalJournalIdentity(long TaskId, long AssignmentId, long MissionId);
 
     public sealed class MissionView
     {
@@ -89,7 +95,7 @@ public sealed class QrDemoRouteService
     private readonly Dictionary<long, MissionView> _missions = [];
     private readonly Dictionary<long, string> _publishedPayloads = [];
     private readonly HashSet<string> _freshRobotPositions = new(StringComparer.OrdinalIgnoreCase);
-    public sealed record RobotLocalization(int ArucoId, double HeadingDeg, int MapRevision,
+    public sealed record RobotLocalization(int ArucoId, double? HeadingDeg, int MapRevision,
         string Source, DateTime ReceivedAtUtc);
     private readonly Dictionary<string, RobotLocalization> _localizations = new(StringComparer.OrdinalIgnoreCase);
 
@@ -110,7 +116,7 @@ public sealed class QrDemoRouteService
             : new StoreDocument();
         _store.TaskRoutes ??= [];
         _store.RobotPositions ??= [];
-        foreach (var (code, qr) in _store.RobotPositions) _navigation.RecordCameraCheckpoint(code, qr);
+        foreach (var (code, qr) in _store.RobotPositions) _navigation.RecordCameraCheckpoint(code, qr, restoredFromCache: true);
     }
 
     private void SaveLocked()
@@ -130,15 +136,34 @@ public sealed class QrDemoRouteService
             .ToDictionary(p => p.Key, p => p.Value, StringComparer.OrdinalIgnoreCase);
     }
 
+    // Display-only history, never a source of dispatch/localization freshness.
+    public IReadOnlyDictionary<string, int> GetLastKnownCheckpoints()
+    {
+        lock (_gate) return new Dictionary<string,int>(_store.RobotPositions, StringComparer.OrdinalIgnoreCase);
+    }
+
     public IReadOnlyDictionary<string, RobotLocalization> GetRobotLocalizations()
     {
         var revision = _navigation.GetMap().Revision;
         lock (_gate) return _localizations.Where(p => p.Value.MapRevision == revision &&
-            DateTime.UtcNow - p.Value.ReceivedAtUtc < TimeSpan.FromSeconds(30))
+            DateTime.UtcNow - p.Value.ReceivedAtUtc < TimeSpan.FromSeconds(30) &&
+            (p.Value.Source!=PhysicalLineDemoPolicy.Source || PhysicalLineDemoPolicy.Allows(_configuration,p.Key)))
             .ToDictionary(p => p.Key, p => p.Value, StringComparer.OrdinalIgnoreCase);
     }
 
     public bool HasFreshLocalization(string code) => GetRobotLocalizations().ContainsKey(code);
+
+    public void RequireFreshLocalization(string code)
+    {
+        lock(_gate) { _freshRobotPositions.Remove(code); _localizations.Remove(code); }
+    }
+    public void RemoveStoppedSimulationPosition(string code)
+    {
+        if(code is not ("R01" or "R02" or "R04" or "R05")) throw new InvalidOperationException("Physical camera positions cannot be edited.");
+        lock(_gate) {
+            _freshRobotPositions.Remove(code); _localizations.Remove(code); _store.RobotPositions.Remove(code); SaveLocked();
+        }
+    }
     public int CurrentMapRevision => _navigation.GetMap().Revision;
 
     public void RestoreMission(MissionView snapshot, string payload)
@@ -151,9 +176,16 @@ public sealed class QrDemoRouteService
     }
     public void RecordCameraProgress(string code, int arucoId, double? heading, int revision)
     {
-        if (heading is not { } yaw || !double.IsFinite(yaw) || yaw is < -180 or > 180) return;
         lock (_gate)
         {
+            if (heading == null && PhysicalLineDemoPolicy.Allows(_configuration,code) &&
+                _localizations.TryGetValue(code,out var previous) && previous.Source==PhysicalLineDemoPolicy.Source)
+            {
+                _store.RobotPositions[code]=arucoId;_freshRobotPositions.Add(code);
+                _localizations[code]=new(arucoId,null,revision,PhysicalLineDemoPolicy.Source,DateTime.UtcNow);
+                SaveLocked();_navigation.RecordCameraCheckpoint(code,arucoId);return;
+            }
+            if (heading is not { } yaw || !double.IsFinite(yaw) || yaw is < -180 or > 180) return;
             _store.RobotPositions[code] = arucoId; _freshRobotPositions.Add(code);
             _localizations[code] = new(arucoId, yaw, revision, "ARUCO_IMU", DateTime.UtcNow);
             SaveLocked();
@@ -164,17 +196,45 @@ public sealed class QrDemoRouteService
     public object GetLocalizationMap()
     {
         var map = _navigation.GetMap();
-        return new { protocolVersion = 1, mapRevision = map.Revision, frame = "MAP_N_W_UP",
+        return new { protocolVersion = 1, mapRevision = map.Revision, markerDictionary = map.MarkerDictionary, frame = "MAP_N_W_UP",
+            metersPerGridCell = _configuration.GetValue("DemoRoute:MetersPerGridCell", 0.35),
+            map.DirectedLinks, map.Links,
+            checkpointLinks = TraversableQrLinks(map, ReadNodes(map))
+                .Select(edge => new[] { edge.From.Id, edge.To.Id }).ToArray(),
             markers = map.Cells.SelectMany((row, r) => row.Select((cell, c) => new { cell, r, c }))
                 .Where(p => p.cell.Type == "qr" && p.cell.ArucoId.HasValue)
-                .Select(p => new { arucoId = p.cell.ArucoId, row = p.r, col = p.c,
-                    markerYawDeg = p.cell.MarkerYawDeg, markerSizeM = p.cell.MarkerSizeM }).ToArray() };
+                .Select(p => new { arucoId = p.cell.ArucoId, label = p.cell.Label, row = p.r, col = p.c,
+                    markerYawDeg = p.cell.MarkerYawDeg, markerSizeM = p.cell.MarkerSizeM, p.cell.IsIntersection }).ToArray() };
     }
 
     public bool SupportsWarehouse(int warehouseId) => !_navigation.WarehouseId.HasValue || _navigation.WarehouseId == warehouseId;
 
-    public bool CanDispatchTask(long taskId, string code, out string reason, int? warehouseId = null)
+    internal string? StationBlockReason(long taskId, string code, string? pickupReservation, string? deliveryReservation)
     {
+        int pickup, delivery;
+        lock (_gate)
+        {
+            if (!_store.TaskRoutes.TryGetValue(taskId, out var selection)) return null;
+            pickup = selection.PickupArUcoId;
+            delivery = selection.DeliveryArUcoId;
+        }
+        var occupants = _navigation.GetCheckpointOccupants();
+        foreach (var (stage, qr, reservation) in new[] {
+            ("Pickup", pickup, pickupReservation), ("Delivery", delivery, deliveryReservation) })
+        {
+            var occupant = occupants.FirstOrDefault(p =>
+                !p.Key.Equals(code, StringComparison.OrdinalIgnoreCase) && p.Value.Contains(qr)).Key;
+            if (occupant != null) return $"{stage} QR{qr} occupied by {occupant}.";
+            if (reservation != null) return $"{stage} QR{qr} reserved by {reservation}.";
+        }
+        return null;
+    }
+
+    public bool CanDispatchTask(long taskId, string code, out string reason, int? warehouseId = null,
+        bool ignoreOccupancyForPreview = false)
+    {
+        if (_navigation.IsRobotRecoveryHeld(code))
+        { reason = "Robot requires Maintenance recovery and fresh camera localization."; return false; }
         if (warehouseId.HasValue && !SupportsWarehouse(warehouseId.Value))
         { reason = "Task/robot warehouse does not match the configured navigation map warehouse."; return false; }
         reason = "Robot needs a fresh camera/IMU localization on the current map.";
@@ -182,6 +242,8 @@ public sealed class QrDemoRouteService
         if (_configuration.GetValue<bool>("Simulation:Enabled") &&
             (_scene == null || !_scene.Matches(map)))
         { reason = "Simulation world and saved QR map do not match. Recommission before dispatch."; return false; }
+        if (_configuration.GetValue<bool>("Charging:Enabled") && !GetMapReadiness().ReadyForRouting)
+        { reason = "Return-to-charge requires a connected map with valid return lanes. Check Warehouse Maps readiness."; return false; }
         if (!HasFreshLocalization(code)) return false;
         var nodes = ReadNodes(map);
         lock (_gate)
@@ -191,9 +253,9 @@ public sealed class QrDemoRouteService
             try
             {
                 var start = _localizations[code].ArucoId;
-                var pickupRoute = FindPath(map, nodes, start, selection.PickupArUcoId, robotCode: code);
-                var deliveryRoute = FindPath(map, nodes, selection.PickupArUcoId, selection.DeliveryArUcoId, robotCode: code);
-                if (pickupRoute.Concat(deliveryRoute).Distinct().Any(id =>
+                var pickupRoute = FindPath(map, nodes, start, selection.PickupArUcoId, robotCode: code, ignoreOccupancyForPreview: ignoreOccupancyForPreview);
+                var deliveryRoute = FindPath(map, nodes, selection.PickupArUcoId, selection.DeliveryArUcoId, robotCode: code, ignoreOccupancyForPreview: ignoreOccupancyForPreview);
+                if (_localizations[code].Source!=PhysicalLineDemoPolicy.Source && pickupRoute.Concat(deliveryRoute).Distinct().Any(id =>
                     map.Cells[nodes[id].Row][nodes[id].Col].MarkerYawDeg == null ||
                     map.Cells[nodes[id].Row][nodes[id].Col].MarkerSizeM == null))
                 { reason = "Commission every QR marker on this route before assignment."; return false; }
@@ -268,23 +330,12 @@ public sealed class QrDemoRouteService
         {
             arucoId = n.Id, label = n.Label, row = n.Row, col = n.Col
         }).ToArray();
-        var directedEdges = edges.SelectMany(edge => new[]
-        {
-            new {
-                fromArUcoId = edge.From.Id,
-                toArUcoId = edge.To.Id,
-                travelDirection = DirectionBetween(edge.From, edge.To),
-                gridDistance = Math.Abs(edge.From.Row - edge.To.Row) +
-                               Math.Abs(edge.From.Col - edge.To.Col)
-            },
-            new {
-                fromArUcoId = edge.To.Id,
-                toArUcoId = edge.From.Id,
-                travelDirection = DirectionBetween(edge.To, edge.From),
-                gridDistance = Math.Abs(edge.From.Row - edge.To.Row) +
-                               Math.Abs(edge.From.Col - edge.To.Col)
-            }
-        }).OrderBy(e => e.fromArUcoId).ThenBy(e => e.toArUcoId).ToArray();
+        var directedEdges = edges.SelectMany(edge => map.DirectedLinks ? new[] {edge} :
+            new[] {edge,(From:edge.To,To:edge.From)}).Select(edge => new {
+                fromArUcoId=edge.From.Id,toArUcoId=edge.To.Id,
+                travelDirection=DirectionBetween(edge.From,edge.To),
+                gridDistance=Math.Abs(edge.From.Row-edge.To.Row)+Math.Abs(edge.From.Col-edge.To.Col)
+            }).OrderBy(e => e.fromArUcoId).ThenBy(e => e.toArUcoId).ToArray();
         return new
         {
             mapRevision = map.Revision,
@@ -322,11 +373,17 @@ public sealed class QrDemoRouteService
             while (queue.TryDequeue(out var id))
                 foreach (var (a, b) in edges)
                 {
-                    var neighbor = a.Id == id ? b.Id : b.Id == id ? a.Id : -1;
+                    var neighbor = a.Id == id ? b.Id : !map.DirectedLinks && b.Id == id ? a.Id : -1;
                     if (neighbor >= 0 && visited.Add(neighbor)) queue.Enqueue(neighbor);
                 }
             if (visited.Count != nodes.Count)
                 issues.Add("QR markers are disconnected. Link the QR corridors so routes can reach every marker.");
+            if(map.DirectedLinks) {
+                var reverse=new HashSet<int>{nodes.Keys.First()};var back=new Queue<int>(reverse);
+                while(back.TryDequeue(out var id)) foreach(var (a,b) in edges)
+                    if(b.Id==id && reverse.Add(a.Id)) back.Enqueue(a.Id);
+                if(reverse.Count!=nodes.Count) issues.Add("One-way lanes need a return path from every checkpoint; check exits and charging access.");
+            }
         }
         return new(map.Revision, nodes.Count, edges.Count, issues.Count == 0, issues);
     }
@@ -421,6 +478,28 @@ public sealed class QrDemoRouteService
         return serialized;
     }
 
+    // Same planner/corridors as dispatch, without creating a mission or a command.
+    public MissionView PreviewTask(long taskId, string code, int warehouseId)
+    {
+        if (!CanDispatchTask(taskId, code, out var reason, warehouseId)) throw new InvalidOperationException(reason);
+        var map = _navigation.GetMap(); var nodes = ReadNodes(map);
+        TaskQrSelection choice; int start;
+        lock (_gate) {
+            if (!_store.TaskRoutes.TryGetValue(taskId, out choice!) || !_store.RobotPositions.TryGetValue(code, out start))
+                throw new InvalidOperationException("Task route or camera checkpoint is unavailable.");
+        }
+        var pickup = FindPath(map, nodes, start, choice.PickupArUcoId, robotCode: code);
+        var incoming = pickup.Count > 1 ? DirectionBetween(nodes[pickup[^2]], nodes[pickup[^1]]) : null;
+        var delivery = FindPath(map, nodes, choice.PickupArUcoId, choice.DeliveryArUcoId, incoming, code);
+        var ids = pickup.Concat(delivery.Skip(1)).ToArray(); var pi = pickup.Count - 1;
+        return new() { TaskId=taskId, RobotCode=code, MapRevision=map.Revision, StartArUcoId=start,
+            PickupArUcoId=choice.PickupArUcoId, DeliveryArUcoId=choice.DeliveryArUcoId, PickupWaypointIndex=pi,
+            Waypoints=ids.Select((id,i)=>new QrWaypoint { ArucoId=id, Row=nodes[id].Row, Col=nodes[id].Col,
+                TravelDirection=i==0 ? null : DirectionBetween(nodes[ids[i-1]],nodes[id]),
+                IsIntersection=map.Cells[nodes[id].Row][nodes[id].Col].IsIntersection,
+                Stage=i==pi ? "PICKUP" : i==ids.Length-1 ? "DELIVERY" : i<pi ? "TO_PICKUP" : "TO_DELIVERY" }).ToArray() };
+    }
+
     public (bool Accepted, string Reason) ReceiveProgress(string robotCode, RouteProgressReport report)
     {
         var map = _navigation.GetMap();
@@ -440,6 +519,16 @@ public sealed class QrDemoRouteService
             if (string.Equals(report.Event, "READY", StringComparison.OrdinalIgnoreCase))
             {
                 var cell = map.Cells.SelectMany(row => row).Single(c => c.Type == "qr" && c.ArucoId == report.ArucoId);
+                if(report.LocalizationSource==PhysicalLineDemoPolicy.Source)
+                {
+                    if(!PhysicalLineDemoPolicy.Allows(_configuration,robotCode) || report.MapRevision!=map.Revision ||
+                        report.StableFrames<2 || !report.RobotStopped || report.HeadingDeg!=null || report.ReprojectionErrorPx!=null)
+                    { _freshRobotPositions.Remove(robotCode);_localizations.Remove(robotCode);return(false,"Invalid or disabled physical line demo checkpoint report."); }
+                    _store.RobotPositions[robotCode]=report.ArucoId;_freshRobotPositions.Add(robotCode);
+                    _localizations[robotCode]=new(report.ArucoId,null,map.Revision,PhysicalLineDemoPolicy.Source,DateTime.UtcNow);
+                    _navigation.RecordCameraCheckpoint(robotCode,report.ArucoId);SaveLocked();
+                    return(true,"Camera checkpoint recorded; metric position and heading are unknown.");
+                }
                 if (report.MapRevision != map.Revision || report.LocalizationSource != "ARUCO_IMU" ||
                     report.HeadingDeg is not { } heading || !double.IsFinite(heading) || heading is < -180 or > 180 ||
                     report.ReprojectionErrorPx is not { } error || !double.IsFinite(error) || error is < 0 or > 2 ||
@@ -576,9 +665,12 @@ public sealed class QrDemoRouteService
         Dictionary<int, Node> nodes,
         int start,
         int goal,
-        string? initialHeading = null, string? robotCode = null)
+        string? initialHeading = null, string? robotCode = null, bool ignoreOccupancyForPreview = false)
     {
-        var blocked = _navigation.GetBlockedQrIds(robotCode);
+        var blocked = ignoreOccupancyForPreview ? new HashSet<int>() : _navigation.GetBlockedQrIds(robotCode).ToHashSet();
+        foreach (var n in nodes.Values)
+            if (n.Id != start && n.Id != goal && map.Cells[n.Row][n.Col].OperationalRole == "CHARGING")
+                blocked.Add(n.Id); // A charging bay is a destination, never a through-road shortcut.
         if (blocked.Contains(start) || blocked.Contains(goal))
             throw new InvalidOperationException("Start or destination QR is occupied by another robot.");
         if (start == goal) return [start];
@@ -587,7 +679,7 @@ public sealed class QrDemoRouteService
         foreach (var (from, to) in TraversableQrLinks(map, nodes))
         {
             graph[from.Id].Add(to.Id);
-            graph[to.Id].Add(from.Id);
+            if (!map.DirectedLinks) graph[to.Id].Add(from.Id);
         }
 
         // The map editor has one source of topology and intersection flags.

@@ -26,15 +26,40 @@ public sealed class QrDemoProgressWorker(IServiceScopeFactory scopes, IConfigura
                 if (report == null || string.IsNullOrWhiteSpace(report.EventId) || report.EventId.Length > 100) return;
                 using var scope = scopes.CreateScope();
                 var db = scope.ServiceProvider.GetRequiredService<SmartFleetDbContext>();
-                if (!await db.Robots.AnyAsync(r => r.RobotCode == parts[2] && r.IsActive, stoppingToken)) return;
+                var robot=await db.Robots.Where(r=>r.RobotCode==parts[2] && r.IsActive)
+                    .Select(r=>new {r.RobotType,r.WarehouseId}).SingleOrDefaultAsync(stoppingToken);
+                if(robot==null) return;
+                var robotType=robot.RobotType;
+                if (!routes.SupportsWarehouse(robot.WarehouseId))
+                {
+                    // Never send the Map 2 marker graph to the Map 1 JetRacer,
+                    // or let a late report populate the new world's QR cache.
+                    await publisher.PublishAsync($"smartfleet/robot/{parts[2]}/qr-progress-ack",
+                        JsonSerializer.Serialize(new { eventId=report.EventId, missionId=report.MissionId,
+                            accepted=false, reason="Robot warehouse is not the active map. Remain stopped until its map is selected." },Options),stoppingToken);
+                    return;
+                }
                 if (report.Event == "LOCALIZATION_CONFIG")
                 {
+                    var recovery = report.Recovery;
+                    var released = robotType == "PHYSICAL" && recovery != null &&
+                        await scope.ServiceProvider.GetRequiredService<TaskInterventionService>()
+                            .CanReleasePhysicalJournalAsync(parts[2], recovery.TaskId, recovery.AssignmentId,
+                                recovery.MissionId, stoppingToken);
+                    if (released) routes.RequireFreshLocalization(parts[2]);
                     await publisher.PublishAsync($"smartfleet/robot/{parts[2]}/localization-map",
-                        JsonSerializer.Serialize(new { eventId = report.EventId, map = routes.GetLocalizationMap() }, Options), stoppingToken);
+                        JsonSerializer.Serialize(new { eventId = report.EventId, serverTimeUtc = DateTime.UtcNow,
+                            lineDemoAllowed = robotType=="PHYSICAL" && PhysicalLineDemoPolicy.Allows(configuration,parts[2]),
+                            map = routes.GetLocalizationMap(), recoveredJournal = released ? recovery : null }, Options), stoppingToken);
                     return;
                 }
                 ProgressDecision result;
-                if (report.Event is "WAYPOINT_REACHED" or "VERIFICATION_STATUS")
+                if(report.LocalizationSource==PhysicalLineDemoPolicy.Source &&
+                    (robotType!="PHYSICAL" || !PhysicalLineDemoPolicy.Allows(configuration,parts[2])))
+                    result=new(false,"Line demo reports require an explicitly enabled registered PHYSICAL robot.");
+                else if (report.Event is "CHARGE_WAYPOINT" or "CHARGE_DOCK_STATUS" or "CHARGE_FAILED" or "CHARGE_STOPPED")
+                    result = await scope.ServiceProvider.GetRequiredService<ChargingService>().Progress(parts[2], report, stoppingToken);
+                else if (report.Event is "WAYPOINT_REACHED" or "VERIFICATION_STATUS")
                     result = await scope.ServiceProvider.GetRequiredService<MissionExecutionService>().ProgressAsync(parts[2], report, stoppingToken);
                 else
                 {

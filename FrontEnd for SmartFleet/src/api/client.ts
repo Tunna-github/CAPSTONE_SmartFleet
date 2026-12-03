@@ -8,11 +8,6 @@ import type { ApiError } from "./types";
 // Same-origin gateway works on localhost, LAN hosts and deployed HTTPS domains.
 export const apiBaseUrl = import.meta.env.VITE_API_URL ?? "";
 
-// Local UI preview only. Disable VITE_BYPASS_AUTH before testing real login.
-// Production builds never bypass authentication, even if the flag is set.
-export const isOperatorUiPreview =
-    import.meta.env.DEV && import.meta.env.VITE_BYPASS_AUTH === "true";
-
 // ─── Token storage ───────────────────────────────────────────────────────────
 export const tokenStorage = {
     get: () => localStorage.getItem("smartfleet_access_token"),
@@ -51,8 +46,7 @@ export const apiClient: AxiosInstance = axios.create({
 // ─── Request interceptor: attach Bearer token ────────────────────────────────
 apiClient.interceptors.request.use(
     (config: InternalAxiosRequestConfig) => {
-        // Do not reuse a real account's token while previewing the operator UI.
-        const token = isOperatorUiPreview ? null : tokenStorage.get();
+        const token = tokenStorage.get();
         if (token && config.headers) {
             config.headers.Authorization = `Bearer ${token}`;
         }
@@ -67,8 +61,7 @@ apiClient.interceptors.response.use(
     (error: AxiosError) => {
         const status = error.response?.status ?? 0;
 
-        // Keep the preview UI open when protected APIs reject unauthenticated requests.
-        if (status === 401 && !isOperatorUiPreview) {
+        if (status === 401) {
             tokenStorage.clear();
             if (!window.location.pathname.startsWith("/login")) {
                 window.location.href = "/login";
