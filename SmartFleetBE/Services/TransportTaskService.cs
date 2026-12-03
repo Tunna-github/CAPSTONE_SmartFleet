@@ -5,6 +5,7 @@ using SmartFleetBE.Model;
 using SmartFleetBE.Repositories.Interfaces;
 using SmartFleetBE.Services.Interfaces;
 using SmartFleetBE.Services.Results;
+using Microsoft.EntityFrameworkCore;
 
 namespace SmartFleetBE.Services;
 
@@ -14,17 +15,19 @@ public sealed class TransportTaskService : ITransportTaskService
     private readonly AutoDispatchService _autoDispatch;
     private readonly IConfiguration _configuration;
     private readonly ILogger<TransportTaskService> _logger;
+    private readonly QrDemoRouteService? _routes;
 
     public TransportTaskService(
         ITransportTaskRepository transportTaskRepository,
         AutoDispatchService autoDispatchService,
         IConfiguration configuration,
-        ILogger<TransportTaskService> logger)
+        ILogger<TransportTaskService> logger, QrDemoRouteService? routes = null)
     {
         _repository = transportTaskRepository;
         _autoDispatch = autoDispatchService;
         _configuration = configuration;
         _logger = logger;
+        _routes = routes;
     }
 
     // =====================================================
@@ -127,6 +130,7 @@ public sealed class TransportTaskService : ITransportTaskService
 
         // STEP 4: VALIDATE WAREHOUSE AND STATIONS
 
+        await using var creation = await _repository.BeginTransactionAsync(cancellationToken);
         var validationError = await ValidateLocationAsync(
             request.WarehouseId,
             request.PickupStationId,
@@ -137,6 +141,19 @@ public sealed class TransportTaskService : ITransportTaskService
         {
             return TransportTaskServiceResult<TransportTaskResponse>
                 .ValidationFailed(validationError);
+        }
+
+        var qrPilot = _configuration.GetValue<bool>("DemoRoute:Enabled");
+        TaskLocationPolicy.StationRoute? stationRoute = null;
+        if (qrPilot)
+        {
+            if (_routes == null) return TransportTaskServiceResult<TransportTaskResponse>.ValidationFailed("Navigation unavailable.");
+            try {
+                stationRoute = await _repository.ResolveStationRouteAsync(request.WarehouseId, request.PickupStationId, request.DeliveryStationId, _routes, cancellationToken);
+                if (request.PickupArUcoId.HasValue && request.PickupArUcoId != stationRoute.PickupArUcoId ||
+                    request.DeliveryArUcoId.HasValue && request.DeliveryArUcoId != stationRoute.DeliveryArUcoId)
+                    throw new ArgumentException("Submitted navigation QR conflicts with the selected station mapping. Reload the station catalog.");
+            } catch (ArgumentException ex) { return TransportTaskServiceResult<TransportTaskResponse>.ValidationFailed(ex.Message); }
         }
 
         // STEP 5: CREATE TASK
@@ -205,6 +222,19 @@ public sealed class TransportTaskService : ITransportTaskService
 
         await _repository.SaveChangesAsync(
             cancellationToken);
+        // Configure the route before the QUEUED row becomes visible to AUTO's
+        // worker. A file/DB failure rolls back creation; no half-configured task
+        // can be assigned between two frontend requests.
+        if (qrPilot)
+        {
+            try { _routes!.ConfigureTask(task.TaskId, stationRoute!.PickupArUcoId, stationRoute.DeliveryArUcoId); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return TransportTaskServiceResult<TransportTaskResponse>.ValidationFailed(
+                    "Task was not created: QR route storage failed. Retry after fixing storage.");
+            }
+        }
+        await creation.CommitAsync(cancellationToken);
 
         _logger.LogInformation(
             "Task {TaskId} created: Mode={Mode}, " +
@@ -243,14 +273,12 @@ public sealed class TransportTaskService : ITransportTaskService
                 try
                 {
                     bool assigned =
-                        await _autoDispatch.TryAssignAsync(
-                            task.TaskId,
-                            cancellationToken);
+                        await _autoDispatch.TryAssignNextAsync(cancellationToken);
 
                     _logger.LogInformation(
-                        "Immediate AUTO dispatch Task {TaskId}: {Result}.",
+                        "Immediate AUTO queue pass after creating Task {TaskId}: {Result}.",
                         task.TaskId,
-                        assigned ? "ASSIGNED" : "QUEUED");
+                        assigned ? "DISPATCHED_NEXT_ELIGIBLE" : "QUEUED");
                 }
                 catch (OperationCanceledException)
                     when (cancellationToken.IsCancellationRequested)
@@ -297,6 +325,7 @@ public sealed class TransportTaskService : ITransportTaskService
             UpdateTransportTaskRequest request,
             CancellationToken cancellationToken = default)
     {
+        await using var edit = await _repository.BeginTransactionAsync(cancellationToken);
         var task = await _repository.GetByIdForUpdateAsync(
             taskId, cancellationToken);
 
@@ -307,17 +336,18 @@ public sealed class TransportTaskService : ITransportTaskService
                     $"Transport task {taskId} was not found.");
         }
 
-        if (!string.Equals(
-                task.TaskStatus,
-                TransportTaskStatuses.Pending,
-                StringComparison.OrdinalIgnoreCase))
+        if (task.TaskStatus is not (TransportTaskStatuses.Pending or TransportTaskStatuses.Queued) ||
+            await _repository.HasAssignmentsAsync(taskId, cancellationToken))
         {
             return TransportTaskServiceResult<TransportTaskResponse>
                 .Conflict(
-                    "Only a PENDING task can be edited. " +
-                    "Tasks in the dispatch lifecycle require " +
-                    "the appropriate status workflow.");
+                    "Only an unassigned PENDING or QUEUED task can be edited. " +
+                    "Previously dispatched tasks must use the recovery workflow.");
         }
+
+        if (request.PayloadWeightKg is not > 0m)
+            return TransportTaskServiceResult<TransportTaskResponse>
+                .ValidationFailed("PayloadWeightKg must be greater than zero.");
 
         var validationError = await ValidateLocationAsync(
             request.WarehouseId,
@@ -331,6 +361,12 @@ public sealed class TransportTaskService : ITransportTaskService
                 .ValidationFailed(validationError);
         }
 
+        TaskLocationPolicy.StationRoute? updatedRoute = null;
+        if (_configuration.GetValue<bool>("DemoRoute:Enabled")) {
+            if (_routes == null) return TransportTaskServiceResult<TransportTaskResponse>.ValidationFailed("Navigation unavailable.");
+            try { updatedRoute = await _repository.ResolveStationRouteAsync(request.WarehouseId, request.PickupStationId, request.DeliveryStationId, _routes, cancellationToken); }
+            catch (ArgumentException ex) { return TransportTaskServiceResult<TransportTaskResponse>.ValidationFailed(ex.Message); }
+        }
         task.WarehouseId = request.WarehouseId;
         task.PickupStationId = request.PickupStationId;
         task.DeliveryStationId = request.DeliveryStationId;
@@ -345,8 +381,15 @@ public sealed class TransportTaskService : ITransportTaskService
         task.PayloadWeightKg = request.PayloadWeightKg;
         task.ScheduledTime = request.ScheduledTime;
 
-        await _repository.SaveChangesAsync(cancellationToken);
+        try { await _repository.SaveChangesAsync(cancellationToken); }
+        catch (DbUpdateConcurrencyException)
+        {
+            return TransportTaskServiceResult<TransportTaskResponse>
+                .Conflict("Task changed during editing. Reload before trying again.");
+        }
 
+        if (updatedRoute != null) _routes!.ConfigureTask(taskId, updatedRoute.PickupArUcoId, updatedRoute.DeliveryArUcoId);
+        await edit.CommitAsync(cancellationToken);
         var updated = await _repository.GetByIdAsync(
             taskId, cancellationToken);
 
@@ -428,19 +471,19 @@ public sealed class TransportTaskService : ITransportTaskService
         }
 
         if (!await _repository.IsStationActiveInWarehouseAsync(
-                pickupStationId, warehouseId, cancellationToken))
+                pickupStationId, warehouseId, cancellationToken, "PICKUP"))
         {
             return $"Pickup station {pickupStationId} does not " +
                    $"exist, is inactive, or does not belong " +
-                   $"to warehouse {warehouseId}.";
+                   $"to warehouse {warehouseId}, or is not a PICKUP station.";
         }
 
         if (!await _repository.IsStationActiveInWarehouseAsync(
-                deliveryStationId, warehouseId, cancellationToken))
+                deliveryStationId, warehouseId, cancellationToken, "DELIVERY"))
         {
             return $"Delivery station {deliveryStationId} does not " +
                    $"exist, is inactive, or does not belong " +
-                   $"to warehouse {warehouseId}.";
+                   $"to warehouse {warehouseId}, or is not a DELIVERY station.";
         }
 
         return null;
@@ -472,6 +515,8 @@ public sealed class TransportTaskService : ITransportTaskService
 
             PriorityLevel = task.PriorityLevel,
             TaskStatus = task.TaskStatus,
+            DispatchMode = task.DispatchMode,
+            AssignedRobotId = task.TaskAssignments.FirstOrDefault(a => a.AssignmentStatus == "ACTIVE")?.Robot?.RobotCode,
 
             PackageCode = task.PackageCode,
             ItemDescription = task.ItemDescription,

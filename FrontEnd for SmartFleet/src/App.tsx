@@ -1,5 +1,4 @@
 import { useState } from "react"
-import RobotSafetyPanel from "./components/RobotSafetyPanel"
 import WarehouseMapProvider from "./context/WarehouseMapContext"
 
 import {
@@ -23,6 +22,8 @@ import { AdminDashboard } from "./pages/AdminDashboard"
 import WarehouseMapsPage from "./pages/WarehouseMapsPage"
 import QrMissionMonitorPage from "./pages/QrMissionMonitorPage"
 import NavigationTrafficPage from "./pages/NavigationTrafficPage"
+import SimulationPage from "./pages/SimulationPage"
+import WarehouseStationsPage from "./pages/WarehouseStationsPage"
 import { RobotsPage } from "./pages/RobotsPage"
 
 import { UserProfilePage } from "./pages/UserProfilePage"
@@ -101,7 +102,6 @@ function ProtectedLayout() {
           </button>
         )}
 
-        <RobotSafetyPanel />
         <Outlet />
       </div>
     </div>
@@ -123,13 +123,14 @@ function RootRedirect() {
 }
 
 function RequireRole({ allow }: { allow: Role[] }) {
-  const { role, isLoading } = useAuth()
+  const { role, user, isLoading } = useAuth()
 
   if (isLoading) {
     return <AuthScreen message="Checking current session..." />
   }
 
-  if (!role || !allow.includes(role)) {
+  const names: Record<Role, string> = { admin: "Administrator", operator: "Warehouse Operator", maintenance: "Maintenance Technician" }
+  if (!role || !allow.some(r => user?.roles?.includes(names[r]))) {
     return <Navigate to={role ? roleHome(role) : "/login"} replace />
   }
 
@@ -179,18 +180,23 @@ export default function App() {
 
               <Route element={<ProtectedLayout />}>
                 <Route path="/profile" element={<UserProfilePage />} />
+                <Route path="/simulation" element={<SimulationPage />} />
+                <Route path="/warehouse-stations" element={<WarehouseStationsPage />} />
 
-                <Route element={<RequireRole allow={["operator", "admin"]} />}>
+                <Route element={<RequireRole allow={["operator"]} />}>
                   <Route path="/dashboard" element={<OperatorDashboard />} />
 
                   <Route path="/dashboard/tasks" element={<TasksPage />} />
-                  <Route path="/dashboard/qr-missions" element={<QrMissionMonitorPage />} />
-                  <Route path="/dashboard/navigation" element={<NavigationTrafficPage />} />
 
                   <Route
                     path="/dashboard/analytics"
                     element={<div className="p-6">Analytics (Coming Soon)</div>}
                   />
+                </Route>
+
+                <Route element={<RequireRole allow={["operator", "admin"]} />}>
+                  <Route path="/dashboard/qr-missions" element={<QrMissionMonitorPage />} />
+                  <Route path="/dashboard/navigation" element={<NavigationTrafficPage />} />
                 </Route>
 
                 <Route

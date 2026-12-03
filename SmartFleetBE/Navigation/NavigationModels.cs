@@ -16,8 +16,13 @@ public sealed class WarehouseMapCell
 {
     public string Type { get; set; } = "wall";
     public string? Label { get; set; }
+    public string? DisplayName { get; set; }
+    public string? OperationalRole { get; set; }
     public int? ArucoId { get; set; }
     public bool IsIntersection { get; set; }
+    // Marker +X angle in MAP_N_W_UP: 0=N, +90=W, -90=E. Installation data.
+    public double? MarkerYawDeg { get; set; }
+    public double? MarkerSizeM { get; set; }
 }
 
 public sealed class MapCellUpdateRequest
@@ -118,23 +123,28 @@ public sealed class NavigationOperation
 {
     public bool Success { get; init; }
     public bool Conflict { get; init; }
+    public bool Unavailable { get; init; }
     public string Error { get; init; } = "";
     public IReadOnlyList<NavigationDirective> Directives { get; init; } = [];
 
     public static NavigationOperation Ok(IReadOnlyList<NavigationDirective>? directives = null) =>
         new() { Success = true, Directives = directives ?? [] };
 
-    public static NavigationOperation Fail(string message, bool conflict = false) =>
-        new() { Error = message, Conflict = conflict };
+    public static NavigationOperation Fail(string message, bool conflict = false, bool unavailable = false) =>
+        new() { Error = message, Conflict = conflict, Unavailable = unavailable };
 }
 
-// Local JSON document. No EF migration or DB write is needed.
+// Local device settings, safety locks, and a legacy/mirror copy of the database map.
 public sealed class NavigationStoredState
 {
     public WarehouseMapDocument? Map { get; set; }
     public Dictionary<string, RobotNavigationConfig> RobotConfigs { get; set; } = [];
     public List<StoredIntersectionLock> IntersectionLocks { get; set; } = [];
+    // Last camera checkpoint and any claimed corridor remain occupied across disconnects.
+    public Dictionary<string, StoredRobotOccupancy> RobotOccupancies { get; set; } = [];
 }
+
+public sealed record StoredRobotOccupancy(int CurrentArUcoId, int? NextArUcoId = null);
 
 public sealed class StoredIntersectionLock
 {

@@ -9,7 +9,7 @@ namespace SmartFleetBE.Controllers;
 
 [ApiController]
 [Route("api/v1/navigation")]
-[Authorize(Roles = AppRoles.AdminOrWarehouseOperator)]
+[Authorize(Roles = AppRoles.AdminOrWarehouseOperator + "," + AppRoles.MaintenanceTechnician)]
 public sealed class NavigationController(
     NavigationCoordinator coordinator,
     SmartFleetDbContext db,
@@ -97,6 +97,7 @@ public sealed class NavigationController(
     // Manual testing with a JWT. A real robot sends the same JSON via MQTT /scan.
     // ?simulate=true skips command publishing ONLY for a Development Admin demo.
     [HttpPost("robots/{robotCode}/scan")]
+    [Authorize(Roles = AppRoles.AdminOrWarehouseOperator)]
     public async Task<IActionResult> ReportRobotScan(
         string robotCode, [FromBody] RobotArUcoScanReport report,
         [FromQuery] bool simulate, CancellationToken ct)
@@ -111,7 +112,8 @@ public sealed class NavigationController(
             .SingleOrDefaultAsync(ct);
         if (robot == null)
             return NotFound(new { message = "Unknown or inactive robot code." });
-        var result = coordinator.OnScan(robot.RobotId, robot.RobotCode, report);
+        var preview = simulate ? coordinator.PreviewScan(robot.RobotId, robot.RobotCode, report) : default;
+        var result = simulate ? preview.Result : coordinator.OnScan(robot.RobotId, robot.RobotCode, report);
         if (!result.Success) return Error(result);
         if (!simulate)
         {
@@ -125,7 +127,7 @@ public sealed class NavigationController(
                 return StatusCode(503, new { message = "Scan recorded, but MQTT publish failed." });
             }
         }
-        var intersection = report.NextArUcoId.HasValue
+        var intersection = simulate ? preview.Intersection : report.NextArUcoId.HasValue
             ? coordinator.GetIntersection(report.NextArUcoId.Value) : null;
         return Ok(new
         {
@@ -219,6 +221,7 @@ public sealed class NavigationController(
 
     private IActionResult Error(NavigationOperation result)
     {
+        if (result.Unavailable) return StatusCode(503, new { message = result.Error });
         if (result.Conflict) return Conflict(new { message = result.Error });
         return BadRequest(new { message = result.Error });
     }

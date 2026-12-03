@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { RobotPos } from "../data/mockData";
+import { stationRoles, useCatalog, type Catalog } from "../api/modules/catalog";
+import type { CheckpointRole } from "../api/modules/navigation";
 import { useTheme } from "../context/ThemeContext";
 
 const CELL = 40;
@@ -9,7 +11,7 @@ const GW = CELL * GCOLS;
 const GH = CELL * GROWS;
 
 export type WarehouseCellType = "floor" | "wall" | "station" | "qr" | "charge";
-export interface WarehouseCell { type: WarehouseCellType; label?: string; color?: string; arucoId?: number; isIntersection?: boolean; }
+export interface WarehouseCell { type: WarehouseCellType; label?: string; displayName?: string; operationalRole?: CheckpointRole; color?: string; arucoId?: number; isIntersection?: boolean; markerYawDeg?: number; markerSizeM?: number; }
 export type WarehouseLayout = WarehouseCell[][];
 
 export function createDefaultWarehouseLayout(): WarehouseLayout {
@@ -94,8 +96,18 @@ export function WarehouseGrid({
     selectedCell,
     selectedPoint,
     animateRobots = true,
+    missionRoutes = [],
+    onRobotClick,
+    focusQrNetwork = false,
+    qrOnly = focusQrNetwork,
+    catalog: suppliedCatalog,
 }: {
     robots: RobotPos[];
+    missionRoutes?: { robotId: string; color: string; points: { x: number; y: number }[] }[];
+    onRobotClick?: (robotCode: string) => void;
+    focusQrNetwork?: boolean;
+    qrOnly?: boolean;
+    catalog?: Catalog | null;
     grid?: WarehouseLayout;
     links?: Array<[string, string]>;
     scale?: number;
@@ -107,6 +119,11 @@ export function WarehouseGrid({
     animateRobots?: boolean;
 }) {
     const { theme } = useTheme();
+    const { catalog: loadedCatalog } = useCatalog(suppliedCatalog === undefined);
+    const catalog = suppliedCatalog === undefined ? loadedCatalog : suppliedCatalog;
+    const stationByMarker = useMemo(() => new Map(catalog?.stations
+        .filter(station => station.warehouseId === catalog.navigationWarehouseId && station.arucoId !== null)
+        .map(station => [station.arucoId, station])), [catalog]);
     const isLight = theme === "light";
     const handlePointClick = onPointClick ?? onStationClick;
 
@@ -131,12 +148,12 @@ export function WarehouseGrid({
         for (let r = 0; r < GROWS; r++) {
             for (let c = 0; c < GCOLS; c++) {
                 const cell = grid[r]?.[c];
-                if ((cell?.type === "station" || cell?.type === "qr" || cell?.type === "charge") && cell.label) pts.push({ r, c, label: cell.label });
+                if ((qrOnly ? cell?.type === "qr" : (cell?.type === "station" || cell?.type === "qr" || cell?.type === "charge")) && cell.label) pts.push({ r, c, label: cell.label });
             }
         }
         pts.sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true }));
         return pts;
-    }, [grid]);
+    }, [grid, qrOnly]);
 
     const defaultLinks = useMemo(() => {
         const edges: Array<[string, string]> = [];
@@ -294,22 +311,48 @@ export function WarehouseGrid({
         };
     }, [animateRobots]);
 
-    const centerX = GW / 2;
-    const centerY = GH / 2;
+    // Fit the QR network without changing coordinates used by navigation or telemetry.
+    const viewport = useMemo(() => {
+        if (!focusQrNetwork || stations.length === 0) return { x: 0, y: 0, width: GW, height: GH };
+        let left = Math.min(...stations.map(p => p.c));
+        let right = Math.max(...stations.map(p => p.c));
+        let top = Math.min(...stations.map(p => p.r));
+        let bottom = Math.max(...stations.map(p => p.r));
+        for (const robot of robots) {
+            // Include robots outside the QR area, but avoid zoom jitter from
+            // normal motion within the padded network.
+            if (Number.isFinite(robot.x) && (robot.x < left - .8 || robot.x > right + .8)) {
+                left = Math.min(left, Math.floor(robot.x)); right = Math.max(right, Math.ceil(robot.x));
+            }
+            if (Number.isFinite(robot.y) && (robot.y < top - .8 || robot.y > bottom + .8)) {
+                top = Math.min(top, Math.floor(robot.y)); bottom = Math.max(bottom, Math.ceil(robot.y));
+            }
+        }
+        return { x: (left - .8) * CELL, y: (top - .8) * CELL,
+            width: Math.max(4, right - left + 2.6) * CELL,
+            height: Math.max(4, bottom - top + 2.6) * CELL };
+    }, [focusQrNetwork, stations, robots]);
+    const centerX = viewport.x + viewport.width / 2;
+    const centerY = viewport.y + viewport.height / 2;
     const transform = `translate(${centerX} ${centerY}) scale(${scale}) translate(${-centerX} ${-centerY})`;
 
     // Selection changes do not need to rebuild the static map cells.
     const mapCells = useMemo(() => gridWithRoads.map((row, ri) => row.map((cell, ci) => {
+        if (qrOnly && (cell.type === "station" || cell.type === "charge")) return null;
         const style = cellTypeStyles[cell.type] || cellTypeStyles.floor;
         const x = ci * CELL;
         const y = ri * CELL;
+        const station = cell.type === "qr" && cell.arucoId !== undefined ? stationByMarker.get(cell.arucoId) : undefined;
+        const annotated = !!(cell.displayName?.trim() || station || (cell.operationalRole && cell.operationalRole !== "NAVIGATION"));
         return (
             <g key={`${ri}-${ci}`} pointerEvents="none">
                 <rect x={x} y={y} width={CELL} height={CELL} fill={cell.type === "floor" ? "transparent" : style.fill} stroke={style.stroke} strokeWidth="0.5" />
                 {(cell.type === "station" || cell.type === "qr" || cell.type === "charge") && (
                     <>
                         <rect x={x + 2} y={y + 2} width={CELL - 4} height={CELL - 4} rx="3" fill={style.fill} stroke={style.stroke} strokeWidth="1.5" />
-                        <text x={x + CELL / 2} y={y + CELL / 2 + 4} textAnchor="middle" fontSize="8" fontFamily="monospace" fontWeight="bold" fill={style.stroke}>{cell.label}</text>
+                        <text x={x + CELL / 2} y={y + (annotated ? 19 : CELL / 2 + 4)} textAnchor="middle" fontSize={qrOnly ? 11 : 8} fontFamily="monospace" fontWeight="bold" fill={style.stroke}>
+                            {cell.type === "qr" && cell.arucoId !== undefined ? `QR${cell.arucoId}` : cell.label}
+                        </text>
                         {cell.type === "qr" && cell.isIntersection && (
                             <g>
                                 <circle cx={x + CELL - 8} cy={y + 8} r={6} fill="#f59e0b" />
@@ -320,10 +363,36 @@ export function WarehouseGrid({
                 )}
             </g>
         );
-    })), [gridWithRoads, cellTypeStyles]);
+    })), [gridWithRoads, cellTypeStyles, qrOnly, stationByMarker]);
+
+    const stationLabels = stations.map(({ r, c, label }) => {
+        const cell = grid[r]?.[c];
+        const station = cell?.type === "qr" && cell.arucoId !== undefined ? stationByMarker.get(cell.arucoId) : undefined;
+        if (cell?.type !== "qr") return null;
+        const fullName = cell.displayName?.trim() || station?.name;
+        const role = cell.isIntersection ? "Intersection" : cell.operationalRole ?? station?.type;
+        const roleLabel = role && (stationRoles[role as keyof typeof stationRoles] ?? (role === "NAVIGATION" ? "Navigation" : role));
+        if (!fullName && (!roleLabel || roleLabel === "Navigation" || roleLabel === "Intersection")) return null;
+        const description = station && !station.isActive ? `${roleLabel ?? ""} (inactive)` : roleLabel;
+        const primary = fullName || description || "";
+        const name = primary.length > 19 ? `${primary.slice(0, 18)}…` : primary;
+        const detail = fullName && description;
+        const color = isLight ? "#4c1d95" : "#f3e8ff";
+        const x = c * CELL + CELL / 2;
+        const y = r * CELL;
+        const badgeWidth = CELL * 2 - 4;
+        return <g key={label} pointerEvents="none" aria-label={[fullName, description].filter(Boolean).join(" — ")}>
+            <title>{[station?.code, fullName, description].filter(Boolean).join(" · ")}</title>
+            <rect x={x - badgeWidth / 2} y={y + 23} width={badgeWidth} height={detail ? 23 : 15} rx="3" fill={cellTypeStyles.qr.fill} stroke={cellTypeStyles.qr.stroke} strokeWidth="0.6" />
+            <text x={x} y={y + 33} textAnchor="middle" fontSize="9" fontWeight="bold" fill={color}
+                textLength={name.length > 13 ? badgeWidth - 8 : undefined} lengthAdjust="spacingAndGlyphs">{name}</text>
+            {detail && <text x={x} y={y + 43} textAnchor="middle" fontSize="8" fill={color}
+                textLength={detail.length > 16 ? badgeWidth - 8 : undefined} lengthAdjust="spacingAndGlyphs">{detail}</text>}
+        </g>;
+    });
 
     return (
-        <svg width="100%" height="100%" viewBox={`0 0 ${GW} ${GH}`} style={{ background: isLight ? "#ffffff" : "#060d1f", display: "block", transition: "background 0.2s ease" }} preserveAspectRatio="xMidYMid meet">
+        <svg aria-label={focusQrNetwork && !onCellClick && !onPointClick ? "Live QR robot map" : "Warehouse map"} width="100%" height="100%" viewBox={`${viewport.x} ${viewport.y} ${viewport.width} ${viewport.height}`} style={{ background: isLight ? "#ffffff" : "#060d1f", display: "block", transition: "background 0.2s ease" }} preserveAspectRatio="xMidYMid meet">
             <defs>
                 <pattern id="dots" x="0" y="0" width={CELL} height={CELL} patternUnits="userSpaceOnUse">
                     <circle cx="0" cy="0" r="0.8" fill={isLight ? "#e2e8f0" : "#0d1634"} />
@@ -368,9 +437,12 @@ export function WarehouseGrid({
 
                 {mapCells}
                 {(onCellClick || handlePointClick || selectedCell || selectedPoint) && gridWithRoads.map((row, ri) => row.map((cell, ci) => {
+                    if (qrOnly && (cell.type === "station" || cell.type === "charge")) return null;
                     const x = ci * CELL; const y = ri * CELL;
-                    const isInteractive = !!onCellClick || !!handlePointClick;
                     const isPoint = cell.type === "station" || cell.type === "qr" || cell.type === "charge";
+                    const isInteractive = !!onCellClick || (!!handlePointClick && isPoint);
+                    const pointName = qrOnly && cell.type === "qr" && cell.arucoId !== undefined
+                        ? `QR${cell.arucoId}` : `${cell.type} ${cell.label ?? ""}`;
                     const isSelected = (selectedCell?.row === ri && selectedCell.col === ci)
                         || (!!selectedPoint && cell.label === selectedPoint);
                     const selectCell = () => {
@@ -395,8 +467,9 @@ export function WarehouseGrid({
                                     fill="transparent"
                                     role={isPoint ? "button" : undefined}
                                     tabIndex={isPoint ? 0 : undefined}
-                                    aria-label={isPoint ? `Select ${cell.type} ${cell.label ?? ""}` : undefined}
+                                    aria-label={isPoint ? `Select ${pointName}` : undefined}
                                     aria-pressed={isPoint ? isSelected : undefined}
+                                    data-map-cell={`${ri},${ci}`}
                                     onClick={selectCell}
                                     onKeyDown={(event) => {
                                         if (event.key === "Enter" || event.key === " ") {
@@ -411,7 +484,11 @@ export function WarehouseGrid({
                         </g>
                     );
                 }))}
+                {stationLabels}
 
+            {missionRoutes.filter(route => route.points.length > 1).map(route => <polyline key={`mission-${route.robotId}`}
+                points={route.points.map(p => `${p.x * CELL + CELL / 2},${p.y * CELL + CELL / 2}`).join(" ")}
+                fill="none" stroke={route.color} strokeWidth="2" strokeDasharray="6 4" opacity="0.65" />)}
             {robots
                 .filter((rb) => rb.missionId && rb.mqtt === "ONLINE")
                 .map((rb) => {
@@ -443,18 +520,23 @@ export function WarehouseGrid({
                 const filterId = rb.mqtt === "OFFLINE" ? "glow-red" : rb.battery <= 15 ? "glow-yellow" : "glow-cyan";
                 const R = 11;
                 return (
-                    <g key={rb.id} filter={`url(#${filterId})`}>
+                    <g key={rb.id} filter={`url(#${filterId})`} onClick={() => onRobotClick?.(rb.id)}
+                        style={{ cursor: onRobotClick ? "pointer" : "default" }} data-robot-code={rb.id}>
+                        <title>{rb.id} · {rb.positionLabel ?? "Robot position"}</title>
                         {rb.mqtt === "ONLINE" && (
                             <circle cx={cx} cy={cy} r={R + 5} fill="none" stroke={rb.color} strokeWidth="0.8" opacity="0.3">
                                 <animate attributeName="r" values={`${R + 3};${R + 10};${R + 3}`} dur="2s" repeatCount="indefinite" />
                                 <animate attributeName="opacity" values="0.4;0;0.4" dur="2s" repeatCount="indefinite" />
                             </circle>
                         )}
+                        {rb.heading !== undefined && <path d="M0 -18 L-4 -12 L4 -12 Z" fill={rb.color}
+                            transform={`translate(${cx},${cy}) rotate(${-rb.heading})`} />}
                         <rect x={cx - R} y={cy - R} width={R * 2} height={R * 2} rx="4"
+                            style={{ transition: animateRobots ? "none" : "x 100ms linear, y 100ms linear" }}
                             fill={rb.mqtt === "OFFLINE" ? "#1a0a0a" : (isLight ? "#ffffff" : "#0a1628")}
                             stroke={rb.color} strokeWidth="1.5" />
                         <text x={cx} y={cy + 4} textAnchor="middle" fontSize="12" fill={rb.color}>⬡</text>
-                        <text x={cx} y={cy + R + 10} textAnchor="middle" fontSize="7" fontFamily="monospace" fontWeight="600" fill={rb.color} opacity="0.9">{rb.id.replace("AMR-", "")}</text>
+                        <text x={cx} y={cy + R + 10} textAnchor="middle" fontSize={focusQrNetwork ? 9 : 7} fontFamily="monospace" fontWeight="600" fill={rb.color} opacity="0.9">{rb.id.replace("AMR-", "")}</text>
                         <circle cx={cx + R - 3} cy={cy - R + 3} r="3" fill={rb.battery <= 15 ? "#ef4444" : rb.battery <= 35 ? "#f59e0b" : "#22c55e"} />
                     </g>
                 );

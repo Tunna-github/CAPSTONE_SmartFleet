@@ -1,11 +1,12 @@
 ﻿export type Priority = "HIGH" | "MEDIUM" | "LOW";
-export type TaskStatus = "PENDING" | "QUEUED" | "ASSIGNED" | "EXECUTING" | "COMPLETED" | "CANCELLED" | "FAILED";
+export type TaskStatus = "PENDING" | "QUEUED" | "ASSIGNED" | "EXECUTING" | "COMPLETED" | "CANCELLED" | "FAILED" | "CRITICAL" | "REDISPATCHING" | "UNKNOWN";
 export type MQTTStatus = "ONLINE" | "OFFLINE";
 
 export interface Task {
     taskId?: number | string;
     id: string; pickup: string; delivery: string; packageInfo: string;
     priority: Priority; robotId: string | null; status: TaskStatus; created: string;
+    createdAt?: string; completedAt?: string | null;
 }
 
 export interface Robot {
@@ -19,6 +20,8 @@ export interface LogEntry {
 }
 
 export interface RobotPos {
+    heading?: number;
+    positionLabel?: string;
     id: string; x: number; y: number; tx: number; ty: number;
     battery: number; mqtt: MQTTStatus; missionId: string | null; color: string;
 }

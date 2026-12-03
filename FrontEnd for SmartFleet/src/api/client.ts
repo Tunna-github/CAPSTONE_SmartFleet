@@ -5,7 +5,13 @@ import axios, {
 } from "axios";
 import type { ApiError } from "./types";
 
-const API_BASE_URL = import.meta.env.VITE_API_URL || "https://localhost:7166";
+// Same-origin gateway works on localhost, LAN hosts and deployed HTTPS domains.
+export const apiBaseUrl = import.meta.env.VITE_API_URL ?? "";
+
+// Local UI preview only. Disable VITE_BYPASS_AUTH before testing real login.
+// Production builds never bypass authentication, even if the flag is set.
+export const isOperatorUiPreview =
+    import.meta.env.DEV && import.meta.env.VITE_BYPASS_AUTH === "true";
 
 // ─── Token storage ───────────────────────────────────────────────────────────
 export const tokenStorage = {
@@ -15,7 +21,13 @@ export const tokenStorage = {
     setRefresh: (t: string) => localStorage.setItem("smartfleet_refresh_token", t),
     getUser: () => {
         const raw = localStorage.getItem("smartfleet_user");
-        return raw ? JSON.parse(raw) : null;
+        if (!raw) return null;
+        try {
+            const value = JSON.parse(raw);
+            if (!value || typeof value.userId !== "number" || !Array.isArray(value.roles) ||
+                value.roles.some((role: unknown) => typeof role !== "string")) return null;
+            return value;
+        } catch { return null; }
     },
     setUser: (u: unknown) =>
         localStorage.setItem("smartfleet_user", JSON.stringify(u)),
@@ -28,7 +40,7 @@ export const tokenStorage = {
 
 // ─── Axios instance ──────────────────────────────────────────────────────────
 export const apiClient: AxiosInstance = axios.create({
-    baseURL: API_BASE_URL,
+    baseURL: apiBaseUrl,
     timeout: 15000,
     headers: {
         "Content-Type": "application/json",
@@ -39,7 +51,8 @@ export const apiClient: AxiosInstance = axios.create({
 // ─── Request interceptor: attach Bearer token ────────────────────────────────
 apiClient.interceptors.request.use(
     (config: InternalAxiosRequestConfig) => {
-        const token = tokenStorage.get();
+        // Do not reuse a real account's token while previewing the operator UI.
+        const token = isOperatorUiPreview ? null : tokenStorage.get();
         if (token && config.headers) {
             config.headers.Authorization = `Bearer ${token}`;
         }
@@ -54,7 +67,8 @@ apiClient.interceptors.response.use(
     (error: AxiosError) => {
         const status = error.response?.status ?? 0;
 
-        if (status === 401) {
+        // Keep the preview UI open when protected APIs reject unauthenticated requests.
+        if (status === 401 && !isOperatorUiPreview) {
             tokenStorage.clear();
             if (!window.location.pathname.startsWith("/login")) {
                 window.location.href = "/login";
@@ -69,6 +83,7 @@ apiClient.interceptors.response.use(
                 data?.detail ||
                 data?.title ||
                 data?.error ||
+                (typeof data?.result === "string" ? data.result : null) ||
                 error.message ||
                 "Something went wrong",
             errors: data?.errors,

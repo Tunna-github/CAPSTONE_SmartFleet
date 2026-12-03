@@ -2,12 +2,17 @@ import { apiClient } from "../client";
 
 // Matches SmartFleetBE.Navigation.NavigationModels, NOT a mock dataset.
 export type NavigationCellType = "wall" | "floor" | "station" | "qr" | "charge";
+export type CheckpointRole = "NAVIGATION" | "PICKUP" | "DELIVERY" | "WAITING" | "CHARGING";
 
 export interface NavigationMapCell {
   type: NavigationCellType;
   label: string | null;
+  displayName?: string | null;
+  operationalRole?: CheckpointRole | null;
   arucoId: number | null;
   isIntersection: boolean;
+  markerYawDeg?: number | null;
+  markerSizeM?: number | null;
 }
 
 export interface NavigationMapDocument {
@@ -43,6 +48,19 @@ export interface IntersectionTraffic {
 }
 
 const BASE = "/api/v1/navigation";
+
+export interface MapReadiness {
+  mapRevision: number;
+  qrNodeCount: number;
+  corridorCount: number;
+  readyForRouting: boolean;
+  issues: string[];
+}
+
+export async function getMapReadiness(): Promise<MapReadiness> {
+  const { data } = await apiClient.get<MapReadiness>("/api/v1/demo-routing/map/validation");
+  return data;
+}
 
 export async function getNavigationMap(): Promise<NavigationMapDocument> {
   const { data } = await apiClient.get<NavigationMapDocument>(`${BASE}/map`);

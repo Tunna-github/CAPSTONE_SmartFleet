@@ -19,6 +19,22 @@ public sealed class AutoDispatchService(
     private const decimal MinimumBatteryPercent = 20m;
     private const int MaxAttempts = 3;
 
+    public async Task<bool> TryAssignNextAsync(CancellationToken cancellationToken = default)
+    {
+        using var scope = scopeFactory.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<SmartFleetDbContext>();
+        var now = (clock ?? TimeProvider.System).GetUtcNow().UtcDateTime;
+        var due = await db.TransportTasks.AsNoTracking().Where(t => t.DispatchMode == "AUTO" &&
+            (t.TaskStatus == TransportTaskStatuses.Queued || t.TaskStatus == TransportTaskStatuses.Critical) &&
+            (t.ScheduledTime == null || t.ScheduledTime <= now))
+            .OrderByDescending(t => t.TaskStatus == TransportTaskStatuses.Critical)
+            .ThenByDescending(t => t.PriorityLevel).ThenBy(t => t.ScheduledTime)
+            .ThenBy(t => t.CreatedAt).ThenBy(t => t.TaskId).Select(t => t.TaskId).ToListAsync(cancellationToken);
+        foreach (var id in due)
+            if (await TryAssignAsync(id, cancellationToken)) return true;
+        return false;
+    }
+
     public async Task<bool> TryAssignAsync(
         long taskId,
         CancellationToken cancellationToken = default)
@@ -71,8 +87,7 @@ public sealed class AutoDispatchService(
                         cancellationToken);
 
                 if (task is null ||
-                    task.TaskStatus !=
-                        TransportTaskStatuses.Queued)
+                    task.TaskStatus is not (TransportTaskStatuses.Queued or TransportTaskStatuses.Critical))
                 {
                     logger.LogInformation(
                         "AUTO DISPATCH skipped Task {TaskId}: " +
@@ -91,6 +106,8 @@ public sealed class AutoDispatchService(
 
                     return false;
                 }
+                if (!await TaskLocationPolicy.IsValidAsync(db, taskId, cancellationToken)) return false;
+                if (configuration.GetValue<bool>("DemoRoute:Enabled") && !await TaskLocationPolicy.HasVerificationQrAsync(db, taskId, cancellationToken)) return false;
 
                 if (task.DispatchMode != "AUTO" || await db.TaskInterventions.AnyAsync(c =>
                     c.TaskId == taskId && (c.Paused || c.State != "NORMAL"), cancellationToken))
@@ -151,13 +168,14 @@ public sealed class AutoDispatchService(
                 // STEP 3: FIND THE BEST ELIGIBLE ROBOT
                 // ======================================
 
-                var robot = await db.Robots
-                    .Where(r =>
+                var requiredType = DispatchRobotTypePolicy.RequiredType(configuration);
+                var candidates = await db.Robots
+                    .Where(r => !db.StationBerths.Any(b => b.RobotId == r.RobotId) &&
                         // Same warehouse
                         r.WarehouseId == task.WarehouseId &&
 
                         // Physical and enabled robot
-                        r.RobotType == "PHYSICAL" &&
+                        r.RobotType == requiredType &&
                         r.IsActive &&
 
                         // Robot must be online and free
@@ -198,12 +216,18 @@ public sealed class AutoDispatchService(
                             i.RobotId == r.RobotId &&
                             !i.IsResolved &&
                             (
-                                i.Severity == "HIGH" ||
+                                i.Severity == "ERROR" || i.Severity == "FATAL" || i.Severity == "HIGH" ||
                                 i.Severity == "CRITICAL"
                             )))
                     .OrderByDescending(r => r.BatteryPercent)
                     .ThenBy(r => r.RobotId)
-                    .FirstOrDefaultAsync(cancellationToken);
+                    .ToListAsync(cancellationToken);
+
+                var routes = configuration.GetValue<bool>("DemoRoute:Enabled")
+                    ? scope.ServiceProvider.GetService<QrDemoRouteService>() : null;
+                if (routes != null && await TaskLocationPolicy.SynchronizeRouteAsync(db, taskId, routes, cancellationToken) != null) return false;
+                var robot = candidates.FirstOrDefault(r => !configuration.GetValue<bool>("DemoRoute:Enabled") ||
+                    (routes != null && routes.CanDispatchTask(taskId, r.RobotCode, out _, task.WarehouseId)));
 
                 if (robot is null)
                 {
@@ -377,6 +401,12 @@ public sealed class AutoDispatchService(
                         pattern = "CIRCLE"
                     });
 
+                if (routes != null)
+                {
+                    try { payload = await MissionExecutionService.PrepareAsync(db, routes, assignment, cancellationToken); }
+                    catch (InvalidOperationException ex)
+                    { logger.LogWarning("Task {TaskId} route/verification setup is not ready: {Reason}", taskId, ex.Message); return false; }
+                }
                 db.RobotCommandOutbox.Add(
                     new RobotCommandOutbox
                     {

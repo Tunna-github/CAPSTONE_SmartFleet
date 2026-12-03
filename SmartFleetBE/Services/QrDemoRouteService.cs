@@ -5,8 +5,8 @@ using SmartFleetBE.Navigation;
 
 namespace SmartFleetBE.Services;
 
-// Testing-only route planning. No PostgreSQL schema changes. One Backend process.
-// The existing navigation map is the ONE source of QR nodes and connections.
+// Route planning/localization cache for the Development Webots adapter.
+// MissionExecutionService persists frozen routes and progress; the saved map supplies topology.
 public sealed class QrDemoRouteService
 {
     public sealed class TaskQrSelection
@@ -34,6 +34,12 @@ public sealed class QrDemoRouteService
         public long MissionId { get; set; }
         public int ArucoId { get; set; }
         public int WaypointIndex { get; set; }
+        public int? MapRevision { get; set; }
+        public double? HeadingDeg { get; set; }
+        public string? LocalizationSource { get; set; }
+        public double? ReprojectionErrorPx { get; set; }
+        public int StableFrames { get; set; }
+        public bool RobotStopped { get; set; }
     }
 
     public sealed class MissionView
@@ -76,21 +82,26 @@ public sealed class QrDemoRouteService
     private readonly object _gate = new();
     private readonly NavigationCoordinator _navigation;
     private readonly IConfiguration _configuration;
+    private readonly SimulationScene? _scene;
     private readonly ILogger<QrDemoRouteService> _logger;
     private readonly string _statePath;
     private readonly StoreDocument _store;
     private readonly Dictionary<long, MissionView> _missions = [];
     private readonly Dictionary<long, string> _publishedPayloads = [];
     private readonly HashSet<string> _freshRobotPositions = new(StringComparer.OrdinalIgnoreCase);
+    public sealed record RobotLocalization(int ArucoId, double HeadingDeg, int MapRevision,
+        string Source, DateTime ReceivedAtUtc);
+    private readonly Dictionary<string, RobotLocalization> _localizations = new(StringComparer.OrdinalIgnoreCase);
 
     public QrDemoRouteService(
         NavigationCoordinator navigation,
         IWebHostEnvironment environment,
         IConfiguration configuration,
-        ILogger<QrDemoRouteService> logger)
+        ILogger<QrDemoRouteService> logger, SimulationScene? scene = null)
     {
         _navigation = navigation;
         _configuration = configuration;
+        _scene = scene;
         _logger = logger;
         _statePath = Path.Combine(environment.ContentRootPath, "App_Data", "qr-demo-state.json");
         _store = File.Exists(_statePath)
@@ -99,6 +110,7 @@ public sealed class QrDemoRouteService
             : new StoreDocument();
         _store.TaskRoutes ??= [];
         _store.RobotPositions ??= [];
+        foreach (var (code, qr) in _store.RobotPositions) _navigation.RecordCameraCheckpoint(code, qr);
     }
 
     private void SaveLocked()
@@ -111,9 +123,86 @@ public sealed class QrDemoRouteService
 
     public IReadOnlyDictionary<string, int> GetRobotPositions()
     {
+        var revision = _navigation.GetMap().Revision;
         lock (_gate) return _store.RobotPositions
-            .Where(p => _freshRobotPositions.Contains(p.Key))
+            .Where(p => _freshRobotPositions.Contains(p.Key) && _localizations.TryGetValue(p.Key, out var pose) &&
+                pose.MapRevision == revision && DateTime.UtcNow - pose.ReceivedAtUtc < TimeSpan.FromSeconds(30))
             .ToDictionary(p => p.Key, p => p.Value, StringComparer.OrdinalIgnoreCase);
+    }
+
+    public IReadOnlyDictionary<string, RobotLocalization> GetRobotLocalizations()
+    {
+        var revision = _navigation.GetMap().Revision;
+        lock (_gate) return _localizations.Where(p => p.Value.MapRevision == revision &&
+            DateTime.UtcNow - p.Value.ReceivedAtUtc < TimeSpan.FromSeconds(30))
+            .ToDictionary(p => p.Key, p => p.Value, StringComparer.OrdinalIgnoreCase);
+    }
+
+    public bool HasFreshLocalization(string code) => GetRobotLocalizations().ContainsKey(code);
+    public int CurrentMapRevision => _navigation.GetMap().Revision;
+
+    public void RestoreMission(MissionView snapshot, string payload)
+    {
+        lock (_gate) { _missions[snapshot.MissionId] = snapshot; _publishedPayloads[snapshot.MissionId] = payload; }
+    }
+    public void ForgetMission(long missionId)
+    {
+        lock (_gate) { _missions.Remove(missionId); _publishedPayloads.Remove(missionId); }
+    }
+    public void RecordCameraProgress(string code, int arucoId, double? heading, int revision)
+    {
+        if (heading is not { } yaw || !double.IsFinite(yaw) || yaw is < -180 or > 180) return;
+        lock (_gate)
+        {
+            _store.RobotPositions[code] = arucoId; _freshRobotPositions.Add(code);
+            _localizations[code] = new(arucoId, yaw, revision, "ARUCO_IMU", DateTime.UtcNow);
+            SaveLocked();
+            _navigation.RecordCameraCheckpoint(code, arucoId);
+        }
+    }
+
+    public object GetLocalizationMap()
+    {
+        var map = _navigation.GetMap();
+        return new { protocolVersion = 1, mapRevision = map.Revision, frame = "MAP_N_W_UP",
+            markers = map.Cells.SelectMany((row, r) => row.Select((cell, c) => new { cell, r, c }))
+                .Where(p => p.cell.Type == "qr" && p.cell.ArucoId.HasValue)
+                .Select(p => new { arucoId = p.cell.ArucoId, row = p.r, col = p.c,
+                    markerYawDeg = p.cell.MarkerYawDeg, markerSizeM = p.cell.MarkerSizeM }).ToArray() };
+    }
+
+    public bool SupportsWarehouse(int warehouseId) => !_navigation.WarehouseId.HasValue || _navigation.WarehouseId == warehouseId;
+
+    public bool CanDispatchTask(long taskId, string code, out string reason, int? warehouseId = null)
+    {
+        if (warehouseId.HasValue && !SupportsWarehouse(warehouseId.Value))
+        { reason = "Task/robot warehouse does not match the configured navigation map warehouse."; return false; }
+        reason = "Robot needs a fresh camera/IMU localization on the current map.";
+        var map = _navigation.GetMap();
+        if (_configuration.GetValue<bool>("Simulation:Enabled") &&
+            (_scene == null || !_scene.Matches(map)))
+        { reason = "Simulation world and saved QR map do not match. Recommission before dispatch."; return false; }
+        if (!HasFreshLocalization(code)) return false;
+        var nodes = ReadNodes(map);
+        lock (_gate)
+        {
+            if (!_store.TaskRoutes.TryGetValue(taskId, out var selection))
+            { reason = "Configure this task's pickup and delivery QR before assignment."; return false; }
+            try
+            {
+                var start = _localizations[code].ArucoId;
+                var pickupRoute = FindPath(map, nodes, start, selection.PickupArUcoId, robotCode: code);
+                var deliveryRoute = FindPath(map, nodes, selection.PickupArUcoId, selection.DeliveryArUcoId, robotCode: code);
+                if (pickupRoute.Concat(deliveryRoute).Distinct().Any(id =>
+                    map.Cells[nodes[id].Row][nodes[id].Col].MarkerYawDeg == null ||
+                    map.Cells[nodes[id].Row][nodes[id].Col].MarkerSizeM == null))
+                { reason = "Commission every QR marker on this route before assignment."; return false; }
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or KeyNotFoundException)
+            { reason = "No free QR route: another robot occupies a checkpoint/corridor, or the map is disconnected."; return false; }
+        }
+        reason = "";
+        return true;
     }
 
     public IReadOnlyList<MissionView> GetMissions()
@@ -134,7 +223,7 @@ public sealed class QrDemoRouteService
             : null;
     }
 
-    public void ConfigureTask(long taskId, int pickupId, int deliveryId)
+    public void ValidateTaskSelection(int pickupId, int deliveryId)
     {
         var map = _navigation.GetMap();
         var nodes = ReadNodes(map);
@@ -142,14 +231,29 @@ public sealed class QrDemoRouteService
             throw new ArgumentException("Pickup and delivery must be existing QR ArUco IDs in the saved Backend map.");
         if (pickupId == deliveryId)
             throw new ArgumentException("Pickup and delivery QR markers must differ.");
+        if (map.Cells[nodes[pickupId].Row][nodes[pickupId].Col].IsIntersection ||
+            map.Cells[nodes[deliveryId].Row][nodes[deliveryId].Col].IsIntersection)
+            throw new ArgumentException("Pickup/delivery stations must be outside reserved intersections.");
+    }
+
+    public void ConfigureTask(long taskId, int pickupId, int deliveryId)
+    {
+        ValidateTaskSelection(pickupId, deliveryId);
         lock (_gate)
         {
+            _store.TaskRoutes.TryGetValue(taskId, out var previous);
             _store.TaskRoutes[taskId] = new TaskQrSelection
             {
                 PickupArUcoId = pickupId,
                 DeliveryArUcoId = deliveryId
             };
-            SaveLocked();
+            try { SaveLocked(); }
+            catch
+            {
+                if (previous == null) _store.TaskRoutes.Remove(taskId);
+                else _store.TaskRoutes[taskId] = previous;
+                throw;
+            }
         }
     }
 
@@ -193,6 +297,40 @@ public sealed class QrDemoRouteService
         };
     }
 
+    public sealed record MapReadiness(int MapRevision, int QrNodeCount, int CorridorCount,
+        bool ReadyForRouting, IReadOnlyList<string> Issues);
+
+    public MapReadiness GetMapReadiness()
+    {
+        var map = _navigation.GetMap();
+        var nodes = ReadNodes(map);
+        var edges = TraversableQrLinks(map, nodes);
+        var issues = new List<string>();
+        if (nodes.Count < 2)
+            issues.Add("Add at least two QR markers with physical ArUco IDs before assigning QR tasks.");
+        if (map.Cells.SelectMany(row => row).Any(c => c.Type == "qr" &&
+                (c.MarkerYawDeg == null || c.MarkerSizeM == null)))
+            issues.Add("Commission each QR marker's rotation and physical size for automatic heading localization.");
+        var byLabel = nodes.Values.ToDictionary(n => n.Label, StringComparer.OrdinalIgnoreCase);
+        foreach (var link in map.Links)
+            if (byLabel.TryGetValue(link[0], out var a) && byLabel.TryGetValue(link[1], out var b) && !AxisAligned(a, b))
+                issues.Add($"QR corridor {a.Label} to {b.Label} must be horizontal or vertical.");
+        if (nodes.Count > 1)
+        {
+            var visited = new HashSet<int> { nodes.Keys.First() };
+            var queue = new Queue<int>(visited);
+            while (queue.TryDequeue(out var id))
+                foreach (var (a, b) in edges)
+                {
+                    var neighbor = a.Id == id ? b.Id : b.Id == id ? a.Id : -1;
+                    if (neighbor >= 0 && visited.Add(neighbor)) queue.Enqueue(neighbor);
+                }
+            if (visited.Count != nodes.Count)
+                issues.Add("QR markers are disconnected. Link the QR corridors so routes can reach every marker.");
+        }
+        return new(map.Revision, nodes.Count, edges.Count, issues.Count == 0, issues);
+    }
+
     public string BuildMqttCommand(TaskAssignment assignment)
     {
         long missionId = assignment.Mission?.MissionId
@@ -200,6 +338,8 @@ public sealed class QrDemoRouteService
         lock (_gate)
             if (_publishedPayloads.TryGetValue(missionId, out var cached))
                 return cached; // MQTT retries must not reset waypoint progress.
+        if (!CanDispatchTask(assignment.TaskId, assignment.Robot.RobotCode, out var localizationReason, assignment.Robot.WarehouseId))
+            throw new InvalidOperationException(localizationReason);
         var map = _navigation.GetMap();
         var nodes = ReadNodes(map);
         int pickupId, deliveryId, startId;
@@ -218,12 +358,12 @@ public sealed class QrDemoRouteService
         if (!nodes.ContainsKey(pickupId) || !nodes.ContainsKey(deliveryId))
             throw new InvalidOperationException("Task pickup/delivery QR was deleted from the map.");
 
-        var pickupRoute = FindPath(map, nodes, startId, pickupId);
+        var pickupRoute = FindPath(map, nodes, startId, pickupId, robotCode: assignment.Robot.RobotCode);
         // Preserve arrival direction when optimizing the pickup -> delivery leg.
         var incomingToPickup = pickupRoute.Count > 1
             ? DirectionBetween(nodes[pickupRoute[^2]], nodes[pickupRoute[^1]])
             : null;
-        var deliveryRoute = FindPath(map, nodes, pickupId, deliveryId, incomingToPickup);
+        var deliveryRoute = FindPath(map, nodes, pickupId, deliveryId, incomingToPickup, assignment.Robot.RobotCode);
         var fullIds = pickupRoute.Concat(deliveryRoute.Skip(1)).ToList();
         var pickupIndex = pickupRoute.Count - 1;
         var waypoints = fullIds.Select((id, index) => new QrWaypoint
@@ -258,6 +398,7 @@ public sealed class QrDemoRouteService
             assignmentId = assignment.AssignmentId,
             missionId,
             pattern = "WAYPOINT_ROUTE",
+            verificationRequired = true,
             mapRevision = map.Revision,
             startArUcoId = startId,
             pickupArUcoId = pickupId,
@@ -283,25 +424,37 @@ public sealed class QrDemoRouteService
     public (bool Accepted, string Reason) ReceiveProgress(string robotCode, RouteProgressReport report)
     {
         var map = _navigation.GetMap();
+        if (report.Event == "LOCALIZATION_LOST")
+        {
+            lock (_gate) { _freshRobotPositions.Remove(robotCode); _localizations.Remove(robotCode); }
+            return (true, "Localization invalidated; new camera/IMU READY required.");
+        }
         var qrExists = ReadNodes(map).ContainsKey(report.ArucoId);
-        if (!qrExists) return (false, $"QR{report.ArucoId} does not exist on the saved map");
+        if (!qrExists)
+        {
+            if (report.Event == "READY") lock (_gate) { _freshRobotPositions.Remove(robotCode); _localizations.Remove(robotCode); }
+            return (false, $"QR{report.ArucoId} does not exist on the saved map");
+        }
         lock (_gate)
         {
             if (string.Equals(report.Event, "READY", StringComparison.OrdinalIgnoreCase))
             {
-                // READY is camera-confirmed by Webots. Use the reported QR for
-                // every new mission, even if the previous mission ended at QR7.
-                // Fixed-start validation remains opt-in for legacy demo setups.
-                if (_configuration.GetValue<bool>("DemoRoute:EnforceFixedStartQr"))
+                var cell = map.Cells.SelectMany(row => row).Single(c => c.Type == "qr" && c.ArucoId == report.ArucoId);
+                if (report.MapRevision != map.Revision || report.LocalizationSource != "ARUCO_IMU" ||
+                    report.HeadingDeg is not { } heading || !double.IsFinite(heading) || heading is < -180 or > 180 ||
+                    report.ReprojectionErrorPx is not { } error || !double.IsFinite(error) || error is < 0 or > 2 ||
+                    report.StableFrames < 5 || cell.MarkerYawDeg == null || cell.MarkerSizeM == null)
                 {
-                    var expected = _configuration.GetValue<int>($"DemoRoute:RobotStartQr:{robotCode}", -1);
-                    if (expected >= 0 && expected != report.ArucoId)
-                        return (false, $"Webots QR{report.ArucoId} disagrees with configured expected start QR{expected}");
+                    _freshRobotPositions.Remove(robotCode);
+                    _localizations.Remove(robotCode);
+                    return (false, "Valid camera/IMU heading, commissioned marker and current map revision are required.");
                 }
                 _store.RobotPositions[robotCode] = report.ArucoId;
                 _freshRobotPositions.Add(robotCode);
+                _localizations[robotCode] = new(report.ArucoId, heading, map.Revision, "ARUCO_IMU", DateTime.UtcNow);
+                _navigation.RecordCameraCheckpoint(robotCode, report.ArucoId);
                 SaveLocked();
-                return (true, "Webots start QR recorded");
+                return (true, "Webots QR and camera/IMU heading recorded");
             }
             if (!string.Equals(report.Event, "WAYPOINT_REACHED", StringComparison.OrdinalIgnoreCase))
                 return (false, "Unsupported QR progress event");
@@ -323,6 +476,7 @@ public sealed class QrDemoRouteService
                 mission.PickupReached |= report.WaypointIndex == mission.PickupWaypointIndex;
                 mission.DeliveryReached |= report.WaypointIndex == mission.Waypoints.Count - 1;
                 _store.RobotPositions[robotCode] = report.ArucoId;
+                _navigation.RecordCameraCheckpoint(robotCode, report.ArucoId);
                 SaveLocked();
             }
             return (true, mission.DeliveryReached ? "DELIVERY_REACHED" :
@@ -330,13 +484,20 @@ public sealed class QrDemoRouteService
         }
     }
 
-    public object BuildHomeRoute(int start, int home)
+    public object BuildHomeRoute(int start, int home, string? robotCode = null)
     {
         var map = _navigation.GetMap();
         var nodes = ReadNodes(map);
         if (!nodes.ContainsKey(start) || !nodes.ContainsKey(home))
             throw new InvalidOperationException("Unknown home/current QR.");
-        var ids = FindPath(map, nodes, start, home);
+        var ids = FindPath(map, nodes, start, home, robotCode: robotCode);
+        if (ids.Any(id => map.Cells[nodes[id].Row][nodes[id].Col].MarkerYawDeg == null ||
+                map.Cells[nodes[id].Row][nodes[id].Col].MarkerSizeM == null) ||
+            map.Cells[nodes[start].Row][nodes[start].Col].IsIntersection || map.Cells[nodes[home].Row][nodes[home].Col].IsIntersection)
+            throw new InvalidOperationException("Home route requires commissioned markers and start/end outside intersections.");
+        if (robotCode != null && _configuration.GetValue<bool>("Navigation:Enabled") &&
+            !_navigation.PrepareUnreservedReturnHome(robotCode))
+            throw new InvalidOperationException("Active intersection ownership requires physical recovery before returning home.");
         return new { startArUcoId = start, homeArUcoId = home, mapRevision = map.Revision,
             waypoints = ids.Select((id, i) => new QrWaypoint { ArucoId = id,
                 Row = nodes[id].Row, Col = nodes[id].Col,
@@ -415,8 +576,11 @@ public sealed class QrDemoRouteService
         Dictionary<int, Node> nodes,
         int start,
         int goal,
-        string? initialHeading = null)
+        string? initialHeading = null, string? robotCode = null)
     {
+        var blocked = _navigation.GetBlockedQrIds(robotCode);
+        if (blocked.Contains(start) || blocked.Contains(goal))
+            throw new InvalidOperationException("Start or destination QR is occupied by another robot.");
         if (start == goal) return [start];
 
         var graph = nodes.Keys.ToDictionary(id => id, _ => new List<int>());
@@ -516,6 +680,7 @@ public sealed class QrDemoRouteService
 
             foreach (var next in graph[state.Node])
             {
+                if (blocked.Contains(next)) continue;
                 // Physical-clearance safety lock: do not plan INTO this QR.
                 if (traffic.TryGetValue(next, out var intersection) &&
                     intersection.BlockedPendingPhysicalClearance)
