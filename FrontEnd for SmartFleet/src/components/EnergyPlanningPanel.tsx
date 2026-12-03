@@ -20,7 +20,7 @@ const fields: [keyof Profile, string, number, number][] = [
   ["reservePercent", "Battery reserve (%)", 20, 95], ["safetyFactor", "Consumption safety factor", 1, 5],
 ];
 
-export default function EnergyPlanningPanel() {
+export default function EnergyPlanningPanel({ collapsible = false }: { collapsible?: boolean }) {
   const { role } = useAuth(); const manage = role === "admin" || role === "maintenance";
   const [robots, setRobots] = useState<EnergyRobot[]>([]);
   const [enabled, setEnabled] = useState(false);
@@ -59,8 +59,8 @@ export default function EnergyPlanningPanel() {
     } catch (e) { setError((e as { response?: { data?: { message?: string } } }).response?.data?.message || "Recharge request failed. Retry with the same values."); }
     finally { setBusy(false); }
   }
-  return <section className="sf-card p-5 my-4" aria-label="Battery and energy planning">
-    <h2 className="text-lg font-bold">Battery &amp; energy planning</h2>
+  const content = <section className={collapsible ? "p-4" : "sf-card p-5 my-4"} aria-label="Battery and energy planning">
+    {!collapsible && <h2 className="text-lg font-bold">Battery &amp; energy planning</h2>}
     <p className="sf-muted text-sm my-2">Simulated battery drains with wheel travel and simulation time. Physical battery comes from actual robot telemetry. Maintenance handles manual charging; a warning never moves a robot or releases its load.</p>
     {message && <p role="status" className="sf-notice">{message}</p>}{error && <p role="alert" className="sf-notice sf-notice-danger">{error}</p>}
     <div className="grid gap-3 md:grid-cols-2">{robots.map(r => <article key={r.robotId} className="rounded-lg border border-[var(--border-subtle)] p-3 text-sm">
@@ -93,4 +93,8 @@ export default function EnergyPlanningPanel() {
       <button className="sf-button sf-button-primary" disabled={busy || !confirmed}>Request simulated recharge</button><button type="button" className="sf-button ml-2" disabled={busy} onClick={() => setCharging(null)}>Cancel</button>
     </form>}
   </section>;
+  return collapsible ? <details className="sf-card admin-fleet-energy">
+    <summary>Battery &amp; energy planning</summary>
+    {content}
+  </details> : content;
 }

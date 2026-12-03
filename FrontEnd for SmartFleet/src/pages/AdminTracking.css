@@ -1,0 +1,90 @@
+.admin-tracking {
+    container-type: inline-size;
+    min-width: 0;
+    gap: 20px;
+}
+
+.admin-tracking-summary {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+}
+
+.admin-tracking-summary > div { padding: 14px 16px; }
+.admin-tracking-summary dt { color: var(--text-secondary); font-size: 12px; font-weight: 500; }
+.admin-tracking-summary dd { display: flex; flex-wrap: wrap; gap: 2px 7px; align-items: baseline; margin-top: 4px; font-size: 25px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.admin-tracking-summary dd span { color: var(--text-muted); font-size: 12px; font-weight: 500; }
+.admin-tracking-summary [data-pending="true"] { border-color: #d9770680; background: color-mix(in srgb, #d97706 9%, var(--surface-1)); }
+
+.admin-tracking .tracking-workspace {
+    flex: none;
+    min-height: 0;
+    align-items: start;
+    grid-template-columns: minmax(0, 1fr);
+}
+
+@container (min-width: 900px) {
+    .admin-tracking .tracking-workspace { grid-template-columns: minmax(0, 1fr) minmax(310px, 0.48fr); }
+}
+
+.admin-tracking .tracking-stage { min-height: 0; }
+.admin-tracking .tracking-toolbar { padding: 12px 16px; }
+.admin-tracking .tracking-toolbar h2 { flex: 1 1 120px; font-size: 16px; font-weight: 600; }
+.admin-tracking .tracking-toolbar .sf-segmented button { min-height: 38px; }
+.admin-tracking .tracking-viewport { min-height: 0; background: var(--surface-1); }
+.admin-tracking .tracking-view { position: static; }
+.admin-tracking .tracking-view-3d { height: clamp(320px, 47vh, 520px); }
+.admin-tracking .fleet-map-canvas { flex: none; height: clamp(280px, 39vh, 500px); }
+.admin-tracking-map-empty { height: 100%; display: grid; place-items: center; padding: 16px; font-size: 13px; background: var(--surface-3); }
+.admin-tracking .tracking-placeholder p { margin-bottom: 0; }
+
+.admin-tracking-legend {
+    border-top: 1px solid var(--border-subtle);
+    color: var(--text-secondary);
+    font-size: 12px;
+}
+
+.admin-tracking-legend summary { padding: 10px 14px; cursor: pointer; }
+.admin-tracking #tracking-handover { scroll-margin-top: 16px; }
+.admin-tracking .operations-panel-body { overflow: visible; }
+.admin-tracking .operations-panel-footer { font-size: 12px; }
+.admin-tracking .mission-route-details > summary { cursor: pointer; padding-bottom: 8px; }
+.admin-tracking > .sf-card { flex-shrink: 0; margin-block: 0; }
+
+.admin-tracking-section-heading, .admin-tracking-pagination, .admin-tracking-selection {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 12px 16px;
+}
+
+.admin-tracking-section-heading h2 { font-size: 16px; font-weight: 600; }
+.admin-tracking-filters { display: flex; flex: 0 1 385px; gap: 8px; }
+.admin-tracking-filters input { min-width: 0; }
+.admin-tracking-filters select { width: auto; max-width: 100%; }
+.admin-tracking-selection { justify-content: flex-start; background: var(--surface-2); font-size: 13px; }
+.admin-tracking-selection a { color: var(--primary); text-decoration: underline; }
+.admin-tracking-selection button { margin-left: auto; }
+
+.admin-tracking-table { overflow-x: auto; outline-offset: -2px; }
+.admin-tracking-table table { width: 100%; text-align: left; font-size: 13px; }
+.admin-tracking-table thead { color: var(--text-secondary); background: var(--surface-3); font-size: 12px; }
+.admin-tracking-table th, .admin-tracking-table td { padding: 10px 16px; }
+.admin-tracking-table tbody tr { border-bottom: 1px solid var(--border-subtle); }
+.admin-tracking-table tbody tr[data-selected="true"] { background: color-mix(in srgb, var(--primary) 9%, var(--surface-1)); }
+.admin-tracking-table tbody td { white-space: nowrap; }
+.admin-tracking-robot { min-height: 40px; text-align: left; color: var(--primary); font-weight: 700; }
+.admin-tracking-robot:hover { text-decoration: underline; }
+.admin-tracking-robot span { display: block; font-weight: 400; font-size: 11px; }
+.admin-tracking-pagination { color: var(--text-muted); font-size: 12px; }
+
+@container (max-width: 440px) {
+    .admin-tracking-summary { gap: 6px; }
+    .admin-tracking-summary > div { padding: 10px 8px; }
+    .admin-tracking-summary dd { font-size: 20px; }
+    .admin-tracking-filters { display: grid; }
+    .admin-tracking .tracking-toolbar .sf-segmented { flex: 1 1 auto; }
+    .admin-tracking .tracking-toolbar .sf-segmented button { flex: 1; padding-inline: 8px; }
+}

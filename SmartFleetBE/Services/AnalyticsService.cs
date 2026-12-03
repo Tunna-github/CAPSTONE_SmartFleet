@@ -85,7 +85,7 @@ public sealed class AnalyticsService(SmartFleetDbContext db, IConfiguration conf
         }).ToList();
         bool Online(Robot r) => r.IsActive && r.ConnectionStatus == "ONLINE" && RobotPresencePolicy.IsFresh(r, now, configuration);
         var maintenanceRobotIds = await maintenanceQuery.Where(m => m.MaintenanceStatus == "SCHEDULED" || m.MaintenanceStatus == "IN_PROGRESS").Select(m => m.RobotId).Distinct().ToListAsync(ct);
-        var incidentRobotIds = await db.RobotIncidents.Where(i => ids.Contains(i.RobotId) && !i.IsResolved &&
+         var incidentRobotIds = await db.RobotIncidents.Where(i => ids.Contains(i.RobotId) && !i.IsResolved &&
             (i.Severity == "ERROR" || i.Severity == "FATAL" || i.Severity == "HIGH" || i.Severity == "CRITICAL"))
             .Select(i => i.RobotId).Distinct().ToListAsync(ct);
         var reservedRobotIds = await db.StationBerths.Where(b => ids.Contains(b.RobotId)).Select(b => b.RobotId).ToListAsync(ct);

@@ -1,6 +1,9 @@
+using System.Security.Claims;
 using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
@@ -289,6 +292,29 @@ public sealed class MissionVerificationTests
         var view = JsonSerializer.SerializeToElement(await f.Service().ViewAsync(2, default));
         Assert.Equal("QR2", view.GetProperty("PickupVerificationCode").GetString());
         Assert.Equal("QR7", view.GetProperty("DeliveryVerificationCode").GetString());
+    }
+
+    [Fact]
+    public async Task CancelledMissionListReturnsClientClosedRequestAndCanBeRetried()
+    {
+        using var fixture = new Fixture();
+        var controller = new MissionsController(fixture.Service(), null!, fixture.Db,
+            NullLogger<MissionsController>.Instance)
+        {
+            ControllerContext = new ControllerContext
+            {
+                HttpContext = new DefaultHttpContext
+                {
+                    User = new ClaimsPrincipal(new ClaimsIdentity(
+                        [new Claim(ClaimTypes.NameIdentifier, "1")]))
+                }
+            }
+        };
+        var cancelled = await controller.List(new CancellationToken(canceled: true));
+        Assert.Equal(StatusCodes.Status499ClientClosedRequest, Assert.IsType<StatusCodeResult>(cancelled).StatusCode);
+
+        var result = Assert.IsType<OkObjectResult>(await controller.List(CancellationToken.None));
+        Assert.Single(Assert.IsAssignableFrom<IReadOnlyList<object>>(result.Value));
     }
 
     [Fact]

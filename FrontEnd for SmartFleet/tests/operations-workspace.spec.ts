@@ -1,7 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 
-async function setup(page: Page, role = "Warehouse Operator") {
-    const user = { userId: 1, fullName: "Warehouse Operator", roles: [role] };
+async function setup(page: Page, role = "Warehouse Operator", beforeNavigate?: () => Promise<void>) {
+    const user = { userId: 1, fullName: role, roles: [role] };
     await page.addInitScript(user => {
         localStorage.setItem("smartfleet_access_token", "test-only");
         localStorage.setItem("smartfleet_user", JSON.stringify(user));
@@ -12,11 +12,14 @@ async function setup(page: Page, role = "Warehouse Operator") {
         pickupVerified: false, deliveryVerified: false, packageRequired: true, pickupVerificationCode: "P1", deliveryVerificationCode: "D1", maxQrAttempts: 3,
         pickupQrAttempts: 0, deliveryQrAttempts: 0, held: false, stationPresenceFresh: true, canVerifyPickup: true, canVerifyDelivery: true, attempts: [], verifications: [],
         waypoints: [0, 2, 7].map((arucoId, i) => ({ arucoId, row: 2, col: i + 2, stage: i === 1 ? "PICKUP" : "DELIVERY" })) };
-    const state = { failRead: false, loseResponse: false, sessionRequests: 0, posts: [] as any[] };
+    const state = { failRead: false, failScene: false, failFleet: false, loseResponse: false, sessionRequests: 0, posts: [] as any[] };
+    const robots = ["R01", "R02"].map((robotCode, i) => ({ robotId: i + 1, robotCode, model: i ? "JetRacer" : "TurtleBot3",
+        batteryPercent: 85, operationalStatus: i ? "AVAILABLE" : "BUSY", connectionStatus: "ONLINE", openIncidents: [] }));
     await page.route("https://localhost:7166/**", async route => {
         const req = route.request(), path = new URL(req.url()).pathname;
         if (path.endsWith("/users/me")) return route.fulfill({ json: user });
-        if (path === "/api/v1/simulation") return route.fulfill({ json: { enabled: true, mapCompatible: true, streamReady: true } });
+        if (path === "/api/v1/notifications/inbox") return route.fulfill({ json: { items: [], unreadCount: 0 } });
+        if (path === "/api/v1/simulation") return route.fulfill({ status: state.failScene ? 503 : 200, json: { enabled: true, mapCompatible: true, streamReady: true } });
         if (path.endsWith("/simulation/session")) { state.sessionRequests++; return route.fulfill({ json: { viewerPath: "/simulation-viewer.html" } }); }
         if (path === "/api/v1/missions") return route.fulfill({ status: state.failRead ? 503 : 200, json: state.failRead ? { message: "Mission state unavailable" } : [mission] });
         if (path.endsWith("/verifications")) {
@@ -35,12 +38,13 @@ async function setup(page: Page, role = "Warehouse Operator") {
                 const point = mission.waypoints.find(w => w.row === row && w.col === col);
                 return point ? { type: "qr", arucoId: point.arucoId, label: `QR${point.arucoId}` } : { type: "floor" };
             })), links: [] } });
-        if (path === "/api/v1/robots") return route.fulfill({ json: ["R01", "R02"].map((robotCode, i) => ({ robotId: i + 1, robotCode, batteryPercent: 85, operationalStatus: i ? "AVAILABLE" : "BUSY", connectionStatus: "ONLINE", openIncidents: [] })) });
+        if (path === "/api/v1/robots") return route.fulfill({ status: state.failFleet ? 503 : 200, json: robots });
         return route.fulfill({ json: path.endsWith("/positions") ? { R01: 2 } : path.endsWith("/simulation/poses") ? { mapRevision: 5, poses: [], serverTimeUtc: new Date().toISOString() } : [] });
     });
     await page.route("**/simulation-viewer.html?*", route => route.fulfill({ contentType: "text/html", body: '<body style="background:#142b3b;color:white">Test world<canvas width="600" height="400"></canvas><script>parent.postMessage({type:"smartfleet-simulation-ready"},location.origin)</script>' }));
+    await beforeNavigate?.();
     await page.goto("/simulation");
-    return { mission, state };
+    return { mission, state, robots };
 }
 
 test("3D iframe and unfinished handover survive view switches and internal navigation", async ({ page }) => {
@@ -139,6 +143,102 @@ for (const role of ["Administrator", "Maintenance Technician"]) test(`${role} tr
     await expect(page.getByText("Waiting for Warehouse Operator to verify pickup.")).toBeVisible();
     await expect(page.getByRole("form", { name: "PICKUP verification" })).toHaveCount(0);
     expect(state.posts).toHaveLength(0);
+});
+
+test("Admin starts with 2D tracking and can find a robot's handover from the fleet table", async ({ page }, info) => {
+    await page.setViewportSize({ width: 1440, height: 960 });
+    const { state, robots } = await setup(page, "Administrator");
+    for (const i of [3, 4, 5, 6, 7, 8, 9, 10]) robots.push({ ...robots[1], robotId: i, robotCode: `R${String(i).padStart(2, "0")}` });
+    await page.reload();
+    await expect(page.getByRole("button", { name: "Fleet map 2D", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator("[data-robot-code=R01]")).toBeVisible();
+    const handover = page.getByRole("complementary", { name: "Mission operations" });
+    await expect(handover.getByText("Transfer point QR2", { exact: true })).toBeVisible();
+    await expect(handover.getByText("Awaiting confirmation", { exact: true })).toBeVisible();
+    const fleet = page.getByRole("region", { name: "Fleet status", exact: true });
+    await expect(fleet.getByRole("row")).toHaveCount(9);
+    await fleet.getByRole("button", { name: "Next", exact: true }).click();
+    await expect(fleet.getByText("9–10 of 10 robots")).toBeVisible();
+    await fleet.getByRole("searchbox").fill("R02");
+    await expect(fleet.getByText("1 robot", { exact: true })).toBeVisible();
+    await fleet.getByRole("button", { name: /R02 JetRacer/ }).click();
+    await expect(handover.getByText("R02 has no active mission")).toBeVisible();
+    await fleet.getByRole("button", { name: "Clear selection" }).click();
+    await fleet.getByRole("searchbox").fill("");
+    await fleet.getByLabel("Filter by mission").selectOption("transfer");
+    await expect(fleet.getByRole("row")).toHaveCount(2);
+    await expect(fleet.getByText("Pickup pending")).toBeVisible();
+    await page.locator(".tracking-page").evaluate(el => el.scrollTo(0, 0));
+    await page.screenshot({ path: info.outputPath("tracking-admin-desktop.png") });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.getByRole("button", { name: "Collapse navigation", exact: true }).click();
+    await expect.poll(() => page.locator(".tracking-page").evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
+    await page.getByRole("button", { name: "Switch to Light", exact: true }).click();
+    await expect(page.locator("html")).toHaveClass(/light/);
+    await page.screenshot({ path: info.outputPath("tracking-admin-mobile.png"), animations: "disabled" });
+    await page.getByRole("button", { name: "Webots 3D", exact: true }).click();
+    await page.getByRole("button", { name: "Connect 3D", exact: true }).click();
+    await expect(page.getByText("3D connected", { exact: true })).toBeVisible();
+    expect(state.sessionRequests).toBe(1);
+    expect(state.posts).toHaveLength(0);
+});
+
+test("Admin can load fleet status while the 3D status endpoint fails", async ({ page }) => {
+    const { state } = await setup(page, "Administrator");
+    state.failScene = true;
+    await page.reload();
+    await expect(page.getByRole("region", { name: "Fleet status", exact: true }).getByText("TurtleBot3")).toBeVisible();
+    await page.getByRole("button", { name: "Webots 3D", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Connect 3D", exact: true })).toBeDisabled();
+    await expect(page.getByText("3D availability could not be refreshed. Retrying automatically.")).toBeVisible();
+});
+
+test("Admin sees an unavailable robot list when the fleet request fails", async ({ page }) => {
+    const { state } = await setup(page, "Administrator");
+    state.failFleet = true;
+    await page.reload();
+    await expect(page.getByText("Robot list unavailable.", { exact: true })).toBeVisible();
+    await expect(page.getByText("No registered robots.", { exact: true })).toHaveCount(0);
+    await expect(page.getByText("Awaiting confirmation", { exact: true })).toBeVisible();
+});
+
+test("SignalR connection changes leave the pending mission request running", async ({ page }) => {
+    const negotiation = Promise.withResolvers<void>();
+    const missionResponse = Promise.withResolvers<void>();
+    const missionStarted = Promise.withResolvers<void>();
+    const cancelled: string[] = [];
+    page.on("requestfailed", request => {
+        if (request.url().endsWith("/api/v1/missions")) cancelled.push(request.failure()?.errorText ?? "");
+    });
+
+    await setup(page, "Warehouse Operator", async () => {
+        await page.route("**/hubs/robots/negotiate?*", async route => {
+            await negotiation.promise;
+            await route.fulfill({ status: 503, json: {} });
+        });
+        await page.route("**/api/v1/missions", async route => {
+            missionStarted.resolve();
+            await missionResponse.promise;
+            await route.fallback();
+        });
+    });
+    try {
+        await missionStarted.promise;
+        const disconnected = page.waitForEvent("console", {
+            predicate: msg => msg.text().includes("SmartFleet SignalR unavailable; retrying"),
+        });
+        negotiation.resolve();
+        await disconnected;
+        await page.evaluate(() => new Promise<void>(resolve => {
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+        }));
+        missionResponse.resolve();
+        await expect(page.getByRole("form", { name: "PICKUP verification" })).toBeVisible();
+        expect(cancelled).toEqual([]);
+    } finally {
+        negotiation.resolve();
+        missionResponse.resolve();
+    }
 });
 
 test("Holds, stale presence and lost mission reads lock confirmation; unknown robot does not show another robot's transfer", async ({ page }) => {

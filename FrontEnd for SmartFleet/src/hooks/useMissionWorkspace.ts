@@ -50,18 +50,27 @@ export default function useMissionWorkspace(visible: boolean) {
         eventTimer.current = setTimeout(() => { eventTimer.current = null; void reload(); }, 200);
     }, [reload]);
     const realtime = useFleetRealtime(() => {}, () => {}, reload, undefined, eventRefresh, eventRefresh, visible);
+    const connected = realtime === "CONNECTED";
+
     useEffect(() => {
         setUpdatedAt(0);
         if (!visible) return;
         void reload();
-        const polling = window.setInterval(() => { if (!request.current) void reload(); }, realtime === "CONNECTED" ? 10000 : 2000);
         const clock = window.setInterval(() => setNow(Date.now()), 1000);
         return () => {
-            window.clearInterval(polling); window.clearInterval(clock);
+            window.clearInterval(clock);
             generation.current++; request.current?.abort(); request.current = null;
             refreshAgain.current = false;
             if (eventTimer.current) { clearTimeout(eventTimer.current); eventTimer.current = null; }
         };
-    }, [visible, reload, realtime]);
-    return { missions, error, reload, realtime, fresh: visible && updatedAt > 0 && now - updatedAt < (realtime === "CONNECTED" ? 15000 : 6000) };
+    }, [visible, reload]);
+
+    // Connection changes reschedule polling while the current snapshot request finishes.
+    useEffect(() => {
+        if (!visible) return;
+        const polling = window.setInterval(() => { if (!request.current) void reload(); }, connected ? 10000 : 2000);
+        return () => window.clearInterval(polling);
+    }, [visible, reload, connected]);
+
+    return { missions, error, reload, realtime, fresh: visible && updatedAt > 0 && now - updatedAt < (connected ? 15000 : 6000) };
 }

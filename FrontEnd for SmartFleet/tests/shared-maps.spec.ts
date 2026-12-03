@@ -8,6 +8,7 @@ async function setup(page: Page, role = "Administrator") {
   await page.route("https://localhost:7166/**", async route => {
     const req = route.request(), path = new URL(req.url()).pathname;
     if (path.endsWith("/users/me")) return route.fulfill({ json: user });
+    if (path === "/api/v1/notifications/inbox") return route.fulfill({ json: { items: [], unreadCount: 0 } });
     if (path.endsWith("/map-profiles/select")) {
       const body = req.postDataJSON(); state.requests.push(body);
       if (state.reject) return route.fulfill({ status: 409, json: { message: "A robot has an active mission. Finish it first." } });
@@ -29,10 +30,11 @@ async function setup(page: Page, role = "Administrator") {
 }
 async function confirm(page: Page) {
   await page.getByRole("button", { name: "Map 1", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Back up & switch map" })).toBeDisabled();
-  await page.getByRole("textbox", { name: "Reason", exact: true }).fill("Verify classic grid");
-  await page.getByRole("checkbox").check();
-  await page.getByRole("button", { name: "Back up & switch map" }).click();
+  const dialog = page.getByRole("dialog", { name: "Switch to Map 1?" });
+  await expect(dialog.getByRole("button", { name: "Back up & switch map" })).toBeDisabled();
+  await dialog.getByRole("textbox", { name: "Reason", exact: true }).fill("Verify classic grid");
+  await dialog.getByRole("checkbox").check();
+  await dialog.getByRole("button", { name: "Back up & switch map" }).click();
 }
 for (const role of ["Warehouse Operator", "Maintenance Technician"]) test(`${role} cannot switch maps`, async ({ page }) => {
   const state = await setup(page, role); await page.goto("/simulation");
@@ -55,7 +57,7 @@ for (const blocker of ["A robot has an active mission.", "A robot is returning t
 });
 test("Server rejects a safety race without changing maps", async ({ page }) => {
   const state = await setup(page); state.reject = true; await page.goto("/simulation"); await confirm(page);
-  await expect(page.getByRole("alert")).toContainText("active mission"); expect(state.key).toBe("map2");
+  await expect(page.getByRole("dialog", { name: "Switch to Map 1?" }).getByRole("alert")).toContainText("active mission"); expect(state.key).toBe("map2");
   await page.getByRole("button", { name: "Keep current map" }).click(); await expect(page.getByRole("dialog")).toHaveCount(0);
 });
 test("Local mode hides shared map selection", async ({ page }) => {

@@ -371,3 +371,7 @@ html, body, #root {
 .safety-charging { margin-top: 20px; font-size: 13px; }
 .safety-charging > summary { padding: 12px 0; cursor: pointer; }
 @media (max-width: 640px) { .safety-content { padding: 16px; } .safety-header { padding: 18px 16px; } .safety-task { padding: 14px; } }
+
+.admin-map > div { height: auto; }
+.admin-map [aria-label="Map view controls"] + div { flex: none; height: clamp(320px, 44vh, 560px); }
+.admin-overview section[aria-label="Operational summary"] .grid > div { background: var(--surface-1) !important; border-top: 2px solid var(--primary); }
