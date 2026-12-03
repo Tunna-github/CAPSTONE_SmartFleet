@@ -45,7 +45,13 @@ export function Sidebar({ role, onLogout, isCollapsed, toggleCollapse }: {
         { label: "Robot Registry", path: "/admin/robots", icon: IC.robots },
         { label: "User Management", path: "/admin/users", icon: IC.users },
         { label: "Station Operators", path: "/admin/station-operators", icon: IC.users },
-    ] : [{ label: "Station Operations", path: "/warehouse-stations", icon: IC.maps }];
+    ] : maintenance ? [
+        { label: "Station Operations", path: "/warehouse-stations", icon: IC.maps },
+    ] : [
+        // code warehouse-stations của role operator
+        // Temporarily hidden for operator. Uncomment this entry to restore the menu.
+        // { label: "Station Operations", path: "/warehouse-stations", icon: IC.maps },
+    ];
     const roleLabel = admin ? "Administrator" : maintenance ? "Maintenance Technician" : "Warehouse Operator";
     const go = (path: string) => { navigate(path); if (!isCollapsed && window.matchMedia("(max-width: 640px)").matches) toggleCollapse(); };
     return <>
@@ -56,7 +62,7 @@ export function Sidebar({ role, onLogout, isCollapsed, toggleCollapse }: {
                 {!isCollapsed && <><div className="flex-1"><strong>SmartFleet</strong><span>Warehouse operations</span></div><button aria-label="Collapse navigation" className="sidebar-collapse" onClick={toggleCollapse}>‹</button></>}
             </div>
             <nav className="sidebar-links" aria-label="Workspace navigation">
-                {[{ title: "OPERATIONS", items: operations }, { title: admin ? "ADMINISTRATION" : "WAREHOUSE", items: management }].map(group => <div className="sidebar-group" key={group.title}>
+                {[{ title: "OPERATIONS", items: operations }, { title: admin ? "ADMINISTRATION" : "WAREHOUSE", items: management }].filter(group => group.items.length > 0).map(group => <div className="sidebar-group" key={group.title}>
                     {!isCollapsed && <p className="sf-eyebrow">{group.title}</p>}
                     {group.items.map(item => <button key={item.path} onClick={() => go(item.path)} title={isCollapsed ? item.label : undefined} aria-label={item.label} aria-current={location.pathname === item.path ? "page" : undefined}>
                         <Icon d={item.icon} size={18} />{!isCollapsed && <span>{item.label}</span>}
