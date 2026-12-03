@@ -15,6 +15,7 @@ async function setup(page:Page,role='Administrator',reject=false) {
     await page.route('https://localhost:7166/**',async route=>{
         const req=route.request(),url=new URL(req.url());
         if(url.pathname.endsWith('/users/me'))return route.fulfill({json:user});
+        if(url.pathname==='/api/v1/notifications/inbox')return route.fulfill({json:{items:[],unreadCount:0}});
         if(url.pathname==='/api/v1/robot-registry'&&req.method()==='GET')return route.fulfill({json:{robots:[device],warehouses:[warehouse],simulationRegistrationAllowed:false}});
         if(url.pathname.startsWith('/api/v1/robot-registry')&&req.method()!=='GET'){
             writes.push({url:url.pathname,body:req.postDataJSON()});return route.fulfill({status:reject?409:200,json:reject?{message:'Robot has an active assignment. Resolve it first.'}:{robotId:10}});
@@ -31,7 +32,7 @@ test('Admin registers a device without editable runtime status or battery',async
     const form=page.getByRole('form',{name:'Robot registration editor'});await form.getByLabel('Robot code',{exact:true}).fill('R10');await form.getByLabel('Warehouse',{exact:true}).selectOption('1');await form.getByLabel('MQTT client identifier',{exact:true}).fill('smartfleet-R10');
     await expect(form.locator('input[name="connectionStatus"]')).toHaveCount(0);await expect(form.locator('input[name="batteryPercent"]')).toHaveCount(0);
     await expect(form.locator('select[name="robotType"] option[value="SIMULATION"]')).toHaveCount(0);
-    await form.getByRole('button',{name:'Save robot',exact:true}).click();await expect(page.getByRole('status')).toContainText('configuration saved');
+    await form.getByRole('button',{name:'Save robot',exact:true}).click();await expect(page.getByRole('status').filter({hasText:'configuration saved'})).toBeVisible();
     expect(writes).toHaveLength(1);expect(writes[0].body).toMatchObject({warehouseId:1,robotCode:'R10',mqttClientIdentifier:'smartfleet-R10',maxPayloadWeightKg:10,registryRevision:0,isActive:true});
     expect(writes[0].body).not.toHaveProperty('connectionStatus');await page.screenshot({path:info.outputPath('robot-registry.png'),fullPage:true});
 });

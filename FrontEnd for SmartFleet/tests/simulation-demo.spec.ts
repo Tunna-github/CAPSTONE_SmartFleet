@@ -12,6 +12,7 @@ async function setup(page: Page, role = "Administrator") {
   await page.route("https://localhost:7166/**", async route => {
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith("/users/me")) return route.fulfill({ json: user });
+    if (path === "/api/v1/notifications/inbox") return route.fulfill({ json: { items: [], unreadCount: 0 } });
     if (path.endsWith("/simulation/demo-layout")) {
       if (route.request().method() === "POST") {
         const body = route.request().postDataJSON(); requests.push(body);

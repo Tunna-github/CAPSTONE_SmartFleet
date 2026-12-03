@@ -15,6 +15,8 @@ public sealed class AnalyticsController(AnalyticsService service, SmartFleetDbCo
     {
         try { return Ok(await service.Read(from, to, warehouseId, robotId, ct)); }
         catch (ArgumentException e) { return BadRequest(new { message = e.Message }); }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        { return StatusCode(StatusCodes.Status499ClientClosedRequest); }
     }
     [HttpGet("export/{format}")]
     public async Task<IActionResult> Export(string format, DateOnly? from, DateOnly? to, int? warehouseId, int? robotId, CancellationToken ct)
@@ -29,6 +31,9 @@ public sealed class AnalyticsController(AnalyticsService service, SmartFleetDbCo
             await db.SaveChangesAsync(ct);
             return File(bytes, format == "xlsx" ? "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" : "application/pdf",
                 $"smartfleet-{report.Window.From:yyyy-MM-dd}-{report.Window.To:yyyy-MM-dd}.{format}");
-        } catch (ArgumentException e) { return BadRequest(new { message = e.Message }); }
+        }
+        catch (ArgumentException e) { return BadRequest(new { message = e.Message }); }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        { return StatusCode(StatusCodes.Status499ClientClosedRequest); }
     }
 }

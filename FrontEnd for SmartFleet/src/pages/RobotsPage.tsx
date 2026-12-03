@@ -1,5 +1,6 @@
-﻿import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useAuth } from "../context/AuthContext";
+import AdminFleetStatus, { statusChangeBlock, type EditableStatus } from "../components/AdminFleetStatus";
 import EnergyPlanningPanel from "../components/EnergyPlanningPanel";
 import { useFleetRealtime, type RobotBatteryUpdated, type RobotUpdated, type RobotLidarUpdated } from "../hooks/useFleetRealtime";
 import {
@@ -8,8 +9,6 @@ import {
     resolveRobotIncident,
     type RobotInfo,
 } from "../api/modules/robots";
-
-type EditableStatus = "ERROR" | "MAINTENANCE" | "AVAILABLE";
 
 function getDefaultStatus(current: string): EditableStatus {
     if (current === "ERROR") return "MAINTENANCE";
@@ -44,17 +43,28 @@ export function RobotsPage() {
     const [lidarByRobot, setLidarByRobot] = useState<Record<number, RobotLidarUpdated>>({});
     const [nowMs, setNowMs] = useState(Date.now());
     const [loading, setLoading] = useState(true);
+    const [hasSnapshot, setHasSnapshot] = useState(false);
+    const [loadError, setLoadError] = useState("");
     const [pendingAction, setPendingAction] = useState<string | null>(null);
     const [error, setError] = useState("");
     const [message, setMessage] = useState("");
     const [targetByRobot, setTargetByRobot] = useState<Record<number, EditableStatus>>({});
     const [reasonByRobot, setReasonByRobot] = useState<Record<number, string>>({});
     const [noteByIncident, setNoteByIncident] = useState<Record<number, string>>({});
+    const latestLoad = useRef(0);
 
     const loadRobots = useCallback(async () => {
-        const data = await getRobots();
-        setRobots(data);
-        setError("");
+        const request = ++latestLoad.current;
+        try {
+            const data = await getRobots();
+            if (!Array.isArray(data)) throw new Error("Invalid fleet response.");
+            if (request !== latestLoad.current) return;
+            setRobots(data);
+            setHasSnapshot(true);
+            setLoadError("");
+        } catch (err) {
+            if (request === latestLoad.current) setLoadError(getErrorMessage(err));
+        }
     }, []);
 
     // MQTT -> BE -> SignalR -> React state. No GET polling is required.
@@ -101,46 +111,41 @@ export function RobotsPage() {
 
     const realtimeStatus = useFleetRealtime(onBattery, onRobot, loadRobots, onLidar);
 
+    function getLidarReading(robotId: number) {
+        const reading = lidarByRobot[robotId];
+        if (!reading || realtimeStatus !== "CONNECTED") return undefined;
+        const ageMs = nowMs - Date.parse(reading.receivedAt);
+        return ageMs <= 3500 && ageMs >= -1500 ? reading : undefined;
+    }
+
     useEffect(() => {
         let mounted = true;
-        getRobots()
-            .then((data) => {
-                if (mounted) setRobots(data);
-            })
-            .catch((err: unknown) => {
-                if (mounted) setError(getErrorMessage(err));
-            })
-            .finally(() => {
-                if (mounted) setLoading(false);
-            });
+        void loadRobots().finally(() => {
+            if (mounted) setLoading(false);
+        });
         return () => {
             mounted = false;
+            latestLoad.current++;
         };
-    }, []);
+    }, [loadRobots]);
 
     async function refreshRobots() {
         setLoading(true);
         setError("");
         setMessage("");
-        try {
-            await loadRobots();
-        } catch (err) {
-            setError(getErrorMessage(err));
-        } finally {
-            setLoading(false);
-        }
+        await loadRobots();
+        setLoading(false);
     }
 
-    async function submitStatus(robot: RobotInfo) {
-        if (!canManage || pendingAction) return;
+    async function submitStatus(robot: RobotInfo, target: EditableStatus, note: string) {
+        if (!canManage || pendingAction || statusChangeBlock(robot)) return false;
 
         const robotId = robot.robotId;
-        const target = targetByRobot[robotId] ?? getDefaultStatus(robot.operationalStatus);
-        const reason = (reasonByRobot[robotId] ?? "").trim();
+        const reason = note.trim();
 
         if (reason.length < 5 || reason.length > 500) {
             setError("Please provide a reason between 5 and 500 characters.");
-            return;
+            return false;
         }
 
         if (target === "AVAILABLE") {
@@ -148,7 +153,7 @@ export function RobotsPage() {
                 `Confirm ${robot.robotCode} is physically safe, has stopped all missions, ` +
                 "and is ready to receive new tasks?"
             );
-            if (!confirmed) return;
+            if (!confirmed) return false;
         }
 
         setPendingAction(`status-${robotId}`);
@@ -158,21 +163,23 @@ export function RobotsPage() {
             await changeRobotStatus(robotId, target, reason);
             await loadRobots();
             setReasonByRobot((prev) => ({ ...prev, [robotId]: "" }));
-            setMessage(`${robot.robotCode} changed to ${target}.`);
+            setMessage(role === "admin" ? `Operating status updated for ${robot.robotCode}.` : `${robot.robotCode} changed to ${target}.`);
+            return true;
         } catch (err) {
             setError(getErrorMessage(err));
+            return false;
         } finally {
             setPendingAction(null);
         }
     }
 
-    async function submitResolution(robot: RobotInfo, incidentId: number) {
-        if (!canManage || pendingAction) return;
+    async function submitResolution(robot: RobotInfo, incidentId: number, resolutionNote: string) {
+        if (!canManage || pendingAction) return false;
 
-        const note = (noteByIncident[incidentId] ?? "").trim();
+        const note = resolutionNote.trim();
         if (note.length < 5 || note.length > 1000) {
             setError("Resolution note must be between 5 and 1000 characters.");
-            return;
+            return false;
         }
 
         setPendingAction(`incident-${incidentId}`);
@@ -183,12 +190,19 @@ export function RobotsPage() {
             await loadRobots();
             setNoteByIncident((prev) => ({ ...prev, [incidentId]: "" }));
             setMessage(`Incident #${incidentId} was resolved.`);
+            return true;
         } catch (err) {
             setError(getErrorMessage(err));
+            return false;
         } finally {
             setPendingAction(null);
         }
     }
+
+    if (role === "admin") return <AdminFleetStatus robots={robots} hasSnapshot={hasSnapshot} loading={loading} loadError={loadError}
+        realtimeStatus={realtimeStatus} getLidarReading={getLidarReading} pendingAction={pendingAction}
+        error={error} message={message} onRefresh={() => void refreshRobots()}
+        onClearFeedback={() => { setError(""); setMessage(""); }} onStatus={submitStatus} onResolve={submitResolution} />;
 
     return (
         <main
@@ -226,10 +240,10 @@ export function RobotsPage() {
                 <EnergyPlanningPanel />
                 
                 {/* Alerts */}
-                {error && (
+                {(error || loadError) && (
                     <div role="alert" className="flex items-center gap-3 rounded-xl bg-red-500/10 border border-red-500/30 p-4 text-[13px] font-medium text-red-400 shadow-sm animate-in fade-in slide-in-from-top-2">
                         <span className="w-6 h-6 rounded-full bg-red-500/20 flex items-center justify-center shrink-0">!</span>
-                        {error}
+                        {error || loadError}
                     </div>
                 )}
                 {message && (
@@ -239,7 +253,7 @@ export function RobotsPage() {
                     </div>
                 )}
 
-                {!loading && !error && robots.length === 0 && (
+                {!loading && !loadError && robots.length === 0 && (
                     <div className="text-center py-12 rounded-2xl border border-dashed" style={{ borderColor: "var(--border-medium)", background: "var(--surface-2)" }}>
                         <p className="text-[14px]" style={{ color: "var(--text-muted)" }}>No robots found in the database.</p>
                     </div>
@@ -250,18 +264,11 @@ export function RobotsPage() {
                     {robots.map((robot) => {
                         const robotId = robot.robotId;
                         const target = targetByRobot[robotId] ?? getDefaultStatus(robot.operationalStatus);
-                        const blocked =
-                            !robot.isActive ||
-                            robot.hasActiveAssignment ||
-                            robot.operationalStatus === "BUSY" ||
-                            robot.operationalStatus === "CHARGING";
+                        const blocked = Boolean(statusChangeBlock(robot));
                         const disabled = blocked || pendingAction !== null;
                         const color = getStatusColor(robot.operationalStatus);
-                        const lidar = lidarByRobot[robotId];
-                        const lidarFresh = realtimeStatus === "CONNECTED" && lidar &&
-                            nowMs - new Date(lidar.receivedAt).getTime() <= 3500 &&
-                            nowMs >= new Date(lidar.receivedAt).getTime() - 1500;
-                        const lidarStatus = lidarFresh ? lidar.status : "NO DATA";
+                        const lidar = getLidarReading(robotId);
+                        const lidarStatus = lidar?.status ?? "NO DATA";
                         const lidarColor = lidarStatus === "CRITICAL" ? "#ef4444"
                             : lidarStatus === "DETECTED" ? "#f59e0b"
                             : lidarStatus === "CLEAR" ? "#22c55e" : "#94a3b8";
@@ -317,7 +324,7 @@ export function RobotsPage() {
                                     <span className="text-[12px] font-bold font-mono"
                                         style={{ color: lidarColor }}>
                                         {lidarStatus === "NO DATA" ? "NO DATA / STALE"
-                                            : `obstacle: ${lidarStatus}${lidarFresh && lidar.distanceCm !== null
+                                            : `obstacle: ${lidarStatus}${lidar?.distanceCm != null
                                                 ? ` | ${lidar.distanceCm.toFixed(1)} cm` : ""}`}
                                     </span>
                                 </div>
@@ -347,7 +354,7 @@ export function RobotsPage() {
                                                 </select>
                                                 <button
                                                     type="button"
-                                                    onClick={() => void submitStatus(robot)}
+                                                    onClick={() => void submitStatus(robot, target, reasonByRobot[robotId] ?? "")}
                                                     disabled={disabled}
                                                     className="px-5 rounded-lg text-[13px] font-bold transition-all hover:-translate-y-0.5 hover:shadow-md hover:brightness-110 active:scale-95 active:translate-y-0 duration-200 disabled:opacity-40 disabled:hover:translate-y-0 disabled:hover:scale-100 disabled:cursor-not-allowed"
                                                     style={{ background: "linear-gradient(135deg, #22d3ee, #0ea5e9)", color: "#0f172a" }}
@@ -427,7 +434,7 @@ export function RobotsPage() {
                                                                 />
                                                                 <button
                                                                     type="button"
-                                                                    onClick={() => void submitResolution(robot, incident.incidentId)}
+                                                                    onClick={() => void submitResolution(robot, incident.incidentId, noteByIncident[incident.incidentId] ?? "")}
                                                                     disabled={pendingAction !== null || !(noteByIncident[incident.incidentId]?.length >= 5)}
                                                                     className="shrink-0 rounded-lg px-4 py-2 text-[12px] font-bold transition-all hover:-translate-y-0.5 hover:shadow-md hover:brightness-110 active:scale-95 active:translate-y-0 duration-200 disabled:opacity-40 disabled:hover:translate-y-0 disabled:hover:scale-100 disabled:cursor-not-allowed"
                                                                     style={{ background: "rgba(34,197,94,0.15)", color: "#4ade80", border: "1px solid rgba(34,197,94,0.3)" }}

@@ -22,14 +22,16 @@ export function useAnalytics(query:string) {
     useEffect(()=>{
         let disposed=false,running=false;const controller=new AbortController();setReport(null);setError('');
         const load=async()=>{
-            if(running)return;running=true;
+            if(disposed||running)return;running=true;
             try{const {data}=await apiClient.get<AnalyticsReport>(`/api/v1/analytics?${query}`,{signal:controller.signal});
                 if(!data?.fleet||!Array.isArray(data.daily))throw Error('Invalid analytics response');
                 if(!disposed){setReport(data);setError('');}}
             catch(e){if(!disposed)setError((e as Error).message);}finally{running=false;}
         };
-        void load();const interval=window.setInterval(()=>{if(document.visibilityState==='visible')void load();},5000);
-        return()=>{disposed=true;controller.abort();window.clearInterval(interval);};
+        // Let the effect finish mounting before starting a request, including StrictMode's setup/cleanup pass.
+        const initialLoad=window.setTimeout(load,0);
+        const interval=window.setInterval(()=>{if(document.visibilityState==='visible')void load();},5000);
+        return()=>{disposed=true;window.clearTimeout(initialLoad);window.clearInterval(interval);controller.abort();};
     },[query]);
     return {report,error};
 }

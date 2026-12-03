@@ -103,6 +103,7 @@ export function WarehouseGrid({
     onRobotClick,
     focusQrNetwork = false,
     qrOnly = focusQrNetwork,
+    showStationLabels = true,
     catalog: suppliedCatalog,
 }: {
     robots: RobotPos[];
@@ -110,6 +111,7 @@ export function WarehouseGrid({
     onRobotClick?: (robotCode: string) => void;
     focusQrNetwork?: boolean;
     qrOnly?: boolean;
+    showStationLabels?: boolean;
     catalog?: Catalog | null;
     grid?: WarehouseLayout;
     links?: Array<[string, string]>;
@@ -352,11 +354,12 @@ export function WarehouseGrid({
         const station = cell.type === "qr" && cell.arucoId !== undefined ? stationByMarker.get(cell.arucoId) : undefined;
         const transit = directedLinks && cell.type === "qr" && cell.operationalRole === "NAVIGATION" && !cell.isIntersection;
         if (transit) return <g key={`${ri}-${ci}`}><title>{`QR${cell.arucoId} · lane checkpoint (no goods transfer)`}</title><rect x={x+16} y={y+16} width={8} height={8} rx={2} fill={isLight ? "#0e7490" : "#22d3ee"} /><text x={x+20} y={y+12} textAnchor="middle" fontSize={5} fill={isLight ? "#0e7490" : "#67e8f9"}>{cell.arucoId}</text></g>;
-        const annotated = !compactLabels && !!(cell.displayName?.trim() || station || (cell.operationalRole && cell.operationalRole !== "NAVIGATION"));
-        const compactHeading = compactLabels && (cell.operationalRole === "CHARGING" || !!(cell.displayName?.trim() || station?.name));
+        const annotated = showStationLabels && !compactLabels && !!(cell.displayName?.trim() || station || (cell.operationalRole && cell.operationalRole !== "NAVIGATION"));
+        const compactHeading = compactLabels && (cell.operationalRole === "CHARGING" || showStationLabels && !!(cell.displayName?.trim() || station?.name));
+        const checkpointTooltip = !showStationLabels && cell.type === "qr";
         return (
-            <g key={`${ri}-${ci}`} pointerEvents="none">
-                {compactLabels && !(cell.displayName && cell.operationalRole !== "CHARGING") && <title>{[cell.arucoId != null ? `QR${cell.arucoId}` : cell.label,cell.displayName || station?.name,cell.operationalRole,station?.isOccupied ? "Occupied or reserved" : null].filter(Boolean).join(" · ")}</title>}
+            <g key={`${ri}-${ci}`} pointerEvents={checkpointTooltip ? undefined : "none"}>
+                {(checkpointTooltip || compactLabels && !(cell.displayName && cell.operationalRole !== "CHARGING")) && <title>{[cell.arucoId != null ? `QR${cell.arucoId}` : cell.label,cell.displayName || station?.name,cell.operationalRole,station?.isOccupied ? "Occupied or reserved" : null].filter(Boolean).join(" · ")}</title>}
                 <rect x={x} y={y} width={CELL} height={CELL} fill={cell.type === "floor" ? "transparent" : style.fill} stroke={style.stroke} strokeWidth="0.5" />
                 {(cell.type === "station" || cell.type === "qr" || cell.type === "charge") && (
                     <>
@@ -375,7 +378,7 @@ export function WarehouseGrid({
                 )}
             </g>
         );
-    })), [gridWithRoads, cellTypeStyles, qrOnly, stationByMarker,directedLinks,isLight,compactLabels]);
+    })), [gridWithRoads, cellTypeStyles, qrOnly, stationByMarker,directedLinks,isLight,compactLabels,showStationLabels]);
 
     const stationLabels = stations.map(({ r, c, label }) => {
         const cell = grid[r]?.[c];
@@ -521,7 +524,7 @@ export function WarehouseGrid({
                         </g>
                     );
                 }))}
-                {stationLabels}
+                {showStationLabels && stationLabels}
 
             {missionRoutes.filter(route => route.points.length > 1).map(route => <polyline key={`mission-${route.robotId}`}
                 points={route.points.map(p => `${p.x * CELL + CELL / 2},${p.y * CELL + CELL / 2}`).join(" ")}

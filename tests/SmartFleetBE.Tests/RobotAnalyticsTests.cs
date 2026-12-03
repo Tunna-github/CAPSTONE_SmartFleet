@@ -1,12 +1,16 @@
 using System.IO.Compression;
+using System.Security.Claims;
 using System.Text;
 using System.Xml.Linq;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Logging.Abstractions;
+using SmartFleetBE.Controllers;
 using SmartFleetBE.Model;
 using SmartFleetBE.Navigation;
 using SmartFleetBE.Services;
@@ -109,6 +113,31 @@ public sealed class RobotAnalyticsTests
         await Assert.ThrowsAsync<ArgumentException>(()=>f.Analytics.Read(Day,Day,2,1,default,Now));
         var robot=await f.Analytics.Read(Day,Day,1,1,default,Now);Assert.Equal(2,robot.Tasks.Created);Assert.Single(robot.RobotUtilization);Assert.Equal(2,robot.Tasks.CompletedInPeriod);
     }
+    [Fact]
+    public async Task CancelledAnalyticsReadAndExportHandleDisconnectWithoutCreatingAnAudit()
+    {
+        using var fixture = new Fixture();
+        var controller = new AnalyticsController(fixture.Analytics, fixture.Db)
+        {
+            ControllerContext = new ControllerContext
+            {
+                HttpContext = new DefaultHttpContext
+                {
+                    User = new ClaimsPrincipal(new ClaimsIdentity(
+                        [new Claim(ClaimTypes.NameIdentifier, "1")]))
+                }
+            }
+        };
+        var cancelled = new CancellationToken(canceled: true);
+        var read = Assert.IsType<StatusCodeResult>(await controller.Read(Day, Day, null, null, cancelled));
+        var export = Assert.IsType<StatusCodeResult>(await controller.Export("xlsx", Day, Day, null, null, cancelled));
+
+        Assert.Equal(StatusCodes.Status499ClientClosedRequest, read.StatusCode);
+        Assert.Equal(StatusCodes.Status499ClientClosedRequest, export.StatusCode);
+        Assert.Empty(fixture.Db.SystemAuditLogs);
+        Assert.IsType<OkObjectResult>(await controller.Read(Day, Day, null, null, CancellationToken.None));
+    }
+
     [Fact] public void InvalidFutureReversedAndExcessiveDateRangesAreRejected() {
         Assert.Throws<ArgumentException>(()=>AnalyticsService.Window(Day.AddDays(1),Day,null,null,Now));
         Assert.Throws<ArgumentException>(()=>AnalyticsService.Window(Day,Day.AddDays(1),null,null,Now));

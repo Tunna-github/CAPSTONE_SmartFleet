@@ -19,6 +19,7 @@ async function setup(page: Page, role = "Maintenance Technician") {
   await page.route("https://localhost:7166/**", async route => {
     const req = route.request(), path = new URL(req.url()).pathname;
     if (path.endsWith("/users/me")) return route.fulfill({ json: user });
+    if (path === "/api/v1/notifications/inbox") return route.fulfill({ json: { items: [], unreadCount: 0 } });
     if (path === "/api/v1/energy-planning/robots") return route.fulfill({ json: { enabled: true, robots } });
     if (path.includes("/energy-planning/robots/") && req.method() !== "GET") {
       requests.push({ path, body: req.postDataJSON() }); robots[0].rechargePending = true;
@@ -40,6 +41,15 @@ test("Maintenance sees actual physical battery without a reset control", async (
   await expect(panel.getByText(/Actual measured battery: 72.1%/)).toBeVisible();
   await expect(panel.getByText(/Not calibrated: energy sufficiency is unknown/)).toBeVisible();
   await expect(panel.getByRole("button", { name: "Simulate manual recharge R03" })).toHaveCount(0);
+});
+
+test("Admin can open battery and energy planning from Fleet Status", async ({ page }) => {
+  await setup(page, "Administrator"); await page.goto("/dashboard/robots");
+  await expect(page.getByRole("heading", { name: "Fleet Status", exact: true })).toBeVisible();
+  const panel = page.getByRole("region", { name: "Battery and energy planning" });
+  await expect(panel).toBeHidden();
+  await page.getByText("Battery & energy planning", { exact: true }).click();
+  await expect(panel.getByRole("button", { name: "Configure R01 energy model" })).toBeVisible();
 });
 
 test("Simulated recharge waits for confirmation and controller acknowledgement", async ({ page }) => {

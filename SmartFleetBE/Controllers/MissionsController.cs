@@ -14,8 +14,17 @@ public sealed class MissionsController(MissionExecutionService service, FleetRea
     SmartFleetDbContext db, ILogger<MissionsController> logger) : ControllerBase
 {
     [HttpGet]
-    public async Task<IActionResult> List(CancellationToken ct) => Ok(await service.ViewsAsync(ct,
-        int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!)));
+    public async Task<IActionResult> List(CancellationToken ct)
+    {
+        try
+        {
+            return Ok(await service.ViewsAsync(ct, int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!)));
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return StatusCode(StatusCodes.Status499ClientClosedRequest);
+        }
+    }
 
     [HttpGet("{id:long}")]
     public async Task<IActionResult> Get(long id, CancellationToken ct) =>
