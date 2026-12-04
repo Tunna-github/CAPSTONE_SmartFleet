@@ -46,7 +46,8 @@ test("Maintenance can recover only after all three physical confirmations", asyn
   await expect.poll(() => calls.length).toBe(1);
   expect(calls[0].body).toMatchObject({ physicalSafetyConfirmed: true, loadRemovedConfirmed: true,
     loadReturnedToPickupConfirmed: true, expectedAssignmentId: 1 });
-  await expect(page.getByRole("status")).toContainText("QUEUED; wait 30 seconds");
+  await expect(page.getByRole("dialog", { name: "Robot safety controls" }).getByRole("status"))
+    .toContainText("QUEUED; wait 30 seconds");
   await expect(page.getByText("No transport tasks need intervention", { exact: true })).toBeVisible();
 });
 

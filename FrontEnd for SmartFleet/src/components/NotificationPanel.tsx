@@ -50,6 +50,10 @@ export default function NotificationPanel({ collapsed }: { collapsed: boolean })
                     signal: request.signal,
                 });
                 if (!request.signal.aborted) {
+                    if (!Array.isArray(data?.items) || !Number.isInteger(data.unreadCount) || data.unreadCount < 0) {
+                        setLoadError(true);
+                        return;
+                    }
                     setInbox(data);
                     setLoadedFilter(unreadOnly);
                     setLoadError(false);

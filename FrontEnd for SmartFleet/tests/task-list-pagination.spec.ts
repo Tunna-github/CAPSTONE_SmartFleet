@@ -172,6 +172,8 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 390, height: 692 
         await setup(page, [...threePages, ...completed]);
         const region = page.getByRole("region", { name: "Task Queue", exact: true });
         const tableScroll = region.locator("table").locator("..");
+        await expect(taskIds(page, "Task Queue")).toHaveCount(10);
+        await page.evaluate(async () => { await document.fonts.ready; });
         const height = await region.evaluate(element => element.getBoundingClientRect().height);
         const next = page.getByRole("button", { name: "Next Task Queue page", exact: true });
         await tableScroll.evaluate(element => { element.scrollTop = element.scrollHeight; });

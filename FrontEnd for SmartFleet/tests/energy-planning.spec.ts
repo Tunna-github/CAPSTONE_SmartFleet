@@ -75,8 +75,11 @@ test("Operator cannot edit profiles or request recharge", async ({ page }) => {
 test("Battery above 20 percent can still be insufficient for the selected route", async ({ page }) => {
   await setup(page, "Warehouse Operator"); await page.goto("/dashboard/tasks");
   await page.getByRole("button", { name: "Assign robot to task T001", exact: true }).click();
-  await expect(page.getByLabel("Available Robot", { exact: true }).locator("option[value='1']")).toBeDisabled();
+  await expect(page.getByRole("radio", { name: "Select robot R01", exact: true })).toBeDisabled();
   await expect(page.getByRole("button", { name: "Confirm Assignment", exact: true })).toBeDisabled();
+  await page.getByText("View reasons for R01", { exact: true }).click();
+  await expect(page.getByRole("listitem").filter({ hasText: "Maintenance must recharge manually." })).toBeVisible();
+  await page.getByText("Battery & time estimate for R01", { exact: true }).click();
   await expect(page.getByText("Manual recharge required", { exact: true })).toBeVisible();
   await expect(page.getByText(/Required: 23.0% including 20% reserve/)).toBeVisible();
 });

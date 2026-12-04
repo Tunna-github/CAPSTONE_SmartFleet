@@ -72,7 +72,7 @@ test("Admin edits station mapping without writing map geometry",async({page},inf
     await expect(page.locator('select[name="arucoId"] option[value="1"]')).toHaveCount(0);
     await page.getByLabel('Display name',{exact:true}).fill('Renamed logical pickup');
     await page.getByRole('button',{name:'Save station',exact:true}).click();
-    await expect(page.getByRole('status')).toContainText('Saved to database');
+    await expect(page.getByRole('status').filter({hasText:'Saved to database'})).toBeVisible();
     expect(writes).toHaveLength(1);expect(writes[0].body).toMatchObject({arucoId:2,zoneId:1,revision:3,name:'Renamed logical pickup',capacity:1});
     await page.screenshot({path:info.outputPath('station-catalog.png'),fullPage:true});
 });
@@ -81,7 +81,7 @@ test("Active assignment conflict preserves station editor and displays backend r
     await setup(page,'Administrator',true);await page.goto('/warehouse-stations');
     await page.getByRole('button',{name:'Edit P1',exact:true}).click();
     await page.getByRole('button',{name:'Save station',exact:true}).click();
-    await expect(page.getByRole('status')).toContainText('active assignments');await expect(page.getByRole('form',{name:'Catalog editor'})).toBeVisible();
+    await expect(page.getByRole('status').filter({hasText:'active assignments'})).toBeVisible();await expect(page.getByRole('form',{name:'Catalog editor'})).toBeVisible();
 });
 
 for(const role of ['Warehouse Operator','Maintenance Technician'])test(`${role} cannot edit warehouse configuration`,async({page})=>{
