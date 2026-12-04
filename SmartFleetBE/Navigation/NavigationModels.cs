@@ -112,6 +112,13 @@ public sealed class NavigationDirective
     public DateTime ExpiresAtUtc { get; init; }
 }
 
+public sealed record IntersectionPassage(Guid GrantId, string RobotCode, string Event,
+    DateTime RecordedAtUtc, int? CheckpointArUcoId);
+
+public sealed record CorridorHold(string RobotCode, int FromArUcoId, int ToArUcoId);
+
+public sealed record MotionPermission(int FromArUcoId, int ToArUcoId, DateTime SinceUtc, DateTime ExpiresAtUtc);
+
 public sealed class IntersectionTrafficView
 {
     public int IntersectionArUcoId { get; init; }
@@ -122,6 +129,7 @@ public sealed class IntersectionTrafficView
     public string? HeldRobotCode { get; init; }
     public CrossingRecoveryView? Recovery { get; init; }
     public int LastServedRobotId { get; init; }
+    public IReadOnlyList<IntersectionPassage> History { get; init; } = [];
     // Waiting + granted but not yet entered. Inside/occupied is counted separately.
     public int ApproachingCount { get; init; }
     public int WaitingCount { get; init; }
@@ -167,6 +175,7 @@ public sealed class StoredIntersectionLock
     public int ArucoId { get; set; }
     public string? GrantedRobotCode { get; set; }
     public int LastServedRobotId { get; set; }
+    public List<IntersectionPassage> History { get; set; } = [];
     public bool Blocked { get; set; }
     public CrossingRecoveryView? Recovery { get; set; }
 }

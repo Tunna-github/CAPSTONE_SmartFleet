@@ -383,6 +383,7 @@ public sealed class MissionLifecycleService(SmartFleetDbContext db,
             {
                 task.CompletedAt =
                     now;
+                await OperationalAlertService.TaskMilestoneAsync(db, robot, task, mission.MissionId, true, now, ct);
             }
             else
             {

@@ -1,4 +1,7 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { Link } from "react-router-dom";
+import { useFleetRealtime } from "../hooks/useFleetRealtime";
 import { apiClient } from "../api/client";
 import { IC, Icon } from "./Icons";
 
@@ -9,6 +12,7 @@ interface Notice {
     message: string;
     severity: string;
     createdAt: string;
+    relatedMissionId?: number | null;
 }
 
 interface Inbox {
@@ -17,6 +21,8 @@ interface Inbox {
     testEnabled: boolean;
 }
 
+const urgentSeverities = new Set(["ERROR", "FATAL", "HIGH", "CRITICAL"]);
+const missionLink = (id: number) => "/missions/" + id;
 const inboxPath = "/api/v1/notifications";
 const severityLabels: Record<string, string> = {
     INFO: "Info",
@@ -36,13 +42,22 @@ export default function NotificationPanel({ collapsed }: { collapsed: boolean })
     const [actionError, setActionError] = useState("");
     const [feedback, setFeedback] = useState("");
     const [busy, setBusy] = useState(false);
+    const [alerts, setAlerts] = useState<Notice[]>([]);
+    const newest = useRef<number | null>(null);
+    const requestRefresh = useRef<(() => Promise<void>) | null>(null);
+    const realtime = useFleetRealtime(() => {}, robot => {
+        if (robot.operationalStatus === "ERROR") void requestRefresh.current?.();
+    }, async () => { await requestRefresh.current?.(); }, undefined, undefined, undefined, true,
+        () => { void requestRefresh.current?.(); });
     const unreadCount = inbox?.unreadCount ?? 0;
 
     useEffect(() => {
         const request = new AbortController();
         let loading = false;
+        let refreshPending = false;
         async function load() {
-            if (loading) return;
+            if (request.signal.aborted) return;
+            if (loading) { refreshPending = true; return; }
             loading = true;
             try {
                 const { data } = await apiClient.get<Inbox>(inboxPath + "/inbox", {
@@ -54,6 +69,14 @@ export default function NotificationPanel({ collapsed }: { collapsed: boolean })
                         setLoadError(true);
                         return;
                     }
+                    const previous = newest.current;
+                    const latest = data.items.reduce((max, item) => Math.max(max, item.notificationId), previous ?? 0);
+                    newest.current = latest;
+                    if (previous != null) {
+                        const incoming = data.items.filter(item => item.notificationId > previous &&
+                            !item.isRead && urgentSeverities.has(item.severity));
+                        if (incoming.length) setAlerts(current => [...incoming, ...current].slice(0, 3));
+                    }
                     setInbox(data);
                     setLoadedFilter(unreadOnly);
                     setLoadError(false);
@@ -62,15 +85,18 @@ export default function NotificationPanel({ collapsed }: { collapsed: boolean })
                 if (!request.signal.aborted) setLoadError(true);
             } finally {
                 loading = false;
+                if (refreshPending) { refreshPending = false; void load(); }
             }
         }
+        requestRefresh.current = load;
         void load();
-        const timer = window.setInterval(() => void load(), 10000);
+        const timer = window.setInterval(() => void load(), realtime === "CONNECTED" ? 10000 : 2500);
         return () => {
+            requestRefresh.current = null;
             request.abort();
             window.clearInterval(timer);
         };
-    }, [unreadOnly, refresh]);
+    }, [unreadOnly, refresh, realtime]);
 
     async function act(path: string, success: string, error: string) {
         setBusy(true);
@@ -87,8 +113,24 @@ export default function NotificationPanel({ collapsed }: { collapsed: boolean })
         }
     }
 
+    const dismiss = (id: number) => setAlerts(current => current.filter(item => item.notificationId !== id));
     return (
         <div className="px-3 pb-3">
+            {alerts.length > 0 && !open && createPortal(
+                <div className="fixed z-[100] inset-x-3 top-3 ml-auto w-auto max-w-md space-y-2">
+                    {alerts.map(item => <article key={item.notificationId}
+                        className="rounded-xl border border-red-600 bg-red-950 p-4 text-sm text-red-50 shadow-lg">
+                        <div role="alert">
+                            <p className="font-semibold">{item.title}</p>
+                            <p className="mt-1 break-words">{item.message}</p>
+                        </div>
+                        <div className="mt-2 flex flex-wrap items-center gap-3">
+                            {item.relatedMissionId != null && <Link className="underline font-semibold"
+                                to={missionLink(item.relatedMissionId)} onClick={() => dismiss(item.notificationId)}>Open mission</Link>}
+                            <button className="ml-auto underline" type="button" onClick={() => dismiss(item.notificationId)}>Dismiss alert</button>
+                        </div>
+                    </article>)}
+                </div>, document.body)}
             <button type="button" className="sf-button w-full !gap-1.5 !px-1"
                 aria-label={`Notifications, ${unreadCount} unread`} title="Notifications"
                 aria-haspopup="dialog" aria-expanded={open}
@@ -151,7 +193,7 @@ export default function NotificationPanel({ collapsed }: { collapsed: boolean })
                                 <article className="rounded-xl border p-3 text-sm" key={item.notificationId}
                                     style={{
                                         background: item.isRead ? "var(--surface-1)" : "var(--surface-2)",
-                                        borderColor: "var(--border-subtle)",
+                                        borderColor: urgentSeverities.has(item.severity) ? "#dc2626" : "var(--border-subtle)",
                                     }}>
                                     <div className="sf-muted mb-1 flex flex-wrap items-center gap-2 text-xs">
                                         <span className="sf-badge">{severityLabels[item.severity] ?? item.severity}</span>
@@ -160,6 +202,8 @@ export default function NotificationPanel({ collapsed }: { collapsed: boolean })
                                     </div>
                                     <h3 className="break-words font-semibold">{item.title}</h3>
                                     <p className="sf-muted mt-1 break-words">{item.message}</p>
+                                    {item.relatedMissionId != null && <Link className="sf-button mt-2 mr-2"
+                                        to={missionLink(item.relatedMissionId)} onClick={() => dialog.current?.close()}>Open mission</Link>}
                                     {!item.isRead && <button type="button" className="sf-button mt-2" disabled={busy}
                                         onClick={() => void act(`/${item.notificationId}/read`, "Notification marked as read.", "Could not mark the notification as read.")}>
                                         Mark as read

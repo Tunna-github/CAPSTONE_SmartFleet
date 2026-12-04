@@ -29,7 +29,7 @@ export default function useMissionWorkspace(visible: boolean) {
         request.current = controller;
         const version = ++generation.current;
         try {
-            const { data } = await apiClient.get<TrackingMission[]>("/api/v1/missions", { signal: controller.signal });
+            const { data } = await apiClient.get<TrackingMission[]>("/api/v1/missions", { params: { activeOnly: true }, signal: controller.signal });
             if (!Array.isArray(data)) throw new Error("Invalid mission response.");
             if (version === generation.current) {
                 setMissions(data); setUpdatedAt(Date.now()); setNow(Date.now()); setError("");
@@ -47,9 +47,11 @@ export default function useMissionWorkspace(visible: boolean) {
     }, []);
     const eventRefresh = useCallback(() => {
         if (eventTimer.current) return;
-        eventTimer.current = setTimeout(() => { eventTimer.current = null; void reload(); }, 200);
+        eventTimer.current = setTimeout(() => { eventTimer.current = null; void reload(); }, 50);
     }, [reload]);
-    const realtime = useFleetRealtime(() => {}, () => {}, reload, undefined, eventRefresh, eventRefresh, visible);
+    const realtime = useFleetRealtime(() => {}, robot => {
+        if (robot.operationalStatus === "ERROR") eventRefresh();
+    }, reload, undefined, eventRefresh, eventRefresh, visible);
     const connected = realtime === "CONNECTED";
 
     useEffect(() => {
@@ -68,7 +70,7 @@ export default function useMissionWorkspace(visible: boolean) {
     // Connection changes reschedule polling while the current snapshot request finishes.
     useEffect(() => {
         if (!visible) return;
-        const polling = window.setInterval(() => { if (!request.current) void reload(); }, connected ? 10000 : 2000);
+        const polling = window.setInterval(() => { if (!request.current) void reload(); }, connected ? 3000 : 1000);
         return () => window.clearInterval(polling);
     }, [visible, reload, connected]);
 

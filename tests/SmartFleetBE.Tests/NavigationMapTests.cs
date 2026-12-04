@@ -374,6 +374,51 @@ public sealed class NavigationMapTests
         Assert.Empty(routes.GetMissions());
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void EqualCostRoutesPreferFewerCrossingsThenNumericCheckpointOrder(bool extraCrossing)
+    {
+        var nav = Coordinator();
+        var map = QrMap(nav);
+        if (extraCrossing) map.Cells[5][11].IsIntersection = true;
+        Assert.True(nav.ReplaceMap(map).Success);
+        var route = JsonSerializer.SerializeToNode(Routes(nav).BuildHomeRoute(0, 8), JsonOptions)!;
+        var markers = route["waypoints"]!.AsArray().Select(w => w!["arucoId"]!.GetValue<int>());
+        Assert.Equal(extraCrossing ? new[] { 0, 3, 6, 7, 8 } : new[] { 0, 1, 2, 5, 8 }, markers);
+    }
+
+    [Fact]
+    public async Task PassageHistorySurvivesRestartAndRecordsRoundRobinGrantBeforeEnterAndExit()
+    {
+        var env = new Environment();
+        var nav = Coordinator(env);
+        Assert.True(nav.ReplaceMap(QrMap(nav)).Success);
+        Assert.True(nav.OnScan(6, "R06", new() { CurrentArUcoId = 3, NextArUcoId = 4 }).Success);
+        await Task.Delay(850);
+        nav.OnLidar(6, "R06", "CLEAR");
+        Assert.True(nav.OnNavigationEvent(6, "R06", new() { Event = "ENTER", IntersectionArUcoId = 4 }).Success);
+        Assert.True(nav.OnNavigationEvent(6, "R06", new() { Event = "ENTER", IntersectionArUcoId = 4 }).Success);
+        Assert.True(nav.OnScan(3, "R03", new() { CurrentArUcoId = 1, NextArUcoId = 4 }).Success);
+        Assert.True(nav.OnScan(9, "R09", new() { CurrentArUcoId = 7, NextArUcoId = 4 }).Success);
+        await Task.Delay(850);
+        nav.OnLidar(3, "R03", "CLEAR");
+        nav.OnLidar(9, "R09", "CLEAR");
+        Assert.True(nav.OnNavigationEvent(6, "R06", new() { Event = "EXIT", IntersectionArUcoId = 4, CurrentArUcoId = 5 }).Success);
+
+        var crossing = nav.GetIntersection(4)!;
+        Assert.Equal("R09", crossing.ActiveRobotCode); // After ID 6, ID 9 wins over ID 3.
+        Assert.Equal("R03", Assert.Single(crossing.WaitingRobotCodes));
+        var history = Coordinator(env).GetIntersection(4)!.History;
+        Assert.Collection(history,
+            e => { Assert.Equal("GRANT", e.Event); Assert.Equal("R06", e.RobotCode); },
+            e => { Assert.Equal("ENTER", e.Event); Assert.Equal(4, e.CheckpointArUcoId); },
+            e => { Assert.Equal("EXIT", e.Event); Assert.Equal(5, e.CheckpointArUcoId); },
+            e => { Assert.Equal("GRANT", e.Event); Assert.Equal("R09", e.RobotCode); });
+        Assert.All(history.Take(3), e => Assert.Equal(history[0].GrantId, e.GrantId));
+        Assert.NotEqual(history[0].GrantId, history[3].GrantId);
+    }
+
     [Fact]
     public void PlannerAvoidsAnIdleRobotsCameraCheckpoint()
     {

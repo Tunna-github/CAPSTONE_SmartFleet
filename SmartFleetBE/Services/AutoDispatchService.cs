@@ -442,6 +442,7 @@ public sealed class AutoDispatchService(
                 // ======================================
 
                 if (chargingEnabled) await ChargingService.BeginDeparture(db, robot.RobotId, cancellationToken, routes);
+                await OperationalAlertService.TaskMilestoneAsync(db, robot, task, mission.MissionId, false, now, cancellationToken);
                 await db.SaveChangesAsync(
                     cancellationToken);
 

@@ -26,6 +26,7 @@ public sealed class NavigationCoordinator
         public DateTime LastApproachAtUtc { get; set; } = DateTime.MinValue;
         // Expiring a route report must never turn into an automatic GO.
         public bool RequiresFreshRouteReport { get; set; }
+        public MotionPermission? Motion { get; set; }
     }
 
     private sealed class IntersectionState
@@ -38,6 +39,8 @@ public sealed class NavigationCoordinator
         public int LastServedRobotId { get; set; }
         public bool Blocked { get; set; }
         public Guid ClearanceId { get; set; } = Guid.NewGuid();
+        public Guid PassageId { get; set; }
+        public List<IntersectionPassage> History { get; } = [];
         public string? RetainedRobotCode { get; set; }
         public CrossingRecoveryView? Recovery { get; set; }
         public string? HeldRobotCode => Recovery?.RobotCode ?? ActiveRobotCode ?? RetainedRobotCode;
@@ -111,6 +114,7 @@ public sealed class NavigationCoordinator
         {
             var state = GetOrCreateIntersection(item.ArucoId);
             state.LastServedRobotId = item.LastServedRobotId;
+            state.History.AddRange(item.History.TakeLast(30));
             // After restart we cannot prove the last granted robot has exited.
             state.Blocked = item.Blocked || item.GrantedRobotCode != null || item.Recovery != null;
             state.RetainedRobotCode = item.GrantedRobotCode;
@@ -308,6 +312,28 @@ public sealed class NavigationCoordinator
         }
     }
 
+    public object GetTrafficSnapshot()
+    {
+        lock (_gate)
+        {
+            var corridors = _stored.RobotOccupancies.Where(p => p.Value.NextArUcoId.HasValue)
+                .Select(p => new CorridorHold(p.Key, p.Value.CurrentArUcoId, p.Value.NextArUcoId!.Value))
+                .OrderBy(p => p.RobotCode).ToArray();
+            return new { MapRevision = _stored.Map!.Revision, Corridors = corridors, Intersections = GetIntersections() };
+        }
+    }
+
+    public MotionPermission? GetMotionPermission(string code, DateTime now)
+    {
+        lock (_gate)
+        {
+            if (!_robots.TryGetValue(code, out var robot) || robot.Motion is not { } motion ||
+                motion.ExpiresAtUtc <= now || robot.RequiresFreshRouteReport || RecoveryBlocksRobot(code))
+                return null;
+            return motion;
+        }
+    }
+
     public IntersectionTrafficView? GetIntersection(int arucoId)
     {
         lock (_gate)
@@ -490,7 +516,11 @@ public sealed class NavigationCoordinator
                     if (!string.Equals(traffic.ActiveRobotCode, robotCode, StringComparison.OrdinalIgnoreCase))
                         return NavigationOperation.Fail("Robot has no grant to enter the intersection.", true);
                     // Once the robot enters, retain the lock even on CRITICAL or disconnect.
-                    if (!traffic.ActiveRobotEntered) traffic.ClearanceId = Guid.NewGuid();
+                    if (!traffic.ActiveRobotEntered)
+                    {
+                        traffic.ClearanceId = Guid.NewGuid();
+                        RecordPassage(traffic, robotCode, "ENTER", traffic.ArucoId);
+                    }
                     traffic.ActiveRobotEntered = true;
                     break;
 
@@ -502,6 +532,7 @@ public sealed class NavigationCoordinator
                         !AreDirectQrNeighbors(message.IntersectionArUcoId, message.CurrentArUcoId.Value))
                         return NavigationOperation.Fail(
                             "EXIT must include currentArUcoId of a QR marker beyond the intersection.");
+                    RecordPassage(traffic, robotCode, "EXIT", message.CurrentArUcoId);
                     traffic.ActiveRobotCode = null;
                     traffic.ActiveRobotEntered = false;
                     traffic.Waiting.Remove(robotCode);
@@ -664,8 +695,16 @@ public sealed class NavigationCoordinator
         traffic.ActiveRobotEntered = false;
         traffic.ClearanceId = Guid.NewGuid();
         traffic.LastServedRobotId = winner.RobotId;
+        traffic.PassageId = traffic.ClearanceId;
+        RecordPassage(traffic, winner.Code, "GRANT", _robots[winner.Code].CurrentArUcoId);
         SaveLocked();
         return DirectiveFor(_robots[winner.Code]);
+    }
+
+    private static void RecordPassage(IntersectionState traffic, string code, string name, int? checkpoint)
+    {
+        traffic.History.Add(new(traffic.PassageId, code, name, DateTime.UtcNow, checkpoint));
+        if (traffic.History.Count > 30) traffic.History.RemoveAt(0);
     }
 
     private NavigationDirective DirectiveFor(RobotState robot)
@@ -739,6 +778,15 @@ public sealed class NavigationCoordinator
     private NavigationDirective NewDirective(
         RobotState robot, string mode, decimal speed, bool grant, string reason)
     {
+        var now = DateTime.UtcNow;
+        var expires = now.AddSeconds(3);
+        if (mode is ("GO" or "SLOW") && robot.CurrentArUcoId is int from && robot.NextArUcoId is int to && from != to)
+        {
+            var since = robot.Motion is { } previous && previous.FromArUcoId == from &&
+                previous.ToArUcoId == to && previous.ExpiresAtUtc >= now ? previous.SinceUtc : now;
+            robot.Motion = new(from, to, since, expires);
+        }
+        else robot.Motion = null;
         _sequence.TryGetValue(robot.RobotCode, out var n);
         _sequence[robot.RobotCode] = ++n;
         return new NavigationDirective
@@ -751,7 +799,7 @@ public sealed class NavigationCoordinator
             Reason = reason,
             Epoch = _epoch,
             Sequence = n,
-            ExpiresAtUtc = DateTime.UtcNow.AddSeconds(3)
+            ExpiresAtUtc = expires
         };
     }
 
@@ -825,6 +873,7 @@ public sealed class NavigationCoordinator
             HeldRobotCode = state.HeldRobotCode,
             Recovery = state.Recovery,
             LastServedRobotId = state.LastServedRobotId,
+            History = state.History.ToArray(),
             ApproachingCount = approaching.Count,
             WaitingCount = waitingCodes.Count,
             InsideCount = inside,
@@ -924,6 +973,7 @@ public sealed class NavigationCoordinator
                 ArucoId = item.ArucoId,
                 GrantedRobotCode = item.HeldRobotCode,
                 LastServedRobotId = item.LastServedRobotId,
+                History = item.History.ToList(),
                 Blocked = item.Blocked,
                 Recovery = item.Recovery,
             }).ToList();

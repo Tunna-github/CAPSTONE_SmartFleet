@@ -1,5 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 
+const stationQrPng = "iVBORw0KGgoAAAANSUhEUgAAAJEAAACRAQAAAADro2eOAAAA1ElEQVR4nO3VMW7DMBAEwBVUsOQT7ifKxwSQgD5m/eSecCULIRuQjmE7aVJoncbXccrF7RH8NRVv+08LABOr8QIgiayQOyvSTlJla39W4x4wrUFvmyel9fyuIT5neqb1PYjV0s/dONFe0o/ibYriWLLMWNE+AmhL3jxpLGYHMDsvWE1k3Lwt+TAAxamxQK/L7A35eNiNU21MFLa+cNTY9U6OXs6ustFLGHceprJxXw7DxHumCgtYQ6YrrRcHuZrKbv/WZ96osu87OYpDjb3i7r6Nf7MvRgjEbE9gWPcAAAAASUVORK5CYII=";
+
 async function setup(page: Page, role = "Warehouse Operator") {
     const user = { userId: 1, fullName: "Verification Tester", username: "test", email: "test@example.invalid", roles: [role] };
     await page.addInitScript(user => { localStorage.setItem("smartfleet_access_token", "test-only"); localStorage.setItem("smartfleet_user", JSON.stringify(user)); }, user);
@@ -90,6 +92,53 @@ test("Marker line demo with unknown heading keeps the mission and verification s
     await expect(page.getByText("Camera checkpoint · heading not measured",{exact:false})).toBeVisible();
     await expect(page.getByRole("form",{name:"PICKUP verification"})).toBeVisible();
     await expect(page.getByText("Heading 0.0°",{exact:false})).toHaveCount(0);
+});
+
+test("Station and package QR photos fill the correct fields and still require physical confirmation", async ({ page }) => {
+    const { posts } = await setup(page);
+    const form = page.getByRole("form", { name: "PICKUP verification" });
+    const station = Buffer.from(stationQrPng, "base64");
+    const box = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAJEAAACRAQAAAADro2eOAAAA1ElEQVR4nO3WsQ2DMBQE0EMUv/QIfxOyGBKWWAxv4hFcUqBcZBMlUtKk8CkN7nhyw3H/C/DrRFz2TysABh6wDYCJbCFTmWGJpMrqY5ndUoGLjWqr+Smt5seVX5n2tNqDmt9nNzpaO/UFPzve0c6ujcRwXhEZJiy0VJasMvg+lCXvtzKqjNH3KUQny0iVrdm2wFa4bCJ79gAIK0V27smVtoXDVXbOZcaE2Smytl+i2z0cWmvRvedSZEyMr53T21p+rc+zq6ztybHO5fsbdbZf/y0uo94eySLidqn1URkAAAAASUVORK5CYII=", "base64");
+    await form.getByLabel("Scan station QR photo").setInputFiles({ name: "P1.png", mimeType: "image/png", buffer: station });
+    await form.getByLabel("Scan package QR photo").setInputFiles({ name: "BOX-1.png", mimeType: "image/png", buffer: box });
+    await expect(form.getByLabel("Station QR payload")).toHaveValue("P1");
+    await expect(form.getByLabel("Package code")).toHaveValue("BOX-1");
+    await expect(form.getByRole("button", { name: "Confirm pickup" })).toBeDisabled();
+    expect(posts).toHaveLength(0);
+    await form.getByRole("checkbox").check();
+    await form.getByRole("button", { name: "Confirm pickup" }).click();
+    await expect.poll(() => posts.length).toBe(1);
+    expect(posts[0]).toMatchObject({ scannedQr: "P1", scannedPackageCode: "BOX-1" });
+});
+
+test("Live QR camera reads a frame and releases the camera after a successful scan", async ({ page }) => {
+    await page.addInitScript(png => {
+        const testWindow = window as Window & { stationCamera?: MediaStreamTrack };
+        Object.defineProperty(navigator.mediaDevices, "getUserMedia", { value: async () => {
+            const image = new Image();
+            image.src = "data:image/png;base64," + png;
+            await image.decode();
+            const canvas = document.createElement("canvas");
+            canvas.width = image.width;
+            canvas.height = image.height;
+            const context = canvas.getContext("2d")!;
+            context.drawImage(image, 0, 0);
+            const stream = canvas.captureStream(10);
+            testWindow.stationCamera = stream.getVideoTracks()[0];
+            const timer = window.setInterval(() => {
+                if (testWindow.stationCamera?.readyState === "ended") window.clearInterval(timer);
+                else context.drawImage(image, 0, 0);
+            }, 100);
+            return stream;
+        } });
+    }, stationQrPng);
+    const { posts } = await setup(page);
+    const form = page.getByRole("form", { name: "PICKUP verification" });
+    await form.getByRole("button", { name: "Scan station QR with camera" }).click();
+    await expect(form.getByLabel("Station QR payload")).toHaveValue("P1");
+    await expect(form.getByLabel("station QR camera preview")).toHaveCount(0);
+    await expect.poll(() => page.evaluate(() => (window as Window & { stationCamera?: MediaStreamTrack }).stationCamera?.readyState)).toBe("ended");
+    expect(posts).toHaveLength(0);
 });
 
 test("LAN HTTP without crypto.randomUUID can submit an idempotent UUID v4 verification", async ({ page }) => {

@@ -27,6 +27,8 @@ public sealed class QrDemoRouteService
         public bool IsIntersection { get; init; }
     }
 
+    private sealed record RouteCandidate((int Node, string Heading) State, double Cost, int Crossings, int[] Path);
+
     public sealed class RouteProgressReport
     {
         public string Event { get; set; } = "";
@@ -743,31 +745,31 @@ public sealed class QrDemoRouteService
         // Incoming heading is part of the search state; simply storing the
         // lowest-cost node would give incorrect routes when turns are costly.
         var origin = (Node: start, Heading: initialHeading ?? "");
-        var best = new Dictionary<(int Node, string Heading), double>
+        static bool Better(RouteCandidate candidate, RouteCandidate current)
         {
-            [origin] = 0.0
-        };
-        var parent = new Dictionary<(int Node, string Heading),
-                                    (int Node, string Heading)>();
-        var frontier = new PriorityQueue<(int Node, string Heading), double>();
-        frontier.Enqueue(origin, Heuristic(start));
+            const double tolerance = 1e-9;
+            if (Math.Abs(candidate.Cost - current.Cost) > tolerance)
+                return candidate.Cost < current.Cost;
+            if (candidate.Crossings != current.Crossings)
+                return candidate.Crossings < current.Crossings;
+            return candidate.Path.AsSpan().SequenceCompareTo(current.Path) < 0;
+        }
 
-        while (frontier.TryDequeue(out var state, out var priority))
+        var initial = new RouteCandidate(origin, 0, 0, [start]);
+        var best = new Dictionary<(int Node, string Heading), RouteCandidate> { [origin] = initial };
+        var frontier = new PriorityQueue<RouteCandidate, double>();
+        frontier.Enqueue(initial, Heuristic(start));
+        RouteCandidate? solution = null;
+
+        while (frontier.TryDequeue(out var entry, out var priority))
         {
-            if (!best.TryGetValue(state, out var cost) ||
-                priority > cost + Heuristic(state.Node) + 1e-9)
-                continue;
-
+            if (solution != null && priority > solution.Cost + 1e-9) break;
+            var state = entry.State;
+            if (!ReferenceEquals(best[state], entry)) continue;
             if (state.Node == goal)
             {
-                var route = new List<int> { state.Node };
-                while (parent.TryGetValue(state, out var previous))
-                {
-                    state = previous;
-                    route.Add(state.Node);
-                }
-                route.Reverse();
-                return route;
+                if (solution == null || Better(entry, solution)) solution = entry;
+                continue;
             }
 
             foreach (var next in graph[state.Node])
@@ -787,19 +789,20 @@ public sealed class QrDemoRouteService
                     if (plannedDemand.TryGetValue(next, out var count))
                         delay += count * plannedSeconds;
                 }
-                double candidate = cost +
-                    Euclidean(state.Node, next) * cellSeconds +
+                double cost = entry.Cost + Euclidean(state.Node, next) * cellSeconds +
                     TurnPenalty(state.Heading, direction) + delay;
                 var nextState = (Node: next, Heading: direction);
-                if (best.TryGetValue(nextState, out var known) &&
-                    candidate >= known - 1e-9)
+                if (best.TryGetValue(nextState, out var faster) && cost > faster.Cost + 1e-9)
                     continue;
+                var candidate = new RouteCandidate(nextState, cost,
+                    entry.Crossings + (intersection == null ? 0 : 1), [.. entry.Path, next]);
+                if (best.TryGetValue(nextState, out var known) && !Better(candidate, known)) continue;
                 best[nextState] = candidate;
-                parent[nextState] = state;
-                frontier.Enqueue(nextState, candidate + Heuristic(next));
+                frontier.Enqueue(candidate, cost + Heuristic(next));
             }
         }
 
+        if (solution != null) return solution.Path.ToList();
         throw new InvalidOperationException(
             $"No usable QR path from QR{start} to QR{goal}. " +
             "Check linked roads and physically blocked intersections in Warehouse Maps.");

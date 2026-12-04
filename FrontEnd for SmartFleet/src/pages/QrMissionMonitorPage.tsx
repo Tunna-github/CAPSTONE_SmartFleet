@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useParams } from "react-router-dom";
 import { apiClient } from "../api/client";
 import { useAuth } from "../context/AuthContext";
 import { useCatalog } from "../api/modules/catalog";
@@ -29,6 +29,7 @@ interface Mission extends VerificationMission {
 
 export default function QrMissionMonitorPage() {
     const { user } = useAuth();
+    const { missionId } = useParams();
     const { catalog } = useCatalog();
     const point = (id: number, stationId?: number | null, warehouseId?: number) => {
         const station = catalog?.stations.find(s => stationId != null ? s.stationId === stationId : s.arucoId === id && (warehouseId == null || s.warehouseId === warehouseId));
@@ -45,7 +46,9 @@ export default function QrMissionMonitorPage() {
     const reload = useCallback(async () => {
             try {
                 const [missionResponse, positionResponse, localizationResponse] = await Promise.all([
-                    apiClient.get<Mission[]>("/api/v1/missions"),
+                    missionId
+                        ? apiClient.get<Mission>(`/api/v1/missions/${encodeURIComponent(missionId)}`).then(response => ({ data: [response.data] }))
+                        : apiClient.get<Mission[]>("/api/v1/missions"),
                     apiClient.get<Record<string, number>>("/api/v1/demo-routing/robots/positions"),
                     apiClient.get("/api/v1/demo-routing/robots/localizations").catch(() => ({ data: {} })),
                 ]);
@@ -55,9 +58,10 @@ export default function QrMissionMonitorPage() {
                     setLastUpdated(new Date().toLocaleTimeString("en-GB"));
                     setError("");
             } catch (ex) {
+                setMissions([]);
                 setError((ex as { message?: string }).message ?? "Cannot load persisted missions");
             }
-    }, []);
+    }, [missionId]);
     const realtime = useFleetRealtime(() => {}, () => {}, reload, undefined, () => { void reload(); }, () => { void reload(); });
     useEffect(() => {
         void reload();
@@ -91,7 +95,7 @@ export default function QrMissionMonitorPage() {
                             </span>)}
                 </div>
             </section>
-            {missions.length === 0 &&
+            {!error && missions.length === 0 &&
                 <section className="mt-4 rounded-xl border p-5" style={{ borderColor: "var(--border-medium)" }}>
                     No persisted route yet. Select the pickup and delivery stations when creating a task, then dispatch an eligible robot.
                 </section>}
@@ -124,6 +128,7 @@ export default function QrMissionMonitorPage() {
                             Green means the Backend acknowledged a camera-confirmed waypoint in Webots.
                         </p>
                         <MissionVerificationPanel mission={{ ...m, stationPresenceFresh: !error && m.stationPresenceFresh }} canVerify={canVerify} onSaved={reload} pickupPoint={point(m.pickupArUcoId, m.pickupStationId, m.warehouseId)} deliveryPoint={point(m.deliveryArUcoId, m.deliveryStationId, m.warehouseId)} />
+                        {m.failureReason && <p className="sf-notice sf-notice-danger mt-3">{m.failureReason}</p>}
                         {m.statusHistory?.length > 0 && <details className="text-xs mt-3"><summary>Mission status history</summary>
                             {m.statusHistory.map((h, index) => <p key={index} className="mt-1">{new Date(h.changedAt).toLocaleString("en-GB")} · {h.newStatus} · {h.source}{h.changedBy ? ` #${h.changedBy}` : ""} · {h.reason}</p>)}
                         </details>}

@@ -148,6 +148,102 @@ public sealed class MissionVerificationTests
     }
 
     [Fact]
+    public async Task StationArrivalAndFirstStoppedReportRefreshTheWorkspaceWithoutDuplicateEvents()
+    {
+        using var f = new Fixture();
+        var service = f.Service();
+        Assert.True((await service.ProgressAsync("R01", f.Report(0), default)).NotifyWorkspace);
+        var pickup = f.Report(1);
+        pickup.RobotStopped = false;
+        Assert.True((await service.ProgressAsync("R01", pickup, default)).NotifyWorkspace);
+        Assert.Null(f.Db.MissionExecutions.Single().StationPresenceAt);
+        var status = f.Report(1, kind: "VERIFICATION_STATUS");
+        Assert.True((await service.ProgressAsync("R01", status, default)).NotifyWorkspace);
+        Assert.False((await service.ProgressAsync("R01", status, default)).NotifyWorkspace);
+        Assert.False((await service.ProgressAsync("R01", pickup, default)).NotifyWorkspace);
+    }
+
+    [Theory]
+    [InlineData("AT_PICKUP", false)]
+    [InlineData("AT_DELIVERY", false)]
+    [InlineData("NAVIGATING_TO_PICKUP", true)]
+    [InlineData("NAVIGATING_TO_PICKUP", false)]
+    public async Task CheckpointTimeoutIgnoresStationWaitAndHeldMovement(string status, bool paused)
+    {
+        using var f = new Fixture();
+        var map = f.Nav.GetMap();
+        map.Cells[5][11].IsIntersection = true;
+        Assert.True(f.Nav.ReplaceMap(map).Success);
+        f.Db.MissionExecutions.Single().MapRevision = f.Nav.GetMap().Revision;
+        var mission = f.Db.Missions.Single();
+        mission.MissionStatus = status;
+        mission.LastProgressAt = DateTime.UtcNow.AddMinutes(-3);
+        if (paused) f.Db.TaskInterventions.Add(new() { TaskId = 1, Paused = true });
+        await f.Db.SaveChangesAsync();
+        f.Nav.OnLidar(1, "R01", "CLEAR");
+        var scan = f.Nav.OnScan(1, "R01", new() { CurrentArUcoId = 0, NextArUcoId = 1 });
+        Assert.Equal("WAIT_FOR_INTERSECTION_GRANT", Assert.Single(scan.Directives).Reason);
+        var monitor = new RobotHealthMonitor(f.Db, f.Config, new(f.Db, f.Routes, f.Config), navigation: f.Nav);
+        Assert.Empty(await monitor.CheckAsync(DateTime.UtcNow));
+        Assert.Equal(status, mission.MissionStatus);
+        Assert.Empty(f.Db.Notifications);
+    }
+
+    [Fact]
+    public async Task CheckpointTimeoutStopsAnOnlineRobotAndKeepsTheAssignmentForRecovery()
+    {
+        using var f = new Fixture();
+        f.Config["Navigation:CheckpointTimeoutSeconds"] = "10";
+        Assert.True((await f.Service().ProgressAsync("R01", f.Report(0), default)).Accepted);
+        var mission = f.Db.Missions.Single();
+        mission.LastProgressAt = DateTime.UtcNow.AddMinutes(-1);
+        await f.Db.SaveChangesAsync();
+        f.Nav.OnLidar(1, "R01", "CLEAR");
+        var scan = f.Nav.OnScan(1, "R01", new() { CurrentArUcoId = 0, NextArUcoId = 1 });
+        Assert.Equal("GO", Assert.Single(scan.Directives).Mode);
+        for (var i = 0; i < 11; i++)
+        {
+            await Task.Delay(1000);
+            f.Nav.OnLidar(1, "R01", "CLEAR");
+        }
+
+        var robot = f.Db.Robots.Single();
+        f.Db.TransportTasks.Single().TaskTrackingCode = "T39";
+        robot.LastHeartbeatTime = robot.LastTelemetryTime = DateTime.UtcNow;
+        await f.Db.SaveChangesAsync();
+        var monitor = new RobotHealthMonitor(f.Db, f.Config, new(f.Db, f.Routes, f.Config), navigation: f.Nav);
+        mission.MissionStatus = "AT_PICKUP";
+        await f.Db.SaveChangesAsync();
+        Assert.Empty(await monitor.CheckAsync(DateTime.UtcNow));
+        mission.MissionStatus = "AT_DELIVERY";
+        await f.Db.SaveChangesAsync();
+        Assert.Empty(await monitor.CheckAsync(DateTime.UtcNow));
+        mission.MissionStatus = "NAVIGATING_TO_PICKUP";
+        var pause = new TaskIntervention { TaskId = 1, Paused = true };
+        f.Db.TaskInterventions.Add(pause);
+        await f.Db.SaveChangesAsync();
+        Assert.Empty(await monitor.CheckAsync(DateTime.UtcNow));
+        f.Db.TaskInterventions.Remove(pause);
+        await f.Db.SaveChangesAsync();
+        f.Nav.OnLidar(1, "R01", "CLEAR");
+        robot.RobotType = "SIMULATION";
+        await f.Db.SaveChangesAsync();
+        Assert.Empty(await monitor.CheckAsync(DateTime.UtcNow));
+        f.Config["Navigation:SimulationCheckpointTimeoutSeconds"] = "10";
+        Assert.Equal("R01", Assert.Single(await monitor.CheckAsync(DateTime.UtcNow)));
+        Assert.Equal("ONLINE", robot.ConnectionStatus);
+        Assert.Equal("FAILED", mission.MissionStatus);
+        Assert.Equal("ACTIVE", f.Db.TaskAssignments.Single().AssignmentStatus);
+        Assert.Contains(f.Db.RobotCommandOutbox, c => c.Payload.Contains("PAUSE_TASK"));
+        var alert = Assert.Single(f.Db.Notifications);
+        Assert.Equal("ERROR", alert.Severity);
+        Assert.Contains("R01 · T039", alert.Title);
+        Assert.Contains("Last confirmed ArUco QR0", alert.Message);
+        Assert.Contains("Next planned QR1", alert.Message);
+        Assert.Empty(await monitor.CheckAsync(DateTime.UtcNow));
+    }
+
+    [Fact]
     public async Task HappyPathRequiresBothVerificationsAndRobotCompletion()
     {
         using var f=new Fixture(); await f.ReachPickup();
@@ -166,6 +262,9 @@ public sealed class MissionVerificationTests
         Assert.Equal("AVAILABLE",f.Db.Robots.Single().OperationalStatus);
         Assert.Equal(3,f.Db.MissionWaypoints.Count(w=>w.IsReached));
         Assert.Equal(2,f.Db.DeliveryVerifications.Count());
+        Assert.Contains("Task completed", Assert.Single(f.Db.Notifications).Title);
+        Assert.Equal(MissionEventResult.Duplicate, await f.Lifecycle().HandleAsync("R01", completion));
+        Assert.Single(f.Db.Notifications);
     }
 
     [Fact]

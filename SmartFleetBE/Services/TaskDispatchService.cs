@@ -18,16 +18,18 @@ public sealed class TaskDispatchService : ITaskDispatchService
     private readonly IConfiguration _configuration;
     private readonly QrDemoRouteService? _routes;
     private readonly ILogger<TaskDispatchService> _logger;
+    private readonly FleetRealtimePublisher? _realtime;
 
     public TaskDispatchService(
         SmartFleetDbContext db,
         IConfiguration configuration,
-        ILogger<TaskDispatchService> logger, QrDemoRouteService? routes = null)
+        ILogger<TaskDispatchService> logger, QrDemoRouteService? routes = null, FleetRealtimePublisher? realtime = null)
     {
         _db = db;
         _configuration = configuration;
         _routes = routes;
         _logger = logger;
+        _realtime = realtime;
     }
 
     // =====================================================
@@ -676,8 +678,22 @@ public sealed class TaskDispatchService : ITaskDispatchService
             try { await ChargingService.BeginDeparture(_db, robotId, cancellationToken, _routes); }
             catch (InvalidOperationException ex) { return TransportTaskServiceResult<ManualAssignTaskResponse>.Conflict(ex.Message); }
         }
+        await OperationalAlertService.TaskMilestoneAsync(_db, robot, task, mission.MissionId, false, now, cancellationToken);
         await _db.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
+
+        if (_realtime != null)
+        {
+            try
+            {
+                await Task.WhenAll(_realtime.MissionProgressUpdatedAsync(mission.MissionId, cancellationToken),
+                    _realtime.NotificationsChangedAsync(cancellationToken));
+            }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                _logger.LogWarning(ex, "Assignment committed but realtime update failed for task {TaskId}", task.TaskId);
+            }
+        }
 
         return TransportTaskServiceResult<ManualAssignTaskResponse>
             .Success(new ManualAssignTaskResponse

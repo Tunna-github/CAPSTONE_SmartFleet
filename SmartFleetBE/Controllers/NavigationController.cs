@@ -65,6 +65,9 @@ public sealed class NavigationController(
         return Ok(coordinator.GetMap());
     }
 
+    [HttpGet("traffic")]
+    public ActionResult GetTraffic() => Ok(coordinator.GetTrafficSnapshot());
+
     [HttpGet("intersections")]
     public ActionResult<IReadOnlyList<IntersectionTrafficView>> GetIntersections() =>
         Ok(coordinator.GetIntersections());

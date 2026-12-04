@@ -100,6 +100,7 @@ export function WarehouseGrid({
     selectedPoint,
     animateRobots = true,
     missionRoutes = [],
+    heldSegments = [],
     onRobotClick,
     focusQrNetwork = false,
     qrOnly = focusQrNetwork,
@@ -108,6 +109,7 @@ export function WarehouseGrid({
 }: {
     robots: RobotPos[];
     missionRoutes?: { robotId: string; color: string; points: { x: number; y: number }[] }[];
+    heldSegments?: { label: string; from: { x: number; y: number }; to: { x: number; y: number } }[];
     onRobotClick?: (robotCode: string) => void;
     focusQrNetwork?: boolean;
     qrOnly?: boolean;
@@ -529,6 +531,12 @@ export function WarehouseGrid({
             {missionRoutes.filter(route => route.points.length > 1).map(route => <polyline key={`mission-${route.robotId}`}
                 points={route.points.map(p => `${p.x * CELL + CELL / 2},${p.y * CELL + CELL / 2}`).join(" ")}
                 fill="none" stroke={route.color} strokeWidth="2" strokeDasharray="6 4" opacity="0.65" />)}
+            {heldSegments.map(segment => <line key={segment.label} aria-label={segment.label}
+                x1={segment.from.x * CELL + CELL / 2} y1={segment.from.y * CELL + CELL / 2}
+                x2={segment.to.x * CELL + CELL / 2} y2={segment.to.y * CELL + CELL / 2}
+                stroke={isLight ? "#b91c1c" : "#f87171"} strokeWidth="5" strokeLinecap="round" opacity="0.9">
+                <title>{segment.label}</title>
+            </line>)}
             {robots
                 .filter((rb) => rb.missionId && rb.mqtt === "ONLINE")
                 .map((rb) => {

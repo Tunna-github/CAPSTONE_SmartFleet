@@ -1,5 +1,6 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { apiClient } from "../api/client";
+import QrCodeScanner from "./QrCodeScanner";
 import { createRequestId } from "../utils/requestId";
 
 export interface VerificationMission {
@@ -10,6 +11,7 @@ export interface VerificationMission {
     canVerifyDelivery?: boolean;
     missionId: number;
     missionStatus: string;
+    failureReason?: string | null;
     assignmentStatus: string;
     pickupVerified: boolean;
     deliveryVerified: boolean;
@@ -29,11 +31,15 @@ export interface VerificationMission {
 
 interface VerificationPoint { name: string }
 
-function VerificationForm({ mission, stage, onSaved, point }: { mission: VerificationMission; stage: string; onSaved: () => Promise<void>; point?: VerificationPoint }) {
+function VerificationForm({ mission, stage, onSaved, point, visible }: {
+    mission: VerificationMission; stage: string; onSaved: () => Promise<void>; point?: VerificationPoint; visible: boolean;
+}) {
     const [method, setMethod] = useState("QRCODE");
     const [qr, setQr] = useState("");
     const [packageCode, setPackageCode] = useState("");
     const [note, setNote] = useState("");
+    const [cameraField, setCameraField] = useState<"station" | "package" | null>(null);
+    useEffect(() => { if (!visible || method !== "QRCODE") setCameraField(null); }, [method, visible]);
     const [confirmed, setConfirmed] = useState(false);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState("");
@@ -74,7 +80,8 @@ function VerificationForm({ mission, stage, onSaved, point }: { mission: Verific
         <h3 className="font-semibold">{stage === "PICKUP" ? "Confirm pickup" : "Confirm delivery"}{(stage === "PICKUP" ? mission.pickupArUcoId : mission.deliveryArUcoId) != null && <> · QR{stage === "PICKUP" ? mission.pickupArUcoId : mission.deliveryArUcoId}</>}</h3>
         {point && <p className="text-xs mt-1 sf-muted">{point.name}</p>}
         <p className="text-xs opacity-70 mt-1">Robot remains stopped until Warehouse Operator confirms the physical transfer.</p>
-        {(!mission.stationPresenceFresh || mission.held) && <p role="status" className="text-amber-500 mt-2">Waiting for a fresh stopped-robot report, or a safety hold is active.</p>}
+        {mission.held ? <p role="status" className="text-amber-500 mt-2">Safety hold is active. The transfer cannot be confirmed while the robot is held.</p> :
+            !mission.stationPresenceFresh && <p role="status" className="text-amber-500 mt-2">Waiting for the robot to report it is stopped at this station.</p>}
         <label className="block mt-3 text-sm">Verification method
             <select className={fieldClass} value={method} onChange={e => setMethod(e.target.value)} disabled={busy}>
                 <option value="QRCODE">Scan station QR</option><option value="MANUAL">Manual confirmation with reason</option>
@@ -84,14 +91,20 @@ function VerificationForm({ mission, stage, onSaved, point }: { mission: Verific
             <label className="block mt-3 text-sm">Station QR payload
                 <input className={fieldClass} value={qr} onChange={e => setQr(e.target.value)} placeholder={shortCode ?? verificationCode} maxLength={150} autoComplete="off" disabled={busy} />
             </label>
+            <QrCodeScanner label="station QR" disabled={busy || locked || !visible} onScan={setQr}
+                camera={cameraField === "station"} setCamera={active => setCameraField(active ? "station" : null)} />
             {shortCode && <p className="sf-notice mt-2" aria-label="Accepted station QR">Enter <strong className="font-mono">{shortCode}</strong> or scan the full station code <strong className="font-mono">{verificationCode}</strong>. This applies only to this mission's station.</p>}
             {verificationCode ? <p className="sf-notice mt-2" aria-label="Station verification code">Verification code saved for this mission: <strong className="font-mono">{verificationCode}</strong>
                 {(["P1", "D1"].includes(verificationCode)) && <span className="block mt-1">This mission retains its original code. Use the code saved above; new assignments use the updated station configuration.</span>}
             </p> : <p role="status" className="sf-notice mt-2">Waiting for this mission's saved verification code. Reload mission data before scanning.</p>}
             <p className="text-xs opacity-70 mt-1">Scan this point's station QR label. Pickup/delivery is the task stage; navigation ArUco IDs are separate.</p>
-            {mission.packageRequired && <label className="block mt-3 text-sm">Package code
-                <input className={fieldClass} value={packageCode} onChange={e => setPackageCode(e.target.value)} maxLength={150} disabled={busy} />
-            </label>}
+            {mission.packageRequired && <>
+                <label className="block mt-3 text-sm">Package code
+                    <input className={fieldClass} value={packageCode} onChange={e => setPackageCode(e.target.value)} maxLength={150} disabled={busy} />
+                </label>
+                <QrCodeScanner label="package QR" disabled={busy || locked || !visible} onScan={setPackageCode}
+                    camera={cameraField === "package"} setCamera={active => setCameraField(active ? "package" : null)} />
+            </>}
             <p className="text-xs mt-2">Failed QR attempts: {attempts}/{mission.maxQrAttempts}</p>
             {locked && <p role="alert" className="text-amber-500">QR retry limit reached. Investigate before using manual confirmation or requesting Maintenance recovery.</p>}
         </> : <label className="block mt-3 text-sm">Manual verification reason
@@ -105,14 +118,14 @@ function VerificationForm({ mission, stage, onSaved, point }: { mission: Verific
     </form>;
 }
 
-export default function MissionVerificationPanel({ mission, canVerify, onSaved, compact = false, pickupPoint, deliveryPoint }: { mission: VerificationMission; canVerify: boolean; onSaved: () => Promise<void>; compact?: boolean; pickupPoint?: VerificationPoint; deliveryPoint?: VerificationPoint }) {
+export default function MissionVerificationPanel({ mission, canVerify, onSaved, compact = false, pickupPoint, deliveryPoint, visible = true }: { mission: VerificationMission; canVerify: boolean; onSaved: () => Promise<void>; compact?: boolean; pickupPoint?: VerificationPoint; deliveryPoint?: VerificationPoint; visible?: boolean }) {
     const stage = mission.missionStatus === "AT_PICKUP" && !mission.pickupVerified ? "PICKUP" :
         mission.missionStatus === "AT_DELIVERY" && !mission.deliveryVerified ? "DELIVERY" : null;
     return <div className={compact ? "verification-compact" : ""}>
         {!compact && <p className="mt-3 text-sm">Pickup: {mission.pickupVerified ? "Verified" : "Not verified"} · Delivery: {mission.deliveryVerified ? "Verified" : "Not verified"}</p>}
         {stage && mission.assignmentStatus === "ACTIVE" && (canVerify &&
             (stage === "PICKUP" ? mission.canVerifyPickup === true : mission.canVerifyDelivery === true)
-            ? <VerificationForm key={`${mission.missionId}-${stage}`} mission={mission} stage={stage} onSaved={onSaved} point={stage === "PICKUP" ? pickupPoint : deliveryPoint} />
+            ? <VerificationForm key={`${mission.missionId}-${stage}`} mission={mission} stage={stage} onSaved={onSaved} visible={visible} point={stage === "PICKUP" ? pickupPoint : deliveryPoint} />
             : <p className="mt-3 text-amber-500">Waiting for Warehouse Operator to verify {stage.toLowerCase()}. Only the Operator assigned to this station can confirm.</p>)}
         {mission.verifications?.map(v => <p key={v.verificationStage} className="text-xs mt-2">{v.verificationStage} · {v.verificationType} · user #{v.verifiedBy} · {new Date(v.verifiedAt).toLocaleString("en-GB")}{v.note ? ` · ${v.note}` : ""}</p>)}
         {mission.attempts?.length > 0 && <details className="mt-3 text-xs"><summary>Verification history ({mission.attempts.length})</summary>

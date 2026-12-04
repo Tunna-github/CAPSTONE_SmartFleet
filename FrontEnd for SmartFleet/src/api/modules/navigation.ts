@@ -34,6 +34,31 @@ export interface ApproachingRobot {
   lastReportedAtUtc: string;
 }
 
+export interface IntersectionPassage {
+  grantId: string;
+  robotCode: string;
+  event: "GRANT" | "ENTER" | "EXIT";
+  recordedAtUtc: string;
+  checkpointArUcoId: number | null;
+}
+
+export interface CorridorHold {
+  robotCode: string;
+  fromArUcoId: number;
+  toArUcoId: number;
+}
+
+export interface TrafficSnapshot {
+  mapRevision: number;
+  corridors: CorridorHold[];
+  intersections: IntersectionTraffic[];
+}
+
+export async function getTrafficSnapshot(signal: AbortSignal): Promise<TrafficSnapshot> {
+  const { data } = await apiClient.get<TrafficSnapshot>("/api/v1/navigation/traffic", { signal });
+  return data;
+}
+
 export interface IntersectionTraffic {
   intersectionArUcoId: number;
   activeRobotCode: string | null;
@@ -43,6 +68,7 @@ export interface IntersectionTraffic {
   heldRobotCode?: string | null;
   recovery?: { requestId: string; robotCode: string; taskId: number | null; reason: string } | null;
   lastServedRobotId: number;
+  history?: IntersectionPassage[];
   approachingCount: number;
   waitingCount: number;
   insideCount: number;

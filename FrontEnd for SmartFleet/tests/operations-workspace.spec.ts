@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Page, type WebSocketRoute } from "@playwright/test";
 
 async function setup(page: Page, role = "Warehouse Operator", beforeNavigate?: () => Promise<void>) {
     const user = { userId: 1, fullName: role, roles: [role] };
@@ -12,15 +12,17 @@ async function setup(page: Page, role = "Warehouse Operator", beforeNavigate?: (
         pickupVerified: false, deliveryVerified: false, packageRequired: true, pickupVerificationCode: "P1", deliveryVerificationCode: "D1", maxQrAttempts: 3,
         pickupQrAttempts: 0, deliveryQrAttempts: 0, held: false, stationPresenceFresh: true, canVerifyPickup: true, canVerifyDelivery: true, attempts: [], verifications: [],
         waypoints: [0, 2, 7].map((arucoId, i) => ({ arucoId, row: 2, col: i + 2, stage: i === 1 ? "PICKUP" : "DELIVERY" })) };
-    const state = { failRead: false, failScene: false, failFleet: false, loseResponse: false, sessionRequests: 0, posts: [] as any[] };
+    const inbox: { notificationId: number; isRead: boolean; title: string; message: string; severity: string; createdAt: string; relatedMissionId?: number }[] = [];
+    const state = { inbox, failRead: false, failScene: false, failFleet: false, loseResponse: false, sessionRequests: 0, posts: [] as any[] };
     const robots = ["R01", "R02"].map((robotCode, i) => ({ robotId: i + 1, robotCode, model: i ? "JetRacer" : "TurtleBot3",
         batteryPercent: 85, operationalStatus: i ? "AVAILABLE" : "BUSY", connectionStatus: "ONLINE", openIncidents: [] }));
     await page.route("https://localhost:7166/**", async route => {
         const req = route.request(), path = new URL(req.url()).pathname;
         if (path.endsWith("/users/me")) return route.fulfill({ json: user });
-        if (path === "/api/v1/notifications/inbox") return route.fulfill({ json: { items: [], unreadCount: 0 } });
+        if (path === "/api/v1/notifications/inbox") return route.fulfill({ json: { items: inbox, unreadCount: inbox.length } });
         if (path === "/api/v1/simulation") return route.fulfill({ status: state.failScene ? 503 : 200, json: { enabled: true, mapCompatible: true, streamReady: true } });
         if (path.endsWith("/simulation/session")) { state.sessionRequests++; return route.fulfill({ json: { viewerPath: "/simulation-viewer.html" } }); }
+        if (path === "/api/v1/missions/101") return route.fulfill({ json: mission });
         if (path === "/api/v1/missions") return route.fulfill({ status: state.failRead ? 503 : 200, json: state.failRead ? { message: "Mission state unavailable" } : [mission] });
         if (path.endsWith("/verifications")) {
             const body = req.postDataJSON(); state.posts.push(body);
@@ -208,7 +210,7 @@ test("SignalR connection changes leave the pending mission request running", asy
     const missionStarted = Promise.withResolvers<void>();
     const cancelled: string[] = [];
     page.on("requestfailed", request => {
-        if (request.url().endsWith("/api/v1/missions")) cancelled.push(request.failure()?.errorText ?? "");
+        if (new URL(request.url()).pathname === "/api/v1/missions") cancelled.push(request.failure()?.errorText ?? "");
     });
 
     await setup(page, "Warehouse Operator", async () => {
@@ -216,7 +218,7 @@ test("SignalR connection changes leave the pending mission request running", asy
             await negotiation.promise;
             await route.fulfill({ status: 503, json: {} });
         });
-        await page.route("**/api/v1/missions", async route => {
+        await page.route(url => url.pathname === "/api/v1/missions", async route => {
             missionStarted.resolve();
             await missionResponse.promise;
             await route.fallback();
@@ -239,6 +241,91 @@ test("SignalR connection changes leave the pending mission request running", asy
         negotiation.resolve();
         missionResponse.resolve();
     }
+});
+
+test("An arrival event refreshes the active workspace immediately through SignalR", async ({ page }) => {
+    const sockets: WebSocketRoute[] = [];
+    const connected = new Set<WebSocketRoute>();
+    const { mission } = await setup(page, "Warehouse Operator", async () => {
+        await page.route("**/hubs/robots/negotiate?*", route => route.fulfill({ json: {
+            negotiateVersion: 1, connectionId: "demo", connectionToken: "demo",
+            availableTransports: [{ transport: "WebSockets", transferFormats: ["Text"] }],
+        } }));
+        await page.routeWebSocket(/wss:\/\/localhost:7166\/hubs\/robots\?/, socket => {
+            sockets.push(socket);
+            socket.onMessage(message => {
+                if (typeof message === "string" && message.includes('"protocol"')) {
+                    socket.send("{}\x1e");
+                    connected.add(socket);
+                }
+            });
+        });
+        await page.route(url => url.pathname === "/api/v1/missions", async route => {
+            expect(route.request().url()).toContain("activeOnly=true");
+            await route.fallback();
+        });
+    });
+    const form = page.getByRole("form", { name: "PICKUP verification" });
+    await expect(form).toBeVisible();
+    mission.missionStatus = "NAVIGATING_TO_PICKUP";
+    const emit = (target: string) => {
+        for (const socket of sockets.filter(value => connected.has(value)))
+            socket.send(JSON.stringify({ type: 1, target, arguments: [{ missionId: 101 }] }) + "\x1e");
+    };
+    await expect.poll(() => connected.size).toBeGreaterThanOrEqual(2);
+    emit("MissionUpdated");
+    await expect(form).toHaveCount(0, { timeout: 1500 });
+    mission.missionStatus = "AT_PICKUP";
+    emit("MissionUpdated");
+    await expect(form).toBeVisible({ timeout: 1500 });
+});
+
+test("An incoming robot fault appears as a dismissible popup linking to its exact mission", async ({ page }) => {
+    const { state } = await setup(page);
+    await expect(page.getByText("0 unread notifications")).toBeAttached();
+    state.inbox.push({ notificationId: 1, isRead: false, severity: "ERROR", relatedMissionId: 101,
+        title: "R01 · T005 · Checkpoint timeout", message: "Last confirmed ArUco QR2 · Next planned QR7.", createdAt: new Date().toISOString() });
+    await expect(page.getByRole("alert").filter({ hasText: "R01 · T005 · Checkpoint timeout" })).toContainText("Last confirmed ArUco QR2");
+    await page.getByRole("link", { name: "Open mission" }).click();
+    await expect(page).toHaveURL(/\/missions\/101$/);
+    await expect(page.getByRole("heading", { name: "Mission M101 · Task #5 · R01" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Dismiss alert" })).toHaveCount(0);
+});
+
+test("The 2D map distinguishes held corridors from the planned route and shows crossing permissions", async ({ page }) => {
+    await setup(page);
+    await page.route("**/api/v1/navigation/traffic", route => route.fulfill({ json: {
+        mapRevision: 5,
+        corridors: [{ robotCode: "R01", fromArUcoId: 0, toArUcoId: 2 }],
+        intersections: [{ intersectionArUcoId: 2, activeRobotCode: "R01", activeRobotEntered: false,
+            blockedPendingPhysicalClearance: false, waitingRobotCodes: ["R02"] }],
+    } }));
+    await page.getByRole("button", { name: "Fleet map 2D", exact: true }).click();
+    const traffic = page.getByLabel("Traffic permissions and corridor holds");
+    await expect(traffic.getByText("R01 holds QR0 → QR2")).toBeVisible();
+    await expect(traffic).toContainText("R01 has permission to enter");
+    await expect(traffic).toContainText("Waiting: R02");
+    await expect(page.locator('svg line[aria-label="R01 holds QR0 → QR2"]')).toHaveCount(1);
+    expect(await page.locator('svg polyline[stroke-dasharray="6 4"]').count()).toBeGreaterThan(0);
+});
+
+test("Intersection Traffic retains grant, entry and exit after the crossing becomes empty", async ({ page }) => {
+    await setup(page);
+    const history = ["GRANT", "ENTER", "EXIT"].map((event, index) => ({
+        grantId: "round-robin-demo", event, robotCode: "R06", checkpointArUcoId: [6, 1, 7][index],
+        recordedAtUtc: "2026-12-04T03:00:0" + index + "Z",
+    }));
+    await page.route("**/api/v1/navigation/intersections", route => route.fulfill({ json: [{
+        intersectionArUcoId: 1, activeRobotCode: null, activeRobotEntered: false,
+        blockedPendingPhysicalClearance: false, lastServedRobotId: 6, history,
+        approachingCount: 0, waitingCount: 0, insideCount: 0, waitingRobotCodes: [], approachingRobots: [],
+    }] }));
+    await page.goto("/dashboard/navigation");
+    const passage = page.getByRole("list", { name: "Passage history for QR1" });
+    await expect(passage).toContainText("GRANT · R06");
+    await expect(passage).toContainText("ENTER · R06");
+    await expect(passage).toContainText("EXIT · R06");
+    await expect(passage).toContainText("Exited toward QR7");
 });
 
 test("Holds, stale presence and lost mission reads lock confirmation; unknown robot does not show another robot's transfer", async ({ page }) => {

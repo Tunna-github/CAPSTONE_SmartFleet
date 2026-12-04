@@ -12,6 +12,12 @@ public sealed class FleetRealtimePublisher(
 {
     public Task SimulationLayoutChangedAsync(CancellationToken ct = default) =>
         hub.Clients.All.SendAsync("SimulationLayoutChanged", new { changedAt = DateTime.UtcNow }, ct);
+    public Task MissionProgressUpdatedAsync(long missionId, CancellationToken ct = default) =>
+        hub.Clients.All.SendAsync("MissionUpdated", new { missionId }, ct);
+
+    public Task NotificationsChangedAsync(CancellationToken ct = default) =>
+        hub.Clients.All.SendAsync("NotificationsChanged", ct);
+
     public Task StationAssignmentsChangedAsync(CancellationToken ct = default) =>
         hub.Clients.All.SendAsync("StationAssignmentsChanged", new { changedAt = DateTime.UtcNow }, ct);
     public Task PoseUpdatedAsync(RobotPose pose,CancellationToken ct=default) => hub.Clients.All.SendAsync("RobotPoseUpdated",pose,ct);
@@ -95,6 +101,7 @@ public sealed class FleetRealtimePublisher(
             }).SingleOrDefaultAsync(ct);
         if (mission == null) return;
         await hub.Clients.All.SendAsync("MissionUpdated", mission, ct);
+        await NotificationsChangedAsync(ct);
         await TaskUpdatedAsync(mission.TaskId, ct);
         await RobotUpdatedAsync(mission.RobotCode, ct);
     }

@@ -116,7 +116,7 @@ export default function NavigationTrafficPage() {
 
       <div className="flex flex-wrap gap-2 items-center">
         <span className="text-xs" style={{ color: "var(--text-faint)" }}>
-          Map version {mapRevision ?? "not loaded"} {mapLoading ? "· loading..." : ""}
+          Map revision {mapRevision ?? "not loaded"} {mapLoading ? "· loading..." : ""}
         </span>
         <button className="rounded-lg px-3 py-2 text-xs font-semibold" style={buttonStyle}
           onClick={() => void refreshTraffic()}>Refresh traffic</button>
@@ -165,7 +165,7 @@ export default function NavigationTrafficPage() {
           {clearResult && <p role="status" className="text-sm">{clearResult}</p>}
           {!updatedAt && !trafficError && <p role="status">Loading crossing activity…</p>}
           {updatedAt && !trafficError && traffic.length === 0 && <p className="text-sm" style={{ color: "var(--text-faint)" }}>
-            No intersections configured. Use Warehouse Maps to add a QR marker and mark it as an intersection, then Save to Backend.
+            No crossings configured on this map. An administrator can mark checkpoints as intersections in Warehouse Maps.
           </p>}
           {traffic.map(item => (
             <div key={item.intersectionArUcoId} className="rounded-lg border p-3 space-y-2" style={{ borderColor: "var(--border-medium)" }}>
@@ -186,12 +186,25 @@ export default function NavigationTrafficPage() {
                 </div>
               ))}
               {item.approachingRobots.length === 0 && <p className="text-xs" style={{ color: "var(--text-faint)" }}>No robots are currently reporting an approach.</p>}
+              <details className="border-t border-[var(--border-subtle)] pt-2 text-xs" open={traffic.length === 1 || undefined}>
+                <summary className="cursor-pointer font-semibold">Passage history ({item.history?.length ?? 0})</summary>
+                <p className="sf-muted my-2">Grants follow round-robin order among eligible robots. EXIT records a confirmed checkpoint beyond the crossing.</p>
+                {item.history?.length ? <ol className="max-h-48 overflow-auto space-y-1" aria-label={"Passage history for QR" + item.intersectionArUcoId}>
+                  {[...item.history].reverse().map(event => <li key={event.grantId + event.event} className="flex flex-wrap gap-x-2">
+                    <time dateTime={event.recordedAtUtc}>{dateLabel(event.recordedAtUtc)}</time>
+                    <strong>{event.event} · {event.robotCode}</strong>
+                    {event.checkpointArUcoId != null && <span className="sf-muted">
+                      {event.event === "GRANT" ? "From" : event.event === "EXIT" ? "Exited toward" : "At"} QR{event.checkpointArUcoId}
+                    </span>}
+                  </li>)}
+                </ol> : <p className="sf-muted">No passages recorded yet.</p>}
+              </details>
               <CrossingRecoveryControls crossing={item} role={role}
                 unavailable={!!trafficError || !!mapError || mapLoading} onChange={refreshTraffic} />
               {role === "admin" && inspection?.intersectionArUcoId === item.intersectionArUcoId ? (
                 <form onSubmit={event => void onClear(event, item)} className="space-y-3 rounded-lg border p-3 text-sm">
                   <h3 className="font-semibold">Physical Clear · QR{item.intersectionArUcoId}</h3>
-                  <p className="sf-muted">Release the crossing after inspecting it. Resume paused missions separately.</p>
+                  <p className="sf-muted">Release the crossing after on-site inspection. A robot paused by an operator still needs Resume.</p>
                   {inspection.clearanceToken !== item.clearanceToken && (
                     <p role="alert">Crossing ownership changed. Close this form and inspect the crossing again.</p>
                   )}

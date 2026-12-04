@@ -11,7 +11,7 @@ namespace SmartFleetBE.Services;
 public sealed record VerificationRequest(string RequestId, string Stage, string Type,
     string? ScannedQr, string? ScannedPackageCode, bool PhysicalTransferConfirmed, string? Note);
 public sealed record VerificationResult(bool Accepted, string Result, bool Duplicate = false);
-public sealed record ProgressDecision(bool Accepted, string Reason, string Action = "STOP");
+public sealed record ProgressDecision(bool Accepted, string Reason, string Action = "STOP", bool NotifyWorkspace = false);
 
 public sealed class MissionExecutionService(SmartFleetDbContext db, QrDemoRouteService routes,
     IConfiguration config)
@@ -121,7 +121,7 @@ public sealed class MissionExecutionService(SmartFleetDbContext db, QrDemoRouteS
                 a.Station.Zone.WarehouseId == warehouseId && a.Station.StationType is "DELIVERY" or "TRANSFER"),
             route.StartArUcoId, route.PickupArUcoId, route.DeliveryArUcoId, route.PickupWaypointIndex,
             route.NextWaypointIndex, route.LastReachedArUcoId, route.PickupReached, route.DeliveryReached, route.Waypoints,
-            e.Mission.MissionStatus, e.Mission.Assignment.AssignmentStatus,
+            e.Mission.MissionStatus, e.Mission.FailureReason, e.Mission.Assignment.AssignmentStatus,
             PickupVerified = verifications.Any(v => v.VerificationStage == "PICKUP" && v.IsVerified),
             DeliveryVerified = verifications.Any(v => v.VerificationStage == "DELIVERY" && v.IsVerified),
             // The UI must use the same immutable expectations as VerifyAsync, not today's catalog.
@@ -135,11 +135,14 @@ public sealed class MissionExecutionService(SmartFleetDbContext db, QrDemoRouteS
             StatusHistory = history.Select(h => new { h.PreviousStatus, h.NewStatus, h.Source, h.ChangedBy, h.Reason, h.ChangedAt }).ToList() };
     }
 
-    public async Task<IReadOnlyList<object>> ViewsAsync(CancellationToken ct, int? userId = null)
+    public async Task<IReadOnlyList<object>> ViewsAsync(CancellationToken ct, int? userId = null, bool activeOnly = false)
     {
         // Five bounded queries instead of one round-trip per section per mission.
-        readExecutions = await Executions().AsNoTracking().OrderByDescending(e => e.Mission.Assignment.AssignmentStatus == "ACTIVE")
+        var executions = Executions().AsNoTracking();
+        if (activeOnly) executions = executions.Where(e => e.Mission.Assignment.AssignmentStatus == "ACTIVE");
+        readExecutions = await executions.OrderByDescending(e => e.Mission.Assignment.AssignmentStatus == "ACTIVE")
             .ThenByDescending(e => e.MissionId).Take(50).ToListAsync(ct);
+        if (readExecutions.Count == 0) return [];
         var ids = readExecutions.Select(e => e.MissionId).ToArray();
         var tasks = readExecutions.Select(e => e.Mission.Assignment.TaskId).ToArray();
         readVerifications = await db.DeliveryVerifications.AsNoTracking().Where(v => ids.Contains(v.MissionId)).ToListAsync(ct);
@@ -291,6 +294,7 @@ public sealed class MissionExecutionService(SmartFleetDbContext db, QrDemoRouteS
             view.Waypoints[report.WaypointIndex].ArucoId != report.ArucoId || report.WaypointIndex > e.NextWaypointIndex)
             return new(false, "Unknown, out-of-order or off-route waypoint.");
         var now = DateTime.UtcNow;
+        var notifyWorkspace = false;
         if (report.Event == "WAYPOINT_REACHED")
         {
             if (report.WaypointIndex == e.NextWaypointIndex && report.WaypointIndex > view.PickupWaypointIndex &&
@@ -306,6 +310,7 @@ public sealed class MissionExecutionService(SmartFleetDbContext db, QrDemoRouteS
             if (report.WaypointIndex == e.NextWaypointIndex)
             {
                 e.NextWaypointIndex++;
+                notifyWorkspace = true;
                 if (config.GetValue<bool>("Charging:Enabled") && report.WaypointIndex > 0)
                     await ChargingService.ConfirmDeparture(db, a.RobotId, report.ArucoId, ct);
                 var waypoint = await db.MissionWaypoints.SingleAsync(w => w.MissionId == e.MissionId && w.SequenceNumber == report.WaypointIndex + 1, ct);
@@ -321,7 +326,11 @@ public sealed class MissionExecutionService(SmartFleetDbContext db, QrDemoRouteS
         if (report.RobotStopped && report.WaypointIndex == e.NextWaypointIndex - 1 &&
             (report.WaypointIndex == view.PickupWaypointIndex || report.WaypointIndex == view.Waypoints.Count - 1) &&
             (e.StationPresenceAt == null || e.StationPresenceAt < now.AddSeconds(-3)))
+        {
+            notifyWorkspace |= e.StationPresenceAt == null || e.StationPresenceAt < now.AddSeconds(-15)
+                || e.StationPresenceAt < ProcessStartedAt;
             e.StationPresenceAt = now;
+        }
         var action = report.WaypointIndex == view.PickupWaypointIndex && !await Verified(e.MissionId, "PICKUP", ct) ? "WAIT_PICKUP_VERIFICATION" :
             report.WaypointIndex == view.Waypoints.Count - 1 ? (await Verified(e.MissionId, "DELIVERY", ct) ? "COMPLETE" : "WAIT_DELIVERY_VERIFICATION") : "CONTINUE";
         if (db.ChangeTracker.HasChanges()) { e.Revision++; e.UpdatedAt = now; }
@@ -329,6 +338,6 @@ public sealed class MissionExecutionService(SmartFleetDbContext db, QrDemoRouteS
         routes.RestoreMission(ReadRoute(e), e.RoutePayloadJson);
         if (report.WaypointIndex == e.NextWaypointIndex - 1)
             routes.RecordCameraProgress(code, report.ArucoId, report.HeadingDeg, e.MapRevision);
-        return new(true, "Progress persisted.", action);
+        return new(true, "Progress persisted.", action, notifyWorkspace);
     }
 }

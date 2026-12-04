@@ -83,8 +83,9 @@ public sealed class NotificationsController(SmartFleetDbContext db, IConfigurati
     private static Task<List<Notice>> RecentNotices(IQueryable<NotificationRecipient> recipients, CancellationToken ct) =>
         recipients.OrderByDescending(r => r.Notification.CreatedAt).ThenByDescending(r => r.NotificationId)
             .Take(100).Select(r => new Notice(r.NotificationId, r.IsRead, r.ReadAt, r.Notification.Title,
-                r.Notification.Message, r.Notification.Severity, r.Notification.CreatedAt)).ToListAsync(ct);
+                r.Notification.Message, r.Notification.Severity, r.Notification.CreatedAt,
+                r.Notification.RelatedMissionId)).ToListAsync(ct);
 
     private sealed record Notice(long NotificationId, bool IsRead, DateTime? ReadAt, string Title,
-        string Message, string Severity, DateTime CreatedAt);
+        string Message, string Severity, DateTime CreatedAt, long? RelatedMissionId);
 }

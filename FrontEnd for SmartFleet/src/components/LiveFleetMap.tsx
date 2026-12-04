@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { apiClient } from "../api/client";
 import { useWarehouseMap } from "../context/WarehouseMapContext";
+import { getTrafficSnapshot, type TrafficSnapshot } from "../api/modules/navigation";
 import type { RobotInfo } from "../api/modules/robots";
 import { WarehouseGrid } from "./WarehouseGrid";
 import useRobotPoses from "../hooks/useRobotPoses";
@@ -31,6 +32,8 @@ export default function LiveFleetMap({ robots, selectedRobot, onSelectRobot, sho
     const selected = selectedRobot ?? localSelected;
     const setSelected = (code: string) => { setLocalSelected(code); onSelectRobot?.(code); };
     const [error, setError] = useState("");
+    const [traffic, setTraffic] = useState<TrafficSnapshot | null>(null);
+    const [trafficUnavailable, setTrafficUnavailable] = useState(false);
     const [zoom, setZoom] = useState(1);
     const [pan, setPan] = useState({ x: 0, y: 0 });
     const [directions, setDirections] = useState(true);
@@ -63,8 +66,36 @@ export default function LiveFleetMap({ robots, selectedRobot, onSelectRobot, sho
         void refresh(); const timer = window.setInterval(() => void refresh(), 5000);
         return () => { disposed = true; window.clearInterval(timer); };
     }, [mapRevision, externalSnapshot]);
+    useEffect(() => {
+        const controller = new AbortController();
+        let pending = false;
+        async function refreshTraffic() {
+            if (pending || controller.signal.aborted) return;
+            pending = true;
+            try {
+                const data = await getTrafficSnapshot(controller.signal);
+                if (!Array.isArray(data?.corridors) || !Array.isArray(data?.intersections)) throw new Error("Invalid traffic snapshot");
+                if (!controller.signal.aborted) { setTraffic(data); setTrafficUnavailable(false); }
+            } catch {
+                if (!controller.signal.aborted) { setTraffic(null); setTrafficUnavailable(true); }
+            } finally { pending = false; }
+        }
+        void refreshTraffic();
+        const timer = window.setInterval(() => void refreshTraffic(), 2000);
+        return () => { controller.abort(); window.clearInterval(timer); };
+    }, [mapRevision]);
+
     const points = warehouseLayout.flatMap((row, y) => row.flatMap((cell, x) =>
         cell.type === "qr" && cell.arucoId != null ? [{ id: cell.arucoId, x, y }] : []));
+    const liveTraffic = traffic?.mapRevision === mapRevision ? traffic : null;
+    const segments = (liveTraffic?.corridors ?? []).flatMap(hold => {
+        const from = points.find(point => point.id === hold.fromArUcoId);
+        const to = points.find(point => point.id === hold.toArUcoId);
+        if (!from || !to || from.id === to.id) return [];
+        return [{ from, to, label: hold.robotCode + " holds QR" + from.id + " → QR" + to.id }];
+    });
+    const crossings = (liveTraffic?.intersections ?? []).filter(crossing =>
+        crossing.activeRobotCode || crossing.waitingRobotCodes.length || crossing.blockedPendingPhysicalClearance);
     const active = missions.filter(m => m.mapRevision === mapRevision && m.assignmentStatus === "ACTIVE");
     const markers = robots.flatMap((robot, index) => {
         if (robot.isActive === false || mapRobots && !mapRobots.includes(robot.robotCode)) return [];
@@ -105,12 +136,26 @@ export default function LiveFleetMap({ robots, selectedRobot, onSelectRobot, sho
     return <div className="h-full flex flex-col min-h-0">
         <div className="flex items-center flex-wrap gap-3 px-3 py-2 text-xs">
             <span role={mapError || error ? "alert" : "status"}>{mapError || error || (compact && mapRevision == null ? "Loading warehouse map…" :
-                `Map ${mapRevision ?? "loading"} · ${markers.length} located robots · ${connected ? (compact ? "Live updates" : "SignalR connected") : (compact ? "Live connection unavailable" : "Snapshot/reconnecting")}`)}</span>
+                `Map revision ${mapRevision ?? "loading"} · ${markers.length} located robots · ${connected ? (compact ? "Live updates" : "SignalR connected") : (compact ? "Live connection unavailable" : "Snapshot/reconnecting")}`)}</span>
             {selectedRobot === undefined && <label className="ml-auto">Follow robot <select aria-label="Follow robot" className="ml-2 rounded border bg-[var(--surface-2)] p-1" value={selected} onChange={e => setSelected(e.target.value)}>
                 <option value="">All robots</option>{robots.map(r => <option key={r.robotCode} value={r.robotCode}>{r.robotCode}</option>)}
             </select></label>}
         </div>
         {!compact && legend}
+        <div className="px-3 pb-2 text-xs space-y-1" aria-label="Traffic permissions and corridor holds">
+            <p className="sf-muted">Dashed lines show the planned route. Solid red shows a reserved corridor.</p>
+            {trafficUnavailable && <p className="sf-muted">Live traffic snapshot unavailable.</p>}
+            {segments.length > 0 && <ul className="flex flex-wrap gap-x-4">{segments.map(segment =>
+                <li key={segment.label}>{segment.label}</li>)}</ul>}
+            {crossings.map(crossing => <p key={crossing.intersectionArUcoId}>
+                <strong>QR{crossing.intersectionArUcoId}</strong> · {crossing.blockedPendingPhysicalClearance
+                    ? "Blocked for onsite recovery" + (crossing.heldRobotCode ? " · " + crossing.heldRobotCode : "")
+                    : crossing.activeRobotCode
+                        ? crossing.activeRobotCode + (crossing.activeRobotEntered ? " is inside" : " has permission to enter")
+                        : "No entry grant"}
+                {crossing.waitingRobotCodes.length > 0 && " · Waiting: " + crossing.waitingRobotCodes.join(", ")}
+            </p>)}
+        </div>
         <div className="flex flex-wrap items-center gap-2 px-3 py-2 border-y border-[var(--border-subtle)]" aria-label="Map view controls">
             <div className="inline-flex items-center gap-1">
                 <button className="sf-button !px-3 !py-1" aria-label="Zoom out map" disabled={zoom <= 1} onClick={() => changeZoom(-.25)}>−</button>
@@ -146,7 +191,7 @@ export default function LiveFleetMap({ robots, selectedRobot, onSelectRobot, sho
             </div> : <WarehouseGrid robots={markers} grid={warehouseLayout} links={links} focusQrNetwork showStationLabels={!compact}
             directedLinks={directedLinks}
             scale={zoom} panOffset={pan} showDirections={directions}
-            missionRoutes={routes} onRobotClick={setSelected} animateRobots={false} />}</div>
+            missionRoutes={routes} heldSegments={segments} onRobotClick={setSelected} animateRobots={false} />}</div>
         {showRobotStatus && <div className="flex flex-wrap gap-2 p-2 border-t border-[var(--border-subtle)]" aria-label="Live robot status">
             {robots.map((robot,index) => {
                 const mission=active.find(m=>m.robotCode===robot.robotCode);

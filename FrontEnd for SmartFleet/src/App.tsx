@@ -170,6 +170,7 @@ export default function App() {
 
               <Route element={<ProtectedLayout />}>
                 <Route path="/profile" element={<UserProfilePage />} />
+                <Route path="/missions/:missionId" element={<QrMissionMonitorPage />} />
                 <Route path="/simulation" element={null} />
                 <Route path="/warehouse-stations" element={<WarehouseStationsPage />} />
 

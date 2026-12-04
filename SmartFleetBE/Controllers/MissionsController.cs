@@ -14,11 +14,11 @@ public sealed class MissionsController(MissionExecutionService service, FleetRea
     SmartFleetDbContext db, ILogger<MissionsController> logger) : ControllerBase
 {
     [HttpGet]
-    public async Task<IActionResult> List(CancellationToken ct)
+    public async Task<IActionResult> List(CancellationToken ct, [FromQuery] bool activeOnly = false)
     {
         try
         {
-            return Ok(await service.ViewsAsync(ct, int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!)));
+            return Ok(await service.ViewsAsync(ct, int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!), activeOnly));
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {

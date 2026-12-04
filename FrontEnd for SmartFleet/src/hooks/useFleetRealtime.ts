@@ -61,11 +61,12 @@ export function useFleetRealtime(
     onMission?: () => void,
     onAssignments?: () => void,
     enabled = true,
+    onNotifications?: () => void,
 ): FleetConnectionStatus {
     const [status, setStatus] = useState<FleetConnectionStatus>("CONNECTING");
 
-    const callbacksRef = useRef({ onBattery, onRobot, onReconnect, onLidar, onMission, onAssignments });
-    callbacksRef.current = { onBattery, onRobot, onReconnect, onLidar, onMission, onAssignments };
+    const callbacksRef = useRef({ onBattery, onRobot, onReconnect, onLidar, onMission, onAssignments, onNotifications });
+    callbacksRef.current = { onBattery, onRobot, onReconnect, onLidar, onMission, onAssignments, onNotifications };
 
     useEffect(() => {
         if (!enabled) { setStatus("DISCONNECTED"); return; }
@@ -90,6 +91,7 @@ export function useFleetRealtime(
         });
         connection.on("MissionUpdated", () => { if (!disposed) callbacksRef.current.onMission?.(); });
         connection.on("TaskUpdated", () => { if (!disposed) callbacksRef.current.onMission?.(); });
+        connection.on("NotificationsChanged", () => { if (!disposed) callbacksRef.current.onNotifications?.(); });
         connection.on("StationAssignmentsChanged", () => { if (!disposed) callbacksRef.current.onAssignments?.(); });
         connection.on("SimulationLayoutChanged", () => { if (!disposed) void callbacksRef.current.onReconnect().catch(() => {}); });
 

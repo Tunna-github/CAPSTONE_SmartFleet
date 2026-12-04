@@ -66,18 +66,17 @@ public sealed class QrDemoProgressWorker(IServiceScopeFactory scopes, IConfigura
                     var localization = routes.ReceiveProgress(parts[2], report);
                     result = new(localization.Accepted, localization.Reason);
                 }
-                await publisher.PublishAsync($"smartfleet/robot/{parts[2]}/qr-progress-ack", JsonSerializer.Serialize(new
+                var ack = publisher.PublishAsync($"smartfleet/robot/{parts[2]}/qr-progress-ack", JsonSerializer.Serialize(new
                 { eventId = report.EventId, missionId = report.MissionId, accepted = result.Accepted,
                     reason = result.Reason, action = result.Action }, Options), stoppingToken);
-                if (result.Accepted && report.Event == "WAYPOINT_REACHED")
+                if (result.NotifyWorkspace)
                 {
-                    try
-                    {
-                        var assignment = await db.Missions.Where(m => m.MissionId == report.MissionId).Select(m => m.AssignmentId).SingleAsync(stoppingToken);
-                        await realtime.MissionUpdatedAsync(assignment, stoppingToken);
-                    }
+                    try { await realtime.MissionProgressUpdatedAsync(report.MissionId, stoppingToken); }
                     catch (Exception ex) when (ex is not OperationCanceledException) { logger.LogWarning(ex, "Progress committed; realtime broadcast failed"); }
                 }
+                if (result.Accepted && report.Event == "CHARGE_FAILED")
+                    await realtime.NotificationsChangedAsync(stoppingToken);
+                await ack;
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }
             catch (Exception ex) { logger.LogError(ex, "QR progress failed; robot will remain stopped and retry the same event"); }
