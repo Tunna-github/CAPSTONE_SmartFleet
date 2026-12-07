@@ -90,9 +90,9 @@ test("zero virtual robots switches every viewer to the physical 2D map after com
   await expect(page.getByRole("button", { name: "Fleet map 2D" })).toHaveAttribute("aria-pressed", "true");
 });
 
-for (const role of ["Warehouse Operator", "Maintenance Technician"]) test(`${role} only sees setup and camera locations`, async ({ page }) => {
+for (const role of ["Warehouse Operator", "Maintenance Technician"]) test(`${role} does not see simulation setup`, async ({ page }) => {
   const { requests } = await setup(page, role); await page.goto("/simulation");
-  await expect(page.getByLabel("R01 starting QR")).toBeDisabled();
+  await expect(page.getByLabel("R01 starting QR")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Apply simulation setup" })).toHaveCount(0);
   expect(requests).toHaveLength(0);
 });

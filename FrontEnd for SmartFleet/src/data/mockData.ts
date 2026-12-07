@@ -6,8 +6,10 @@ export interface Task {
     taskId?: number | string;
     warehouseId?: number; warehouseName?: string;
     id: string; pickup: string; delivery: string; packageInfo: string;
+    dispatchMode?: "AUTO" | "MANUAL";
+    packageCode?: string | null;
     priority: Priority; robotId: string | null; status: TaskStatus; created: string;
-    createdAt?: string; completedAt?: string | null;
+    createdAt?: string; assignedAt?: string | null; completedAt?: string | null;
 }
 
 export interface Robot {

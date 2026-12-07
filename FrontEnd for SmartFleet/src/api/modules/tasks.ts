@@ -47,11 +47,13 @@ interface TransportTaskApiModel {
     deliveryStationName?: string;
     priorityLevel?: number | string;
     taskStatus?: string;
-    packageCode?: string;
+    dispatchMode?: DispatchMode;
+    packageCode?: string | null;
     itemDescription?: string;
     payloadWeightKg?: number | null;
     scheduledTime?: string | null;
     createdAt?: string;
+    assignedAt?: string | null;
     completedAt?: string | null;
     assignedRobotId?: string | null;
     robotId?: string | null;
@@ -235,11 +237,14 @@ function normalizeTask(
         delivery:
             item.deliveryStationName || "Unknown delivery",
         packageInfo: normalizePackageInfo(item),
+        dispatchMode: item.dispatchMode,
+        packageCode: item.packageCode,
         priority: normalizePriority(item.priorityLevel),
         robotId: robotId ? String(robotId) : null,
         status: normalizeStatus(item.taskStatus),
         created: normalizeCreated(item.createdAt),
         createdAt: item.createdAt,
+        assignedAt: item.assignedAt,
         completedAt: item.completedAt,
     };
 }

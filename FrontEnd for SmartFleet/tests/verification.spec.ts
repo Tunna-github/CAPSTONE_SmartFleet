@@ -2,7 +2,7 @@ import { test, expect, type Page } from "@playwright/test";
 
 const stationQrPng = "iVBORw0KGgoAAAANSUhEUgAAAJEAAACRAQAAAADro2eOAAAA1ElEQVR4nO3VMW7DMBAEwBVUsOQT7ifKxwSQgD5m/eSecCULIRuQjmE7aVJoncbXccrF7RH8NRVv+08LABOr8QIgiayQOyvSTlJla39W4x4wrUFvmyel9fyuIT5neqb1PYjV0s/dONFe0o/ibYriWLLMWNE+AmhL3jxpLGYHMDsvWE1k3Lwt+TAAxamxQK/L7A35eNiNU21MFLa+cNTY9U6OXs6ustFLGHceprJxXw7DxHumCgtYQ6YrrRcHuZrKbv/WZ96osu87OYpDjb3i7r6Nf7MvRgjEbE9gWPcAAAAASUVORK5CYII=";
 
-async function setup(page: Page, role = "Warehouse Operator") {
+async function setup(page: Page, role = "Warehouse Operator", open = true) {
     const user = { userId: 1, fullName: "Verification Tester", username: "test", email: "test@example.invalid", roles: [role] };
     await page.addInitScript(user => { localStorage.setItem("smartfleet_access_token", "test-only"); localStorage.setItem("smartfleet_user", JSON.stringify(user)); }, user);
     const mission = { missionId: 101, assignmentId: 102, taskId: 103, robotCode: "R01", mapRevision: 5,
@@ -28,7 +28,12 @@ async function setup(page: Page, role = "Warehouse Operator") {
         return route.fulfill({ json: path.endsWith("/positions") || path.endsWith("/localizations") ? {} : [] });
     });
     await page.goto(role === "Administrator" ? "/admin/qr-missions" : "/dashboard/qr-missions", { waitUntil: "domcontentloaded" });
+    if (open) await openMission(page);
     return { mission, posts };
+}
+
+async function openMission(page: Page) {
+    await page.getByRole("button", { name: "View details for mission M101" }).click();
 }
 
 test("Operator must confirm goods and scan station/package before pickup can continue", async ({ page }) => {
@@ -43,7 +48,7 @@ test("Operator must confirm goods and scan station/package before pickup can con
     await expect.poll(() => posts.length).toBe(1);
     expect(posts[0].physicalTransferConfirmed).toBe(true);
     expect(posts[0].requestId).toMatch(/^[0-9a-f-]{36}$/);
-    await expect(page.getByText("NAVIGATING_TO_DELIVERY", { exact: true })).toBeVisible();
+    await expect(page.getByRole("dialog").getByText("Navigating to delivery", { exact: true })).toBeVisible();
 });
 
 test("Wrong QR leaves robot waiting; manual confirmation requires a reason", async ({ page }) => {
@@ -52,7 +57,7 @@ test("Wrong QR leaves robot waiting; manual confirmation requires a reason", asy
     await form.getByLabel("Station QR payload").fill("WRONG"); await form.getByLabel("Package code").fill("BOX-1");
     await form.getByRole("checkbox").check(); await form.getByRole("button", { name: "Confirm pickup" }).click();
     await expect(form.getByRole("alert")).toContainText("station QR or package does not match");
-    await expect(page.getByText("AT_PICKUP", { exact: true })).toBeVisible();
+    await expect(page.getByRole("dialog").getByText("At pickup", { exact: true })).toBeVisible();
     await form.getByLabel("Verification method").selectOption("MANUAL");
     await expect(form.getByRole("button", { name: "Confirm pickup" })).toBeDisabled();
     await form.getByLabel("Manual verification reason").fill("Scanner damaged; goods checked physically.");
@@ -71,6 +76,7 @@ test("Namespaced station clearly accepts a short QR without pre-filling physical
     const {mission,posts}=await setup(page);
     mission.pickupArUcoId=6;mission.pickupVerificationCode="WH1:QR6";
     await page.reload({ waitUntil: "domcontentloaded" });
+    await openMission(page);
     const form=page.getByRole("form",{name:"PICKUP verification"});
     await expect(form.getByLabel("Accepted station QR")).toContainText("QR6");
     await expect(form.getByLabel("Accepted station QR")).toContainText("WH1:QR6");
@@ -83,13 +89,15 @@ test("Namespaced station clearly accepts a short QR without pre-filling physical
 });
 
 test("Marker line demo with unknown heading keeps the mission and verification screen usable", async ({page}) => {
-    await setup(page);
+    await setup(page, "Warehouse Operator", false);
     await page.route("https://localhost:7166/api/v1/demo-routing/robots/positions",r=>r.fulfill({json:{R01:1}}));
     await page.route("https://localhost:7166/api/v1/demo-routing/robots/localizations",r=>r.fulfill({json:{
         R01:{arucoId:1,headingDeg:null,mapRevision:5,source:"ARUCO_LINE_DEMO"}
     }}));
     await page.reload({ waitUntil: "domcontentloaded" });
+    await page.getByText("Live checkpoint snapshot", { exact: true }).click();
     await expect(page.getByText("Camera checkpoint · heading not measured",{exact:false})).toBeVisible();
+    await openMission(page);
     await expect(page.getByRole("form",{name:"PICKUP verification"})).toBeVisible();
     await expect(page.getByText("Heading 0.0°",{exact:false})).toHaveCount(0);
 });
@@ -151,5 +159,5 @@ test("LAN HTTP without crypto.randomUUID can submit an idempotent UUID v4 verifi
     await form.getByRole("button", { name: "Confirm pickup" }).click();
     await expect.poll(() => posts.length).toBe(1);
     expect(posts[0].requestId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
-    await expect(page.getByText("NAVIGATING_TO_DELIVERY", { exact: true })).toBeVisible();
+    await expect(page.getByRole("dialog").getByText("Navigating to delivery", { exact: true })).toBeVisible();
 });

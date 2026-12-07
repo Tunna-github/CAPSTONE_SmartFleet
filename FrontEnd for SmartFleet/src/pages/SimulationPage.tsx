@@ -5,6 +5,7 @@ import SimulationDemoPanel from "../components/SimulationDemoPanel";
 import { Link } from "react-router-dom";
 import { apiClient } from "../api/client";
 import { getRobots, type RobotInfo } from "../api/modules/robots";
+import { useCatalog } from "../api/modules/catalog";
 import LiveFleetMap from "../components/LiveFleetMap";
 import MissionOperationsPanel, { needsTransfer } from "../components/MissionOperationsPanel";
 import useMissionWorkspace from "../hooks/useMissionWorkspace";
@@ -15,6 +16,7 @@ import "./AdminTracking.css";
 export default function SimulationPage({ visible = true }: { visible?: boolean }) {
     const { role } = useAuth();
     const admin = role === "admin";
+    const { catalog } = useCatalog(visible);
     const [status, setStatus] = useState<{ enabled: boolean; mapCompatible: boolean; streamReady?: boolean; sceneId: string } | null>(null);
     const [robots, setRobots] = useState<RobotInfo[]>([]);
     const [fleetLoaded, setFleetLoaded] = useState(false);
@@ -27,6 +29,7 @@ export default function SimulationPage({ visible = true }: { visible?: boolean }
     const [busy, setBusy] = useState(false);
     const connecting = useRef(false);
     const viewerRequested = useRef(false);
+    const previousOperatorScene = useRef<string | undefined>(undefined);
     const reconnectTimer = useRef<number | undefined>(undefined);
     const reconnects = useRef({ count: 0, since: 0 });
     const [tab, setTab] = useState(admin ? "2d" : "3d");
@@ -97,6 +100,17 @@ export default function SimulationPage({ visible = true }: { visible?: boolean }
         } catch (ex) { setError((ex as { message?: string }).message || "Cannot connect to Webots."); }
         finally { connecting.current = false; setBusy(false); }
     }
+    useEffect(() => {
+        if (!visible || admin || !status?.sceneId) return;
+        const previous = previousOperatorScene.current;
+        previousOperatorScene.current = status.sceneId;
+        if (previous && previous !== status.sceneId) {
+            setViewer("");
+            setViewerReady(false);
+            setError("");
+            if (viewerRequested.current) void connect();
+        }
+    }, [admin, visible, status?.sceneId]);
     const setup = <>
         <SharedMapNotice visible={visible} sceneId={status?.sceneId} onMapChanged={() => {
             setViewer(""); setViewerReady(false); setError("");
@@ -117,7 +131,6 @@ export default function SimulationPage({ visible = true }: { visible?: boolean }
             </div>
             <Link className="sf-button shrink-0" to="/simulation" target="_blank" rel="noopener noreferrer">Open tracking in new tab ↗</Link>
         </header>
-        {!admin && setup}
         {admin ? <dl className="admin-tracking-summary" aria-label="Fleet overview">
             <div className="sf-card"><dt>Robots online</dt><dd>{fleetLoaded && !fleetError ? <>{online} <span>/ {robots.length} registered</span></> : "—"}</dd></div>
             <div className="sf-card"><dt>Active missions</dt><dd>{fresh ? active.length : "—"}</dd></div>
@@ -144,7 +157,7 @@ export default function SimulationPage({ visible = true }: { visible?: boolean }
                 {(!admin || tab === "3d") && error && <p role="alert" className="sf-notice sf-notice-danger m-3">{error}</p>}
                 {sceneError && (!admin || tab === "3d") && <p role="alert" className="sf-notice sf-notice-danger m-3">3D availability could not be refreshed. Retrying automatically.</p>}
                 <div className="tracking-viewport">
-                    {mapOpened && <div className="tracking-view" style={{ display: tab === "2d" ? "flex" : "none" }}><LiveFleetMap key={status?.sceneId ?? "initial"} robots={robots} selectedRobot={selectedRobot} onSelectRobot={setSelectedRobot} showRobotStatus={false} missionSnapshot={missions} compact={admin} /></div>}
+                    {mapOpened && <div className="tracking-view" style={{ display: tab === "2d" ? "flex" : "none" }}><LiveFleetMap key={status?.sceneId ?? "initial"} robots={robots} selectedRobot={selectedRobot} onSelectRobot={setSelectedRobot} showRobotStatus={false} missionSnapshot={missions} compact={admin} tracking={{ catalog, fleetFresh: fleetLoaded && !fleetError }} /></div>}
                     <div className="tracking-view tracking-view-3d" style={{ display: tab === "3d" ? "flex" : "none" }}>
                         {viewer ? <iframe ref={viewerFrame} src={viewer} title="Live Webots 3D simulation" className="w-full h-full border-0" allow="fullscreen" /> : admin ?
                             <div className="tracking-placeholder">
@@ -170,7 +183,7 @@ export default function SimulationPage({ visible = true }: { visible?: boolean }
                 </div>}
                 {(!admin || tab === "3d" && viewer) && <div className="tracking-stage-footer"><span><i className={`status-dot ${viewerReady ? "online" : ""}`} />{viewerReady ? "3D connected" : viewer ? "3D connecting" : "3D disconnected"}</span>{!admin && <span>3D stays connected while navigating. Interrupted viewing sessions reconnect automatically while you remain signed in.</span>}</div>}
             </section>
-            <div className={admin ? "min-w-0" : "min-w-0 overflow-auto"}><MissionOperationsPanel missions={missions} selectedRobot={selectedRobot} onSelectRobot={setSelectedRobot} fresh={fresh} error={missionError} onSaved={reload} visible={visible} />{!admin && <ChargingPanel visible={visible}/>}</div>
+            <div className={admin ? "min-w-0" : "min-w-0 overflow-auto"}><MissionOperationsPanel missions={missions} selectedRobot={selectedRobot} onSelectRobot={setSelectedRobot} fresh={fresh} error={missionError} onSaved={reload} visible={visible} catalog={catalog} />{!admin && <ChargingPanel visible={visible}/>}</div>
         </div>
         {admin && <>
             <AdminTrackingFleet robots={robots} missions={active} fleetLoaded={fleetLoaded} fleetError={fleetError} fresh={fresh}

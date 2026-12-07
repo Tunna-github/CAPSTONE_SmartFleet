@@ -69,7 +69,7 @@ test("admin dashboard shows registered robot rather than seed assets", async ({ 
   await setup(page, "Administrator");
   await page.route("**/api/v1/notifications**", route => route.fulfill({ json: { items: [], unreadCount: 0 } }));
   await page.goto("/admin");
-  await expect(page.getByRole("cell", { name: "REAL-R99", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "REAL-R99", exact: true })).toBeVisible();
   await expect(page.getByText("AMR-001", { exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Add Robot", exact: true })).toHaveCount(0);
   await expect(page.getByText("142", { exact: true })).toHaveCount(0);
@@ -77,11 +77,11 @@ test("admin dashboard shows registered robot rather than seed assets", async ({ 
   await search.fill("missing robot");
   await expect(page.getByText("No robots match your search.")).toBeVisible();
   await search.fill("JetRacer");
-  await expect(page.getByRole("cell", { name: "REAL-R99", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "REAL-R99", exact: true })).toBeVisible();
   await search.fill("");
   for (const width of [390, 1280, 1920]) {
     await page.setViewportSize({ width, height: 900 });
-    const map = await page.getByRole("region", { name: "Warehouse map" }).boundingBox();
+    const map = await page.getByRole("region", { name: "Warehouse live map" }).boundingBox();
     const directory = await page.getByRole("region", { name: "Robot directory" }).boundingBox();
     expect(map && directory && (map.y + map.height <= directory.y || map.x + map.width <= directory.x)).toBeTruthy();
   }

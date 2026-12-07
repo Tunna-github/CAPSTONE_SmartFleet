@@ -307,6 +307,7 @@ test("The 2D map distinguishes held corridors from the planned route and shows c
     await expect(traffic).toContainText("Waiting: R02");
     await expect(page.locator('svg line[aria-label="R01 holds QR0 → QR2"]')).toHaveCount(1);
     expect(await page.locator('svg polyline[stroke-dasharray="6 4"]').count()).toBeGreaterThan(0);
+    await expect(page.locator('svg [data-robot-code="R01"][data-online="true"] .ops-robot-online')).toBeVisible();
 });
 
 test("Intersection Traffic retains grant, entry and exit after the crossing becomes empty", async ({ page }) => {
@@ -321,7 +322,7 @@ test("Intersection Traffic retains grant, entry and exit after the crossing beco
         approachingCount: 0, waitingCount: 0, insideCount: 0, waitingRobotCodes: [], approachingRobots: [],
     }] }));
     await page.goto("/dashboard/navigation");
-    const passage = page.getByRole("list", { name: "Passage history for QR1" });
+    const passage = page.getByRole("table", { name: "Recorded intersection passages" });
     await expect(passage).toContainText("GRANT · R06");
     await expect(passage).toContainText("ENTER · R06");
     await expect(passage).toContainText("EXIT · R06");
@@ -348,22 +349,22 @@ test("A confirmed checkpoint moves the map marker without waiting for the positi
     await expect.poll(() => sockets.size).toBeGreaterThanOrEqual(2);
     const robot = page.locator('g[data-robot-code="R01"]');
     await expect(robot).toBeVisible();
-    const marker = robot.locator("rect");
-    const before = Number(await marker.getAttribute("x"));
+    const markerX = () => robot.evaluate(el => (el as unknown as SVGGraphicsElement).transform.baseVal.getItem(0).matrix.e);
+    const before = await markerX();
     const accepted = Date.now();
     const send = (arucoId: number | null, acceptedAt: number, mapRevision: number) => {
         for (const socket of sockets) socket.send(JSON.stringify({ type: 1, target: "RobotCheckpointUpdated",
             arguments: [{ robotCode: "R01", arucoId, mapRevision, acceptedAtUtc: new Date(acceptedAt).toISOString() }] }) + "\x1e");
     };
     send(7, accepted, mission.mapRevision);
-    await expect.poll(async () => Number(await marker.getAttribute("x")), { timeout: 1400 })
+    await expect.poll(markerX, { timeout: 1400 })
         .toBeGreaterThan(before);
-    const moved = await marker.getAttribute("x");
+    const moved = await markerX();
     send(0, accepted - 1, mission.mapRevision);
     send(0, accepted + 1, mission.mapRevision + 1);
     send(null, accepted + 2, mission.mapRevision);
     await expect(robot.locator("title")).toContainText("Last recorded checkpoint");
-    expect(await marker.getAttribute("x")).toBe(moved);
+    expect(await markerX()).toBe(moved);
 });
 
 test("Holds, stale presence and lost mission reads lock confirmation; unknown robot does not show another robot's transfer", async ({ page }) => {

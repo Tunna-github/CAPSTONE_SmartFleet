@@ -1,7 +1,7 @@
 import MissionEnergyPanel from "./MissionEnergyPanel";
 import { Link } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
-import { useCatalog } from "../api/modules/catalog";
+import { useCatalog, type Catalog } from "../api/modules/catalog";
 import MissionVerificationPanel from "./MissionVerificationPanel";
 import type { TrackingMission } from "../hooks/useMissionWorkspace";
 
@@ -20,13 +20,14 @@ const missionLabels: Record<string, string> = {
     FAILED: "Mission failed",
 };
 
-export default function MissionOperationsPanel({ missions, selectedRobot, onSelectRobot, fresh, error, onSaved, visible }: {
+export default function MissionOperationsPanel({ missions, selectedRobot, onSelectRobot, fresh, error, onSaved, visible, catalog: suppliedCatalog }: {
     missions: TrackingMission[]; selectedRobot: string; onSelectRobot: (code: string) => void;
-    fresh: boolean; error: string; onSaved: () => Promise<void>; visible: boolean;
+    fresh: boolean; error: string; onSaved: () => Promise<void>; visible: boolean; catalog?: Catalog | null;
 }) {
     const { user, role } = useAuth();
     const admin = role === "admin";
-    const { catalog } = useCatalog(visible);
+    const { catalog: localCatalog } = useCatalog(visible && suppliedCatalog === undefined);
+    const catalog = suppliedCatalog === undefined ? localCatalog : suppliedCatalog;
     const canVerify = user?.roles.includes("Warehouse Operator") ?? false;
     const canConfirm = (mission: TrackingMission) => canVerify && needsTransfer(mission) &&
         (mission.missionStatus === "AT_PICKUP" ? mission.canVerifyPickup === true : mission.canVerifyDelivery === true);

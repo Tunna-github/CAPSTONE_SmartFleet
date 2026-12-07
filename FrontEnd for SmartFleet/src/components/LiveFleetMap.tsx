@@ -7,6 +7,8 @@ import { WarehouseGrid } from "./WarehouseGrid";
 import useRobotPoses from "../hooks/useRobotPoses";
 import { useTheme } from "../context/ThemeContext";
 import useCharging from "../hooks/useCharging";
+import DashboardMap, { type DashboardMapOptions } from "./dashboard/DashboardMap";
+import "./dashboard/dashboard.css";
 
 interface Mission {
     robotCode: string; missionId: number; taskId: number; mapRevision: number;
@@ -16,9 +18,10 @@ interface Mission {
 const darkColors = ["#22d3ee", "#a78bfa", "#fb923c", "#34d399", "#f472b6", "#facc15"];
 const lightColors = ["#0e7490", "#7c3aed", "#c2410c", "#047857", "#be185d", "#a16207"];
 
-export default function LiveFleetMap({ robots, selectedRobot, onSelectRobot, showRobotStatus = true, missionSnapshot, compact = false }: { robots: RobotInfo[]; selectedRobot?: string; onSelectRobot?: (code: string) => void; showRobotStatus?: boolean; missionSnapshot?: Mission[]; compact?: boolean }) {
+export default function LiveFleetMap({ robots, selectedRobot, onSelectRobot, showRobotStatus = true, missionSnapshot, compact = false, dashboard, tracking }: { robots: RobotInfo[]; selectedRobot?: string; onSelectRobot?: (code: string) => void; showRobotStatus?: boolean; missionSnapshot?: Mission[]; compact?: boolean; dashboard?: DashboardMapOptions; tracking?: { fleetFresh: boolean; catalog: DashboardMapOptions["catalog"] } }) {
     const { warehouseLayout, links, directedLinks, mapError, mapRevision, reloadMap } = useWarehouseMap();
     const { theme } = useTheme();
+    const mapPresentation = dashboard ?? tracking;
     const charging = useCharging();
     const colors = theme === "light" ? lightColors : darkColors;
     const { poses, checkpoints, syncVersion, telemetry, connected, serverNow } = useRobotPoses(mapRevision);
@@ -29,6 +32,7 @@ export default function LiveFleetMap({ robots, selectedRobot, onSelectRobot, sho
     const [mapRobots, setMapRobots] = useState<string[] | null>(null);
     const [loadedMissions, setMissions] = useState<Mission[]>([]);
     const externalSnapshot = missionSnapshot !== undefined;
+    const onTraffic = dashboard?.onTraffic;
     const missions = missionSnapshot ?? loadedMissions;
     const [localSelected, setLocalSelected] = useState("");
     const selected = selectedRobot ?? localSelected;
@@ -94,15 +98,15 @@ export default function LiveFleetMap({ robots, selectedRobot, onSelectRobot, sho
             try {
                 const data = await getTrafficSnapshot(controller.signal);
                 if (!Array.isArray(data?.corridors) || !Array.isArray(data?.intersections)) throw new Error("Invalid traffic snapshot");
-                if (!controller.signal.aborted) { setTraffic(data); setTrafficUnavailable(false); }
+                if (!controller.signal.aborted) { setTraffic(data); setTrafficUnavailable(false); onTraffic?.(data.mapRevision === mapRevision ? data : null); }
             } catch {
-                if (!controller.signal.aborted) { setTraffic(null); setTrafficUnavailable(true); }
+                if (!controller.signal.aborted) { setTraffic(null); setTrafficUnavailable(true); onTraffic?.(null); }
             } finally { pending = false; }
         }
         void refreshTraffic();
         const timer = window.setInterval(() => void refreshTraffic(), 2000);
         return () => { controller.abort(); window.clearInterval(timer); };
-    }, [mapRevision]);
+    }, [mapRevision, onTraffic]);
 
     const points = warehouseLayout.flatMap((row, y) => row.flatMap((cell, x) =>
         cell.type === "qr" && cell.arucoId != null ? [{ id: cell.arucoId, x, y }] : []));
@@ -142,8 +146,15 @@ export default function LiveFleetMap({ robots, selectedRobot, onSelectRobot, sho
             tx: hasPose ? pose.x : point!.x, ty: hasPose ? pose.y : point!.y,
             heading: hasPose ? pose.yaw : undefined, battery: robot.batteryPercent ?? 0,
             mqtt: (robot.connectionStatus === "ONLINE" && (hasPose ? fresh : liveQr != null) ? "ONLINE" : "OFFLINE") as "ONLINE" | "OFFLINE",
-            missionId: null, color, positionLabel: hasPose ? `${fresh ? "Live" : "Stale"} ${pose.source === "ARUCO_IMU_ODOMETRY" ? "physical pose estimate" : "simulation pose"} · ${new Date(pose.capturedAtUtc).toLocaleTimeString("en-GB")}` : liveQr != null ? "Last camera-confirmed QR" : "Last recorded checkpoint · awaiting fresh camera localization" }];
+            missionId: null, color, positionLabel: hasPose ? `${fresh ? "Live" : "Stale"} ${pose.source === "ARUCO_IMU_ODOMETRY" ? "physical pose estimate" : "simulation pose"} · ${new Date(pose.capturedAtUtc).toLocaleTimeString("en-GB")}` : liveQr != null ? "Last camera-confirmed QR" : "Last recorded checkpoint · awaiting fresh camera localization",
+            checkpoint: point?.id ?? null, positionKind: hasPose ? (fresh ? "live" as const : "stale" as const) : "checkpoint" as const }];
     });
+    const onLocations = dashboard?.onLocations;
+    const locations = onLocations ? JSON.stringify(Object.fromEntries(markers.map(m =>
+        [m.id, { checkpoint: m.checkpoint, kind: m.positionKind }]))) : "";
+    useEffect(() => {
+        if (onLocations && locations) onLocations(JSON.parse(locations));
+    }, [onLocations, locations]);
     const routes = active.filter(m => !selected || selected === m.robotCode).map(m => ({ robotId: m.robotCode,
         color: colors[Math.max(0, robots.findIndex(r => r.robotCode === m.robotCode)) % colors.length],
         points: (m.waypoints ?? []).map(w => ({ x: w.col, y: w.row })) }));
@@ -164,17 +175,18 @@ export default function LiveFleetMap({ robots, selectedRobot, onSelectRobot, sho
             : "Colored: live position · Gray: stale pose · Yellow: last confirmed QR. Physical positions use ArUco/IMU/odometry estimates; Webots positions use simulation measurements."}</p>
         {directedLinks && <p className="px-3 pb-1 text-xs sf-muted">Arrows: one-way lanes · Purple: pickup/delivery bays · Amber: charging · Small dots: transit QR checkpoints</p>}
     </>;
-    return <div className="h-full flex flex-col min-h-0">
+    return <div className={`h-full flex flex-col min-h-0 ${tracking ? "ops-tracking-map" : ""}`}>
         <div className="flex items-center flex-wrap gap-3 px-3 py-2 text-xs">
             <span role={mapError || error ? "alert" : "status"}>{mapError || error || (compact && mapRevision == null ? "Loading warehouse map…" :
                 `Map revision ${mapRevision ?? "loading"} · ${markers.length} located robots · ${connected ? (compact ? "Live updates" : "SignalR connected") : (compact ? "Live connection unavailable" : "Snapshot/reconnecting")}`)}</span>
-            {selectedRobot === undefined && <label className="ml-auto">Follow robot <select aria-label="Follow robot" className="ml-2 rounded border bg-[var(--surface-2)] p-1" value={selected} onChange={e => setSelected(e.target.value)}>
+            {(selectedRobot === undefined || dashboard) && <label className="ml-auto">Follow robot <select aria-label="Follow robot" className="ml-2 rounded border bg-[var(--surface-2)] p-1" value={selected} onChange={e => setSelected(e.target.value)}>
                 <option value="">All robots</option>{robots.map(r => <option key={r.robotCode} value={r.robotCode}>{r.robotCode}</option>)}
             </select></label>}
         </div>
-        {!compact && legend}
-        <div className="px-3 pb-2 text-xs space-y-1" aria-label="Traffic permissions and corridor holds">
+        {!compact && !mapPresentation && legend}
+        {!dashboard && <div className="px-3 pb-2 text-xs space-y-1" aria-label="Traffic permissions and corridor holds">
             <p className="sf-muted">Dashed lines show the planned route. Solid red shows a reserved corridor.</p>
+            {tracking && <p className="sf-muted">Green light: online · Dashed ring: last QR checkpoint · Gray: offline or stale position</p>}
             {trafficUnavailable && <p className="sf-muted">Live traffic snapshot unavailable.</p>}
             {segments.length > 0 && <ul className="flex flex-wrap gap-x-4">{segments.map(segment =>
                 <li key={segment.label}>{segment.label}</li>)}</ul>}
@@ -186,7 +198,7 @@ export default function LiveFleetMap({ robots, selectedRobot, onSelectRobot, sho
                         : "No entry grant"}
                 {crossing.waitingRobotCodes.length > 0 && " · Waiting: " + crossing.waitingRobotCodes.join(", ")}
             </p>)}
-        </div>
+        </div>}
         <div className="flex flex-wrap items-center gap-2 px-3 py-2 border-y border-[var(--border-subtle)]" aria-label="Map view controls">
             <div className="inline-flex items-center gap-1">
                 <button className="sf-button !px-3 !py-1" aria-label="Zoom out map" disabled={zoom <= 1} onClick={() => changeZoom(-.25)}>−</button>
@@ -217,9 +229,12 @@ export default function LiveFleetMap({ robots, selectedRobot, onSelectRobot, sho
             onPointerCancel={() => { drag.current = null; setPanning(false); }}
             onPointerLeave={event => { if (!event.currentTarget.hasPointerCapture(event.pointerId)) drag.current = null; }}
             onClickCapture={event => { if (dragged.current) { event.preventDefault(); event.stopPropagation(); dragged.current = false; } }}>
-            {compact && mapRevision == null ? <div className="admin-tracking-map-empty sf-muted">
+            {(compact || mapPresentation) && mapRevision == null ? <div className="admin-tracking-map-empty sf-muted">
                 {mapError ? "Warehouse map unavailable." : "Waiting for the saved warehouse map…"}
-            </div> : <WarehouseGrid robots={markers} grid={warehouseLayout} links={links} focusQrNetwork showStationLabels={!compact}
+            </div> : mapPresentation ? <DashboardMap grid={warehouseLayout} links={links} directed={directedLinks} showDirections={directions}
+                scale={zoom} pan={pan} markers={markers} robots={robots} missions={active} routes={routes} traffic={liveTraffic}
+                selected={selected} onSelect={setSelected} catalog={mapPresentation.catalog} fleetFresh={mapPresentation.fleetFresh} />
+            : <WarehouseGrid robots={markers} grid={warehouseLayout} links={links} focusQrNetwork showStationLabels={!compact}
             directedLinks={directedLinks}
             scale={zoom} panOffset={pan} showDirections={directions}
             missionRoutes={routes} heldSegments={segments} onRobotClick={setSelected} animateRobots={false} />}</div>
@@ -239,6 +254,6 @@ export default function LiveFleetMap({ robots, selectedRobot, onSelectRobot, sho
                 {chosenMission ? ` · Task #${chosenMission.taskId} · ${chosenMission.missionStatus}` : " · No active mission"}</>}
             {heading != null && ` · Heading ${heading.toFixed(1)}°`}
             {odometry != null && ` · Odometry ${odometry.toFixed(2)} m (session)`}</p>}
-        {compact && <details className="admin-tracking-legend"><summary>Map legend</summary>{legend}</details>}
+        {compact && !mapPresentation && <details className="admin-tracking-legend"><summary>Map legend</summary>{legend}</details>}
     </div>;
 }
