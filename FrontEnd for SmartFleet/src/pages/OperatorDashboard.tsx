@@ -1,8 +1,9 @@
 import { useState, useEffect, useCallback } from "react";
+import { Link } from "react-router-dom";
 import { useData } from "../context/DataContext";
 import { getRobots, type RobotInfo } from "../api/modules/robots";
 import { LogEntry } from "../data/mockData";
-import { Icon, IC } from "../components/Icons";
+import { PageHeader } from "../components/SharedUI";
 import OperationalSummary from "../components/OperationalSummary";
 import LiveFleetMap from "../components/LiveFleetMap";
 
@@ -10,13 +11,13 @@ function HeartbeatRow({ robots }: { robots: RobotInfo[] }) {
     if (robots.length === 0) {
         return (
             <div className="text-center py-4 text-[11px]" style={{ color: "var(--text-faint)" }}>
-                No robots found in database.
+                No robots to display.
             </div>
         );
     }
 
     return (
-        <div className="grid gap-1.5" style={{ gridTemplateColumns: `repeat(${Math.min(robots.length, 4)}, 1fr)` }}>
+        <div className="grid grid-cols-1 gap-2 min-[440px]:grid-cols-2 lg:grid-cols-4">
             {robots.map((rb) => {
                 const online = rb.connectionStatus === "ONLINE";
                 const battery = rb.batteryPercent ?? 0;
@@ -45,12 +46,12 @@ function HeartbeatRow({ robots }: { robots: RobotInfo[] }) {
                                     className="w-1.5 h-1.5 rounded-full"
                                     style={{ background: online ? "#22c55e" : "#ef4444", animation: online ? "pulse 2s infinite" : "none" }}
                                 />
-                                {online ? "LIVE" : "OFFLINE"}
+                                {online ? "Online" : "Offline"}
                             </span>
                         </div>
                         <div>
                             <div className="flex items-center justify-between mb-0.5">
-                                <span className="text-[9px]" style={{ color: "var(--text-faint)" }}>BAT</span>
+                                <span className="text-[9px]" style={{ color: "var(--text-faint)" }}>Battery</span>
                                 <span className="font-mono text-[10px] font-semibold" style={{ color: batColor }}>
                                     {rb.batteryPercent !== null ? `${rb.batteryPercent}%` : "N/A"}
                                 </span>
@@ -59,7 +60,7 @@ function HeartbeatRow({ robots }: { robots: RobotInfo[] }) {
                                 <div className="h-full rounded-full transition-all" style={{ width: `${battery}%`, background: batColor }} />
                             </div>
                         </div>
-                        <div className="font-mono text-[9px] truncate" style={{ color: "var(--text-dimmest)" }}>
+                        <div className="text-xs break-words" style={{ color: "var(--text-dimmest)" }}>
                             {rb.operationalStatus} {rb.hasActiveAssignment ? "· ASSIGNED" : ""}
                         </div>
                     </div>
@@ -86,7 +87,7 @@ function LogPanel({ logs }: { logs: LogEntry[] }) {
                             <span className="w-1.5 h-1.5 rounded-full" style={{ background: c.dot }} />{lvl}
                         </span>
                     ))}
-                    <span className="ml-auto text-[10px] font-mono" style={{ color: "var(--text-dimmest)" }}>LIVE STREAM</span>
+
                 </div>
             </div>
             <div className="flex-1 overflow-y-auto space-y-1 pr-1">
@@ -110,23 +111,18 @@ function LogPanel({ logs }: { logs: LogEntry[] }) {
 }
 
 export function OperatorDashboard() {
-    const { tasks, logs, refreshTasks } = useData();
+    const { logs, refreshTasks } = useData();
     const [dbRobots, setDbRobots] = useState<RobotInfo[]>([]);
-    const [clock, setClock] = useState(() => new Date().toLocaleTimeString("en-GB", { hour12: false }));
-    const [tick, setTick] = useState(0);
+    const [fleetError, setFleetError] = useState(false);
 
     const loadBackendRobots = useCallback(async () => {
         try {
             const data = await getRobots();
             setDbRobots(data);
-        } catch (err) {
-            console.error("Failed to fetch fleet robots", err);
+            setFleetError(false);
+        } catch {
+            setFleetError(true);
         }
-    }, []);
-
-    useEffect(() => {
-        const t = setInterval(() => setClock(new Date().toLocaleTimeString("en-GB", { hour12: false })), 1000);
-        return () => clearInterval(t);
     }, []);
 
     // Fetch real robots on mount and poll every 5 seconds
@@ -134,7 +130,6 @@ export function OperatorDashboard() {
         void loadBackendRobots();
         const interval = setInterval(() => {
             void loadBackendRobots();
-            setTick(t => t + 1);
         }, 5000);
         return () => clearInterval(interval);
     }, [loadBackendRobots]);
@@ -145,121 +140,45 @@ export function OperatorDashboard() {
         return () => window.clearInterval(timer);
     }, [refreshTasks]);
 
-    return (
-        <div className="flex flex-col h-full overflow-y-auto transition-colors" style={{ background: "var(--background)" }}>
-            <div className="shrink-0 flex items-center justify-between px-6 py-3 transition-colors" style={{ borderBottom: "1px solid var(--border-subtle)", background: "var(--surface-1)" }}>
-                <div>
-                    <h1 className="text-[15px] font-bold tracking-tight" style={{ color: "var(--text-primary)" }}>Real-time Fleet Dashboard</h1>
-                    <p className="text-[11px] font-mono mt-0.5" style={{ color: "var(--text-faint)" }}>
-                        Warehouse Operations Center · Sector 4B · <span style={{ color: "#22d3ee" }}>{clock}</span>
-                    </p>
-                </div>
-                <div className="flex items-center gap-3">
-                    <div className="flex items-center gap-4 px-4 py-2 rounded-xl transition-colors" style={{ background: "var(--surface-2)", border: "1px solid var(--border-subtle)" }}>
-                        {[{ label: "Service health not measured", ok: false }].map(s => (
-                            <div key={s.label} className="flex items-center gap-1.5">
-                                <span className="w-1.5 h-1.5 rounded-full animate-pulse" style={{ background: s.ok ? "#22c55e" : "#ef4444" }} />
-                                <span className="font-mono text-[10px]" style={{ color: s.ok ? "var(--text-faint)" : "#ef4444" }}>{s.label}</span>
-                            </div>
-                        ))}
+    const incidents = dbRobots.flatMap(robot => (robot.openIncidents ?? []).map(incident =>
+        ({ ...incident, robotCode: robot.robotCode })));
+
+    return <div className="sf-overview h-full min-w-0 overflow-y-auto">
+        <PageHeader title="Real-time Fleet Dashboard" sub="Task queue, robot locations and open incidents">
+            <Link to="/dashboard/tasks" className="sf-button sf-button-primary">Transport tasks</Link>
+            <Link to="/simulation" className="sf-button">Tracking &amp; handover</Link>
+            <Link to="/dashboard/navigation" className="sf-button">Intersection traffic</Link>
+        </PageHeader>
+        <OperationalSummary />
+        <div className="sf-overview-grid grid min-w-0 items-start gap-4 px-3 pb-6 sm:px-6">
+            <div className="grid min-w-0 gap-4">
+                <section className="sf-card min-w-0 overflow-hidden" aria-labelledby="dashboard-map">
+                    <h2 id="dashboard-map" className="border-b border-[var(--border-subtle)] p-4 text-base font-semibold">Warehouse map</h2>
+                    <div className="sf-overview-map"><LiveFleetMap robots={dbRobots} showRobotStatus={false} /></div>
+                </section>
+                <section className="sf-card min-w-0 space-y-3 p-4" aria-labelledby="dashboard-robots">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h2 id="dashboard-robots" className="text-base font-semibold">Robot status</h2>
+                        <Link className="sf-button" to="/dashboard/robots">Fleet Status</Link>
                     </div>
-                </div>
+                    {fleetError && <p role="alert" className="sf-notice sf-notice-danger">Could not refresh fleet status.</p>}
+                    <HeartbeatRow robots={dbRobots} />
+                </section>
             </div>
-
-            <OperationalSummary />
-
-            <div className="flex-1 flex gap-0 min-h-0">
-                {/* LEFT: Map Area (70%) */}
-                <div className="flex flex-col min-w-0" style={{ flex: "0 0 70%", borderRight: "1px solid var(--border-subtle)" }}>
-                    <div className="shrink-0 flex items-center justify-between px-4 py-2.5 transition-colors" style={{ borderBottom: "1px solid var(--border-subtle)", background: "var(--surface-1)" }}>
-                        <div className="flex items-center gap-3">
-                            <span className="text-[12px] font-semibold" style={{ color: "var(--text-primary)" }}>Warehouse Map — Confirmed QR Positions</span>
-                            <span className="flex items-center gap-1.5 text-[10px] font-mono px-2 py-0.5 rounded-full" style={{ background: "rgba(34,211,238,0.1)", color: "#22d3ee", border: "1px solid rgba(34,211,238,0.2)" }}>
-                                <span className="w-1.5 h-1.5 rounded-full animate-pulse" style={{ background: "#22d3ee" }} />LIVE · {tick}
-                            </span>
-                        </div>
-                        <div className="flex items-center gap-4 text-[10px] font-mono" style={{ color: "var(--text-dimmest)" }}>
-                            {[{ color: "#22d3ee", label: "Robot Active" }, { color: "#ef4444", label: "Robot Offline" }, { color: "#06b6d4", label: "Station (Pick/Drop)" }, { color: "#f59e0b", label: "Charging" }, { color: "#8b5cf6", label: "Dock" }].map(({ color, label }) => (
-                                <span key={label} className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-sm" style={{ background: color }} />{label}</span>
-                            ))}
-                        </div>
-                    </div>
-                    <div className="flex-1 overflow-hidden relative" style={{ background: "var(--surface-3)", minHeight: "560px" }}>
-                        <LiveFleetMap robots={dbRobots} />
-                    </div>
-                    <div className="shrink-0 px-4 py-3 transition-colors" style={{ borderTop: "1px solid var(--border-subtle)", background: "var(--surface-1)" }}>
-                        <div className="flex items-center justify-between mb-2">
-                            <span className="text-[11px] font-semibold" style={{ color: "var(--text-primary)" }}>Fleet Heartbeat Monitor (Database)</span>
-                            <span className="font-mono text-[10px]" style={{ color: "var(--text-dimmest)" }}>Polling every 5s</span>
-                        </div>
-                        <HeartbeatRow robots={dbRobots} />
-                    </div>
-                </div>
-
-                {/* RIGHT: Side Panel (30%) */}
-                <div className="flex flex-col min-h-0" style={{ flex: "0 0 30%", overflowY: "auto" }}>
-
-                    {/* MQTT Connectivity */}
-                    <div className="shrink-0 px-4 py-3 transition-colors" style={{ borderBottom: "1px solid var(--border-subtle)", background: "var(--surface-1)" }}>
-                        <div className="flex items-center justify-between mb-3">
-                            <span className="text-[12px] font-semibold" style={{ color: "var(--text-primary)" }}>MQTT Connectivity</span>
-                            <span className="font-mono text-[9px] px-2 py-0.5 rounded-full" style={{ background: "rgba(34,197,94,0.1)", color: "#22c55e", border: "1px solid rgba(34,197,94,0.2)" }}>BROKER HEALTH UNKNOWN</span>
-                        </div>
-                        <div className="grid grid-cols-2 gap-2">
-                            {dbRobots.map(rb => {
-                                const online = rb.connectionStatus === "ONLINE";
-                                return (
-                                    <div key={rb.robotId} className="flex items-center justify-between px-2.5 py-1.5 rounded-lg transition-colors" style={{ background: online ? "rgba(34,211,238,0.05)" : "rgba(239,68,68,0.08)", border: `1px solid ${online ? "rgba(34,211,238,0.12)" : "rgba(239,68,68,0.2)"}` }}>
-                                        <div className="flex items-center gap-1.5">
-                                            <span className="w-1.5 h-1.5 rounded-full" style={{ background: online ? "#22c55e" : "#ef4444", boxShadow: online ? "0 0 4px #22c55e" : "0 0 4px #ef4444" }} />
-                                            <span className="font-mono text-[10px] font-semibold" style={{ color: "var(--text-primary)" }}>{rb.robotCode}</span>
-                                        </div>
-                                        <div className="flex items-center gap-1">
-                                            {online ? (
-                                                <span className="font-mono text-[9px]" style={{ color: "#22c55e" }}>LIVE</span>
-                                            ) : (
-                                                <span className="font-mono text-[9px]" style={{ color: "#ef4444" }}>OFFLINE</span>
-                                            )}
-                                        </div>
-                                    </div>
-                                );
-                            })}
-                        </div>
-                    </div>
-
-                    {/* Active Exceptions */}
-                    <div className="shrink-0 px-4 py-3" style={{ borderBottom: "1px solid var(--border-subtle)" }}>
-                        <div className="flex items-center justify-between mb-2">
-                            <span className="text-[12px] font-semibold" style={{ color: "var(--text-primary)" }}>Active Exceptions</span>
-                            <span className="font-mono text-[9px] px-2 py-0.5 rounded-full" style={{ background: "rgba(239,68,68,0.12)", color: "#f87171", border: "1px solid rgba(239,68,68,0.25)" }}>
-                                {dbRobots.reduce((acc, r) => acc + (r.openIncidents?.length || 0), 0)} INCIDENTS
-                            </span>
-                        </div>
-                        <div className="space-y-1.5">
-                            {dbRobots.flatMap(r => r.openIncidents || []).length === 0 ? (
-                                <p className="text-[11px] italic opacity-60">No unresolved robot incidents.</p>
-                            ) : (
-                                dbRobots.flatMap(r => (r.openIncidents || []).map(inc => ({ ...inc, robotCode: r.robotCode }))).map((inc, i) => (
-                                    <div key={i} className="flex items-center gap-2 px-2.5 py-2 rounded-lg text-[11px]" style={{ background: `rgba(239,68,68,0.08)`, border: `1px solid rgba(239,68,68,0.2)` }}>
-                                        <span className="shrink-0 text-red-400"><Icon d={IC.alert} size={12} /></span>
-                                        <span className="font-mono font-semibold shrink-0 text-[10px] text-red-400">{inc.robotCode}</span>
-                                        <span style={{ color: "var(--text-muted)" }} className="truncate">{inc.incidentType} — {inc.description}</span>
-                                    </div>
-                                ))
-                            )}
-                        </div>
-                    </div>
-
-                    {/* Event Log */}
-                    <div className="flex-1 flex flex-col min-h-[300px] px-4 py-3">
-                        <div className="flex items-center justify-between mb-2 shrink-0">
-                            <span className="text-[12px] font-semibold" style={{ color: "var(--text-primary)" }}>Recent actions</span>
-                            <span className="font-mono text-[9px]" style={{ color: "var(--text-dimmest)" }}>This session</span>
-                        </div>
-                        <div className="flex-1"><LogPanel logs={logs} /></div>
-                    </div>
-                </div>
+            <div className="grid min-w-0 gap-4">
+                <section className="sf-card min-w-0 space-y-3 p-4" aria-labelledby="dashboard-incidents">
+                    <h2 id="dashboard-incidents" className="text-base font-semibold">Open robot incidents <span className="sf-count">{incidents.length}</span></h2>
+                    {incidents.length ? <ul className="space-y-2">{incidents.map(incident =>
+                        <li key={incident.incidentId} className="sf-notice sf-notice-danger break-words">
+                            <strong>{incident.robotCode} · {incident.incidentType.replace(/_/g, " ")}</strong>
+                            <p>{incident.description}</p>
+                        </li>)}</ul> : <p className="text-sm sf-muted">No unresolved robot incidents.</p>}
+                </section>
+                <section className="sf-card min-w-0 space-y-3 p-4" aria-labelledby="dashboard-actions">
+                    <h2 id="dashboard-actions" className="text-base font-semibold">Recent actions in this session</h2>
+                    {logs.length ? <LogPanel logs={logs} /> : <p className="text-sm sf-muted">No actions recorded in this session.</p>}
+                </section>
             </div>
         </div>
-    );
+    </div>;
 }

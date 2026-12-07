@@ -11,7 +11,7 @@ namespace SmartFleetBE.Services;
 public sealed record VerificationRequest(string RequestId, string Stage, string Type,
     string? ScannedQr, string? ScannedPackageCode, bool PhysicalTransferConfirmed, string? Note);
 public sealed record VerificationResult(bool Accepted, string Result, bool Duplicate = false);
-public sealed record ProgressDecision(bool Accepted, string Reason, string Action = "STOP", bool NotifyWorkspace = false);
+public sealed record ProgressDecision(bool Accepted, string Reason, string Action = "STOP", bool NotifyWorkspace = false, bool CheckpointAdvanced = false);
 
 public sealed class MissionExecutionService(SmartFleetDbContext db, QrDemoRouteService routes,
     IConfiguration config)
@@ -295,6 +295,7 @@ public sealed class MissionExecutionService(SmartFleetDbContext db, QrDemoRouteS
             return new(false, "Unknown, out-of-order or off-route waypoint.");
         var now = DateTime.UtcNow;
         var notifyWorkspace = false;
+        var checkpointAdvanced = false;
         if (report.Event == "WAYPOINT_REACHED")
         {
             if (report.WaypointIndex == e.NextWaypointIndex && report.WaypointIndex > view.PickupWaypointIndex &&
@@ -310,7 +311,7 @@ public sealed class MissionExecutionService(SmartFleetDbContext db, QrDemoRouteS
             if (report.WaypointIndex == e.NextWaypointIndex)
             {
                 e.NextWaypointIndex++;
-                notifyWorkspace = true;
+                notifyWorkspace = checkpointAdvanced = true;
                 if (config.GetValue<bool>("Charging:Enabled") && report.WaypointIndex > 0)
                     await ChargingService.ConfirmDeparture(db, a.RobotId, report.ArucoId, ct);
                 var waypoint = await db.MissionWaypoints.SingleAsync(w => w.MissionId == e.MissionId && w.SequenceNumber == report.WaypointIndex + 1, ct);
@@ -338,6 +339,6 @@ public sealed class MissionExecutionService(SmartFleetDbContext db, QrDemoRouteS
         routes.RestoreMission(ReadRoute(e), e.RoutePayloadJson);
         if (report.WaypointIndex == e.NextWaypointIndex - 1)
             routes.RecordCameraProgress(code, report.ArucoId, report.HeadingDeg, e.MapRevision);
-        return new(true, "Progress persisted.", action, notifyWorkspace);
+        return new(true, "Progress persisted.", action, notifyWorkspace, checkpointAdvanced);
     }
 }

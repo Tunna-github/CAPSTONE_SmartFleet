@@ -12,7 +12,15 @@ export default function RobotRegistryPage() {
     const [params,setParams]=useSearchParams();
     const [data,setData]=useState<Registry|null>(null),[editing,setEditing]=useState<Partial<RegisteredRobot>|null>(null);
     const [error,setError]=useState(""),[message,setMessage]=useState(""),[busy,setBusy]=useState(false),[search,setSearch]=useState("");
-    const reload=useCallback(async()=>{try{const {data}=await apiClient.get<Registry>("/api/v1/robot-registry");setData(data);setError("");}catch(e){setError((e as Error).message);}},[]);
+    const reload = useCallback(async () => {
+        try {
+            const { data } = await apiClient.get<Registry>("/api/v1/robot-registry");
+            if (!Array.isArray(data?.robots) || !Array.isArray(data.warehouses))
+                throw new Error("Could not read the robot registry. Try reloading.");
+            setData(data);
+            setError("");
+        } catch (e) { setError((e as Error).message); }
+    }, []);
     useEffect(()=>{void reload();},[reload]);
     useEffect(()=>{
         if(data && params.get("register")==="PHYSICAL") {
@@ -49,8 +57,9 @@ export default function RobotRegistryPage() {
             <div className="flex gap-3"><button disabled={busy} className="bg-cyan-700 text-white rounded px-4 py-2">Save robot</button><button disabled={busy} type="button" className="border rounded px-4 py-2" onClick={()=>setEditing(null)}>Close editor</button></div>
         </form>}
         {!data&&!error&&<p role="status">Loading robot registry…</p>}
-        <div className="overflow-x-auto"><table className="w-full text-sm text-left"><thead><tr><th>Robot / Model</th><th>Warehouse / Type</th><th>MQTT identity</th><th>Payload</th><th>Registration / Runtime</th><th>Manage</th></tr></thead><tbody>
+        {data?.robots.length === 0 && <p className="sf-muted">No robots have been registered.</p>}
+        {data && data.robots.length > 0 && <div className="overflow-x-auto" role="region" aria-label="Robot registrations table" tabIndex={0}><table className="w-full min-w-[520px] text-sm text-left"><thead><tr><th>Robot / Model</th><th>Warehouse / Type</th><th>MQTT identity</th><th>Payload</th><th>Registration / Runtime</th><th>Manage</th></tr></thead><tbody>
             {data?.robots.filter(r=>`${r.robotCode} ${r.model}`.toLowerCase().includes(search.toLowerCase())).map(r=><tr key={r.robotId} className="border-t"><td className="py-3 pr-3">{r.robotCode}<br/>{r.model}</td><td>{data.warehouses.find(w=>w.warehouseId===r.warehouseId)?.code} / {r.robotType}</td><td>{r.mqttClientIdentifier}</td><td>{r.maxPayloadWeightKg} kg</td><td>{r.isActive?'Active':'Inactive'} · {r.connectionStatus}<br/>{r.operationalStatus}</td><td><button className="rounded border p-2" onClick={()=>{setEditing({...r});setError("");setMessage("");}}>Configure {r.robotCode}</button></td></tr>)}
-        </tbody></table></div>
+        </tbody></table></div>}
     </main>;
 }

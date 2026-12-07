@@ -1,6 +1,6 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Page, type WebSocketRoute } from "@playwright/test";
 
-async function setup(page: Page, mode: "list" | "empty" | "disappears" | "conflict" | "blocked" | "deferred", qrPilot=false) {
+async function setup(page: Page, mode: "list" | "empty" | "disappears" | "conflict" | "blocked" | "deferred", qrPilot=false, beforeNavigate?: () => Promise<void>) {
   let loads = 0;
   let disappeared = false;
   const assignments: any[] = [];
@@ -51,6 +51,7 @@ async function setup(page: Page, mode: "list" | "empty" | "disappears" | "confli
     if (url.pathname.startsWith("/hubs/")) return route.fulfill({ status: 503, json: {} });
     return route.fulfill({ json: [] });
   });
+  await beforeNavigate?.();
   await page.goto("/dashboard/tasks");
   await page.getByRole("button", { name: "Assign robot to task T001", exact: true }).click();
   await expect(page.getByRole("group", { name: "Available Robot", exact: true })).toBeAttached();
@@ -85,6 +86,31 @@ test("Robot disappearing between selection and confirmation is revalidated befor
   await expect(page.getByRole("alert")).toContainText("no longer eligible or connected");
   await expect(page.getByRole("radio", { name: "Select robot R01" })).not.toBeChecked();
   expect(posts).toHaveLength(0);
+});
+
+test("Live robot changes refresh choices while the assignment dialog is open", async ({ page }) => {
+  const sockets = new Set<WebSocketRoute>();
+  const { assignments, disappear } = await setup(page, "disappears", false, async () => {
+    await page.route("**/hubs/robots/negotiate?*", route => route.fulfill({ json: {
+      negotiateVersion: 1, connectionId: "availability", connectionToken: "availability",
+      availableTransports: [{ transport: "WebSockets", transferFormats: ["Text"] }],
+    } }));
+    await page.routeWebSocket(/wss:\/\/localhost:7166\/hubs\/robots\?/, socket => socket.onMessage(message => {
+      if (typeof message === "string" && message.includes('"protocol"')) {
+        socket.send("{}\x1e");
+        sockets.add(socket);
+      }
+    }));
+  });
+  const choice = page.getByRole("radio", { name: "Select robot R01" });
+  await choice.check();
+  await expect.poll(() => sockets.size).toBeGreaterThanOrEqual(2);
+  disappear();
+  for (const socket of sockets) socket.send(JSON.stringify({ type: 1, target: "RobotUpdated",
+    arguments: [{ robotId: 1, robotCode: "R01", connectionStatus: "OFFLINE" }] }) + "\x1e");
+  await expect(choice).toBeDisabled();
+  await expect(choice).not.toBeChecked();
+  expect(assignments).toEqual([]);
 });
 
 test("Backend rejection after final selection remains an error and clears stale selection", async ({ page }) => {

@@ -40,22 +40,34 @@ public static class TaskLocationPolicy
     public static async Task<string?> SynchronizeRouteAsync(SmartFleetDbContext db, long taskId, QrDemoRouteService routes, CancellationToken ct)
     {
         var task = await db.TransportTasks.AsNoTracking().SingleAsync(t => t.TaskId == taskId, ct);
+        return await SynchronizeRouteAsync(db, task, routes, ct);
+    }
+
+    public static async Task<string?> SynchronizeRouteAsync(SmartFleetDbContext db, Model.TransportTask task,
+        QrDemoRouteService routes, CancellationToken ct)
+    {
         try {
             var resolved = await ResolveRouteAsync(db, task.WarehouseId, task.PickupStationId, task.DeliveryStationId, routes, ct);
-            routes.ConfigureTask(taskId, resolved.PickupArUcoId, resolved.DeliveryArUcoId);
+            routes.ConfigureTask(task.TaskId, resolved.PickupArUcoId, resolved.DeliveryArUcoId);
             return null;
         } catch (ArgumentException e) { return e.Message; }
     }
     public static Task<bool> HasVerificationQrAsync(SmartFleetDbContext db, long taskId, CancellationToken ct) =>
-        db.TransportTasks.AnyAsync(t => t.TaskId == taskId && t.PickupStation.QrCodePayload != null &&
+        WithVerificationQr(db).AnyAsync(t => t.TaskId == taskId, ct);
+
+    internal static IQueryable<Model.TransportTask> WithVerificationQr(SmartFleetDbContext db) =>
+        db.TransportTasks.Where(t => t.PickupStation.QrCodePayload != null &&
             t.DeliveryStation.QrCodePayload != null && t.PickupStation.QrCodePayload.Trim() != "" &&
-            t.DeliveryStation.QrCodePayload.Trim() != "" && t.PickupStation.QrCodePayload.Trim() != t.DeliveryStation.QrCodePayload.Trim(), ct);
+            t.DeliveryStation.QrCodePayload.Trim() != "" && t.PickupStation.QrCodePayload.Trim() != t.DeliveryStation.QrCodePayload.Trim());
 
     public static Task<bool> IsValidAsync(SmartFleetDbContext db, long taskId, CancellationToken ct) =>
-        db.TransportTasks.AnyAsync(t => t.TaskId == taskId && t.Warehouse.IsActive &&
+        WithValidStations(db).AnyAsync(t => t.TaskId == taskId, ct);
+
+    internal static IQueryable<Model.TransportTask> WithValidStations(SmartFleetDbContext db) =>
+        db.TransportTasks.Where(t => t.Warehouse.IsActive &&
             t.PickupStationId != t.DeliveryStationId &&
             t.PickupStation.IsActive && t.PickupStation.Zone.IsActive &&
             t.PickupStation.Zone.WarehouseId == t.WarehouseId && (t.PickupStation.StationType == "PICKUP" || t.PickupStation.StationType == "TRANSFER") &&
             t.DeliveryStation.IsActive && t.DeliveryStation.Zone.IsActive &&
-            t.DeliveryStation.Zone.WarehouseId == t.WarehouseId && (t.DeliveryStation.StationType == "DELIVERY" || t.DeliveryStation.StationType == "TRANSFER"), ct);
+            t.DeliveryStation.Zone.WarehouseId == t.WarehouseId && (t.DeliveryStation.StationType == "DELIVERY" || t.DeliveryStation.StationType == "TRANSFER"));
 }

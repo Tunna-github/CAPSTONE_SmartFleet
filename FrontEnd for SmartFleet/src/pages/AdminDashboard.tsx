@@ -43,13 +43,15 @@ export function AdminDashboard() {
 
     return <div className="admin-overview h-full overflow-y-auto">
         <PageHeader title="Admin Dashboard" sub="Warehouse operations and fleet availability">
-            <Link to="/dashboard/robots" className="sf-button">Fleet status &amp; maintenance</Link>
+            <Link to="/simulation" className="sf-button sf-button-primary">Tracking &amp; handover</Link>
+            <Link to="/admin/navigation" className="sf-button">Intersection traffic</Link>
+            <Link to="/dashboard/robots" className="sf-button">Fleet Status</Link>
         </PageHeader>
         <OperationalSummary />
         <div className="grid items-start gap-5 px-4 pb-6 sm:px-6 min-[1600px]:grid-cols-[1.15fr_1fr]">
             <section aria-labelledby="warehouse-heading" className="sf-card min-w-0 overflow-hidden">
                 <h2 id="warehouse-heading" className="border-b px-5 py-4 text-lg font-semibold">Warehouse map</h2>
-                <div className="admin-map"><LiveFleetMap robots={robots ?? []} showRobotStatus={false} /></div>
+                <div className="sf-overview-map"><LiveFleetMap robots={robots ?? []} showRobotStatus={false} /></div>
             </section>
             <section aria-labelledby="fleet-heading" className="sf-card min-w-0 overflow-hidden">
                 <div className="flex flex-wrap items-center justify-between gap-3 p-5">
@@ -59,7 +61,7 @@ export function AdminDashboard() {
                 </div>
                 {error && <p role="alert" className="px-5 pb-3 text-sm">Fleet update failed. {robots ? "Showing the last available data." : "Retrying automatically."}</p>}
                 <div className="overflow-x-auto">
-                    <table aria-labelledby="fleet-heading" className="w-full text-left text-sm">
+                    <table aria-labelledby="fleet-heading" className="w-full min-w-[420px] text-left text-sm">
                         <thead className="bg-[var(--surface-2)] text-xs sf-muted"><tr>{["Robot", "Model", "Connection", "Operation", "Battery"].map(label => <th key={label} scope="col" className="px-3 py-3">{label}</th>)}</tr></thead>
                         <tbody>{visible.map(r => <tr key={r.robotId} className="border-t">
                             <td className="px-3 py-4 font-semibold">{r.robotCode}</td>

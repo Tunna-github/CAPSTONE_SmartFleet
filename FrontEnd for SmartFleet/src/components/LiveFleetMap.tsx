@@ -21,8 +21,10 @@ export default function LiveFleetMap({ robots, selectedRobot, onSelectRobot, sho
     const { theme } = useTheme();
     const charging = useCharging();
     const colors = theme === "light" ? lightColors : darkColors;
-    const { poses, telemetry, connected, serverNow } = useRobotPoses(mapRevision);
+    const { poses, checkpoints, syncVersion, telemetry, connected, serverNow } = useRobotPoses(mapRevision);
+    const [snapshotRevision, setSnapshotRevision] = useState<number | null>(null);
     const [positions, setPositions] = useState<Record<string, number>>({});
+    const [localizations, setLocalizations] = useState<Record<string, { arucoId: number; receivedAtUtc: string }>>({});
     const [lastCheckpoints, setLastCheckpoints] = useState<Record<string, number>>({});
     const [mapRobots, setMapRobots] = useState<string[] | null>(null);
     const [loadedMissions, setMissions] = useState<Mission[]>([]);
@@ -52,20 +54,37 @@ export default function LiveFleetMap({ robots, selectedRobot, onSelectRobot, sho
         return ()=>window.clearInterval(timer);
     },[reloadMap]);
     useEffect(() => {
-        let disposed = false;
+        const controller = new AbortController();
+        let loading = false;
         async function refresh() {
+            if (loading) return;
+            loading = true;
+            const signal = controller.signal;
             try {
-                const [localized, routed, last] = await Promise.all([
-                    apiClient.get<Record<string, number>>("/api/v1/demo-routing/robots/positions"),
-                    externalSnapshot ? Promise.resolve({ data: [] as Mission[] }) : apiClient.get<Mission[]>("/api/v1/missions"),
-                    apiClient.get<{ robotCodes?: string[]; positions?: Record<string, number> }>("/api/v1/demo-routing/robots/last-checkpoints"),
+                const [routed, last] = await Promise.all([
+                    externalSnapshot ? Promise.resolve({ data: [] as Mission[] }) : apiClient.get<Mission[]>("/api/v1/missions", { signal, params: { activeOnly: true } }),
+                    apiClient.get<{ mapRevision?: number; robotCodes?: string[];
+                        positions?: Record<string, number>; localizations?: typeof localizations }>("/api/v1/demo-routing/robots/last-checkpoints", { signal }),
                 ]);
-                if (!disposed) { setPositions(localized.data); setLastCheckpoints(last.data.positions ?? {}); setMapRobots(last.data.robotCodes ?? null); setMissions(Array.isArray(routed.data) ? routed.data : []); setError(""); }
-            } catch { if (!disposed) setError("Checkpoint/mission snapshot unavailable; live pose freshness is shown separately."); }
+                if (signal.aborted || (last.data.mapRevision != null && last.data.mapRevision !== mapRevision)) return;
+                const fallback = last.data.localizations == null
+                    ? (await apiClient.get<Record<string, number>>("/api/v1/demo-routing/robots/positions", { signal })).data : {};
+                if (signal.aborted) return;
+                setSnapshotRevision(mapRevision);
+                setPositions(fallback);
+                setLocalizations(last.data.localizations ?? {});
+                setLastCheckpoints(last.data.positions ?? {});
+                setMapRobots(last.data.robotCodes ?? null);
+                setMissions(Array.isArray(routed.data) ? routed.data : []);
+                setError("");
+            } catch {
+                if (!signal.aborted) setError("Checkpoint and mission snapshot unavailable.");
+            } finally { loading = false; }
         }
-        void refresh(); const timer = window.setInterval(() => void refresh(), 5000);
-        return () => { disposed = true; window.clearInterval(timer); };
-    }, [mapRevision, externalSnapshot]);
+        void refresh();
+        const timer = window.setInterval(() => void refresh(), connected ? 12000 : 5000);
+        return () => { controller.abort(); window.clearInterval(timer); };
+    }, [mapRevision, externalSnapshot, syncVersion, connected]);
     useEffect(() => {
         const controller = new AbortController();
         let pending = false;
@@ -98,15 +117,27 @@ export default function LiveFleetMap({ robots, selectedRobot, onSelectRobot, sho
         crossing.activeRobotCode || crossing.waitingRobotCodes.length || crossing.blockedPendingPhysicalClearance);
     const active = missions.filter(m => m.mapRevision === mapRevision && m.assignmentStatus === "ACTIVE");
     const markers = robots.flatMap((robot, index) => {
-        if (robot.isActive === false || mapRobots && !mapRobots.includes(robot.robotCode)) return [];
+        const matchingSnapshot = snapshotRevision === mapRevision;
+        if (robot.isActive === false || matchingSnapshot && mapRobots && !mapRobots.includes(robot.robotCode)) return [];
         const mission = active.find(m => m.robotCode === robot.robotCode);
         const pose = poses[robot.robotCode];
-        const hasPose = pose?.mapRevision === mapRevision;
-        const fresh = hasPose && serverNow - Date.parse(pose.capturedAtUtc) < 3000;
-        const liveQr = positions[robot.robotCode];
-        const point = points.find(p => p.id === (mission?.lastReachedArUcoId ?? liveQr ?? lastCheckpoints[robot.robotCode]));
+        const event = checkpoints[robot.robotCode];
+        const localized = matchingSnapshot ? localizations[robot.robotCode] : undefined;
+        const liveAt = event ? Date.parse(event.acceptedAtUtc) : -Infinity;
+        const snapshotAt = localized ? Date.parse(localized.receivedAtUtc) : -Infinity;
+        const useEvent = event?.mapRevision === mapRevision && liveAt >= snapshotAt;
+        const checkpointAge = serverNow - (useEvent ? liveAt : snapshotAt);
+        const liveQr = useEvent
+            ? (checkpointAge < 30000 ? event!.arucoId : null)
+            : (checkpointAge < 30000 ? localized?.arucoId : matchingSnapshot ? positions[robot.robotCode] : undefined);
+        const point = points.find(p => p.id === (liveQr ?? (useEvent ? event?.lastArucoId : undefined) ?? mission?.lastReachedArUcoId ??
+            (matchingSnapshot ? lastCheckpoints[robot.robotCode] : undefined)));
+        const poseAt = pose ? Date.parse(pose.capturedAtUtc) : -Infinity;
+        const fresh = pose?.mapRevision === mapRevision && serverNow - poseAt < 3000;
+        const hasPose = pose?.mapRevision === mapRevision &&
+            (!point || liveQr == null || (fresh && poseAt >= (useEvent ? liveAt : snapshotAt)));
         if (!hasPose && !point) return [];
-        const color = fresh ? colors[index % colors.length] : hasPose ? "#94a3b8" : "#eab308";
+        const color = fresh && hasPose ? colors[index % colors.length] : hasPose ? "#94a3b8" : "#eab308";
         return [{ id: robot.robotCode, x: hasPose ? pose.x : point!.x, y: hasPose ? pose.y : point!.y,
             tx: hasPose ? pose.x : point!.x, ty: hasPose ? pose.y : point!.y,
             heading: hasPose ? pose.yaw : undefined, battery: robot.batteryPercent ?? 0,

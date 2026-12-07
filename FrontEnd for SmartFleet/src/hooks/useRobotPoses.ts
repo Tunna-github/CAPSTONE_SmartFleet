@@ -7,6 +7,10 @@ export interface RobotPose {
     source: "SIMULATION_GROUND_TRUTH" | "ARUCO_IMU_ODOMETRY"; frame: "GRID_COL_ROW";
     x: number; y: number; yaw: number; capturedAtUtc: string;
 }
+export interface RobotCheckpoint {
+    robotCode: string; arucoId: number | null; mapRevision: number; acceptedAtUtc: string; lastArucoId?: number;
+}
+
 export function acceptPose(old: RobotPose | undefined, next: RobotPose, revision: number | null): boolean {
     if (next.mapRevision !== revision || next.frame !== "GRID_COL_ROW" || !["SIMULATION_GROUND_TRUTH", "ARUCO_IMU_ODOMETRY"].includes(next.source) ||
         !Number.isFinite(next.x) || !Number.isFinite(next.y) || !Number.isFinite(next.yaw) || !Number.isFinite(Date.parse(next.capturedAtUtc))) return false;
@@ -14,6 +18,8 @@ export function acceptPose(old: RobotPose | undefined, next: RobotPose, revision
         next.runId !== old.runId && Date.parse(next.capturedAtUtc) > Date.parse(old.capturedAtUtc);
 }
 export default function useRobotPoses(revision: number | null) {
+    const [checkpoints, setCheckpoints] = useState<Record<string, RobotCheckpoint>>({});
+    const [syncVersion, setSyncVersion] = useState(0);
     const [poses, setPoses] = useState<Record<string, RobotPose>>({});
     const [telemetry, setTelemetry] = useState<Record<string, { encoderDistanceM: number; receivedAt: string }>>({});
     const [connected, setConnected] = useState(false);
@@ -22,6 +28,8 @@ export default function useRobotPoses(revision: number | null) {
     useEffect(() => {
         let disposed = false;
         setPoses({});
+        setCheckpoints({});
+        setConnected(false);
         setTelemetry({});
         const connection = new signalR.HubConnectionBuilder().withUrl(`${apiBaseUrl}/hubs/robots`,
             { accessTokenFactory: () => tokenStorage.get() ?? "" }).withAutomaticReconnect().build();
@@ -38,10 +46,21 @@ export default function useRobotPoses(revision: number | null) {
             } catch { /* retain last measured position and let its freshness expire */ }
         }
         connection.on("RobotPoseUpdated", receive);
+        connection.on("RobotCheckpointUpdated", (event: RobotCheckpoint) => {
+            if (disposed || !event || event.mapRevision !== revision || !event.robotCode ||
+                (event.arucoId !== null && !Number.isInteger(event.arucoId)) ||
+                !Number.isFinite(Date.parse(event.acceptedAtUtc))) return;
+            setCheckpoints(old => !old[event.robotCode] ||
+                Date.parse(event.acceptedAtUtc) > Date.parse(old[event.robotCode].acceptedAtUtc)
+                ? { ...old, [event.robotCode]: { ...event, lastArucoId: event.arucoId ??
+                    old[event.robotCode]?.lastArucoId } } : old);
+        });
+        const reconnectSnapshot = () => { setSyncVersion(v => v + 1); void snapshot(); };
         connection.on("SimulationLayoutChanged", () => {
             if (!disposed) {
                 setPoses(old => Object.fromEntries(Object.entries(old).filter(([, p]) => p.source !== "SIMULATION_GROUND_TRUTH")));
-                void snapshot();
+                setCheckpoints({});
+                reconnectSnapshot();
             }
         });
         connection.on("RobotTelemetryUpdated", (event: {robotCode: string; encoderDistanceM: number | null; receivedAt: string}) => {
@@ -50,16 +69,16 @@ export default function useRobotPoses(revision: number | null) {
         });
         connection.onreconnecting(() => { if (!disposed) setConnected(false); });
         connection.onclose(() => { if (!disposed) setConnected(false); });
-        connection.onreconnected(() => { if (!disposed) { setConnected(true); void snapshot(); } });
+        connection.onreconnected(() => { if (!disposed) { setConnected(true); reconnectSnapshot(); } });
         let starting: Promise<void> | null = null;
         const start = () => {
             if (disposed || starting || connection.state !== signalR.HubConnectionState.Disconnected) return;
-            starting = connection.start().then(() => { if (!disposed) setConnected(true); }).catch(() => {}).finally(() => { starting = null; });
+            starting = connection.start().then(() => { if (!disposed) { setConnected(true); reconnectSnapshot(); } }).catch(() => {}).finally(() => { starting = null; });
         };
         start(); void snapshot();
         const timer = window.setInterval(() => { start(); void snapshot(); }, 10000);
         return () => { disposed = true; window.clearInterval(timer); void (starting ?? Promise.resolve()).finally(() => connection.stop()); };
     }, [revision]);
     useEffect(() => { const timer = window.setInterval(() => setNow(Date.now()), 500); return () => window.clearInterval(timer); }, []);
-    return { poses, telemetry, connected, serverNow: now + clockOffset };
+    return { poses, checkpoints, syncVersion, telemetry, connected, serverNow: now + clockOffset };
 }

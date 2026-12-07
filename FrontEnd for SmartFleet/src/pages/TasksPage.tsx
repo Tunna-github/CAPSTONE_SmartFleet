@@ -1,4 +1,5 @@
 import EnergyEstimateView from "../components/EnergyEstimateView";
+import { useFleetRealtime } from "../hooks/useFleetRealtime";
 import { useState, useEffect, useId, useRef } from "react";
 import { TaskCreateForm } from "./TaskCreationPage";
 import { getAvailableRobotsForTask, assignRobotToTask, cancelDeferredAssignment, getTransportTaskDetailsById, updateTransportTask, priorityToLevel,
@@ -61,6 +62,35 @@ export function TasksPage() {
 
     const [isCreating, setIsCreating] = useState(false);
     const autoRefreshInFlight = useRef(false);
+    const refreshFromEvent = useRef<(() => Promise<void>) | null>(null);
+    const eventRefreshTimer = useRef<number | undefined>(undefined);
+    const robotState = useRef(new Map<number, string>());
+    const [availabilityVersion, setAvailabilityVersion] = useState(0);
+    const invalidateAvailability = () => { if (assignTarget) setAvailabilityVersion(v => v + 1); };
+    useFleetRealtime(battery => {
+        // Only a change to a dispatch-relevant battery band needs a new availability read.
+        const key = -battery.robotId;
+        const band = battery.batteryPercent == null ? "unknown" : battery.batteryPercent < 20 ? "low" : "ready";
+        if (robotState.current.get(key) === band) return;
+        robotState.current.set(key, band);
+        invalidateAvailability();
+    }, robot => {
+        const state = [robot.operationalStatus, robot.connectionStatus, robot.isActive,
+            robot.hasActiveAssignment, robot.hasActiveMaintenance, robot.openIncidents?.length].join("|");
+        if (robotState.current.get(robot.robotId) === state) return;
+        robotState.current.set(robot.robotId, state);
+        invalidateAvailability();
+    }, async () => {
+        invalidateAvailability();
+        await refreshFromEvent.current?.();
+    }, undefined, () => {
+        invalidateAvailability();
+        if (eventRefreshTimer.current != null) return;
+        eventRefreshTimer.current = window.setTimeout(() => {
+            eventRefreshTimer.current = undefined;
+            void refreshFromEvent.current?.();
+        }, 200);
+    }, undefined, true, undefined, invalidateAvailability);
 
     useEffect(() => {
         const refreshSafely = async () => {
@@ -75,6 +105,7 @@ export function TasksPage() {
             }
         };
 
+        refreshFromEvent.current = refreshSafely;
         void refreshSafely();
 
         const handleWindowFocus = () => {
@@ -94,6 +125,9 @@ export function TasksPage() {
         }, 5000);
 
         return () => {
+            refreshFromEvent.current = null;
+            window.clearTimeout(eventRefreshTimer.current);
+            eventRefreshTimer.current = undefined;
             window.clearInterval(refreshTimer);
             window.removeEventListener("focus", handleWindowFocus);
             document.removeEventListener("visibilitychange", handleVisibilityChange);
@@ -774,7 +808,7 @@ export function TasksPage() {
             )}
 
             {assignTarget && (
-                <TaskAssignmentModal task={assignTarget} onClose={() => setAssignTarget(null)} onAssigned={async (result) => {
+                <TaskAssignmentModal task={assignTarget} availabilityVersion={availabilityVersion} onClose={() => setAssignTarget(null)} onAssigned={async (result) => {
                     const display = result.robotCode || `R${result.robotId}`;
                     if (!result.deferred) setTaskRobot(result.taskId, display);
                     setAssignTarget(null);
@@ -790,9 +824,11 @@ export function TasksPage() {
 
 // ─── Reusable theme-aware form components ────────────────────────────────────
 
-function TaskAssignmentModal({ task, onClose, onAssigned }: {
-    task: Task; onClose: () => void; onAssigned: (result: ManualAssignTaskResponse) => Promise<void>;
+function TaskAssignmentModal({ task, onClose, onAssigned, availabilityVersion }: {
+    task: Task; availabilityVersion: number; onClose: () => void; onAssigned: (result: ManualAssignTaskResponse) => Promise<void>;
 }) {
+    const reloadAvailability = useRef<(() => Promise<void>) | null>(null);
+    const versionSeen = useRef(availabilityVersion);
     const [robots, setRobots] = useState<AvailableRobot[]>([]);
     const [loading, setLoading] = useState(true);
     const [busy, setBusy] = useState(false);
@@ -835,22 +871,33 @@ function TaskAssignmentModal({ task, onClose, onAssigned }: {
             fetching = true;
             try {
                 const items = await getAvailableRobotsForTask(task.taskId!, true);
-                if (active) {
+                if (active && !inFlight.current) {
                     setRobots(items);
+                    setError("");
                     setUpdatedAt(new Date());
                     setSelected(previous => items.some(r => canSelect(r) && String(r.robotId) === previous) ? previous : "");
                 }
             } catch (err) {
-                if (active) {
+                if (active && !inFlight.current) {
                     setRobots([]);
                     setSelected("");
                     setError((err as Error).message || "Unable to load available robots.");
                 }
             } finally { fetching = false; if (active) setLoading(false); }
         };
+        reloadAvailability.current = load;
         void load();
-        return () => { active = false; };
+        return () => { active = false; reloadAvailability.current = null; };
     }, [task.taskId, retry]);
+
+    useEffect(() => {
+        if (versionSeen.current === availabilityVersion) return;
+        const timer = window.setTimeout(() => {
+            versionSeen.current = availabilityVersion;
+            void reloadAvailability.current?.();
+        }, 300);
+        return () => window.clearTimeout(timer);
+    }, [availabilityVersion]);
 
     return (
         <ModalShell title={`Assign Robot / ${task.id}`} sub={`${task.pickup} to ${task.delivery}`} onClose={onClose} busy={busy} width={680} bounded>

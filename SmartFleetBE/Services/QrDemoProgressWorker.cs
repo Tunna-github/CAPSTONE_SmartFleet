@@ -53,6 +53,8 @@ public sealed class QrDemoProgressWorker(IServiceScopeFactory scopes, IConfigura
                             map = routes.GetLocalizationMap(), recoveredJournal = released ? recovery : null }, Options), stoppingToken);
                     return;
                 }
+                var tracksLocalization = report.Event is "READY" or "LOCALIZATION_LOST" or "CHARGE_WAYPOINT";
+                var previous = tracksLocalization ? routes.GetRobotLocalizations().GetValueOrDefault(parts[2]) : null;
                 ProgressDecision result;
                 if(report.LocalizationSource==PhysicalLineDemoPolicy.Source &&
                     (robotType!="PHYSICAL" || !PhysicalLineDemoPolicy.Allows(configuration,parts[2])))
@@ -69,14 +71,28 @@ public sealed class QrDemoProgressWorker(IServiceScopeFactory scopes, IConfigura
                 var ack = publisher.PublishAsync($"smartfleet/robot/{parts[2]}/qr-progress-ack", JsonSerializer.Serialize(new
                 { eventId = report.EventId, missionId = report.MissionId, accepted = result.Accepted,
                     reason = result.Reason, action = result.Action }, Options), stoppingToken);
-                if (result.NotifyWorkspace)
+                try
                 {
-                    try { await realtime.MissionProgressUpdatedAsync(report.MissionId, stoppingToken); }
-                    catch (Exception ex) when (ex is not OperationCanceledException) { logger.LogWarning(ex, "Progress committed; realtime broadcast failed"); }
+                    if (result.CheckpointAdvanced && report.MapRevision is int acceptedRevision)
+                    {
+                        await realtime.RobotCheckpointUpdatedAsync(parts[2], report.ArucoId,
+                            acceptedRevision, DateTime.UtcNow, stoppingToken);
+                    }
+                    else if (result.Accepted && tracksLocalization)
+                    {
+                        var current = routes.GetRobotLocalizations().GetValueOrDefault(parts[2]);
+                        if (report.Event == "LOCALIZATION_LOST" || current?.ArucoId != previous?.ArucoId || current?.MapRevision != previous?.MapRevision)
+                            await realtime.RobotCheckpointUpdatedAsync(parts[2], current?.ArucoId,
+                                current?.MapRevision ?? routes.CurrentMapRevision, current?.ReceivedAtUtc ?? DateTime.UtcNow, stoppingToken);
+                    }
+                    if (result.NotifyWorkspace)
+                        await realtime.MissionProgressUpdatedAsync(report.MissionId, stoppingToken);
+                    if (result.Accepted && report.Event == "CHARGE_FAILED")
+                        await realtime.NotificationsChangedAsync(stoppingToken);
                 }
-                if (result.Accepted && report.Event == "CHARGE_FAILED")
-                    await realtime.NotificationsChangedAsync(stoppingToken);
-                await ack;
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                { logger.LogWarning(ex, "Progress accepted; realtime broadcast failed"); }
+                finally { await ack; }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }
             catch (Exception ex) { logger.LogError(ex, "QR progress failed; robot will remain stopped and retry the same event"); }

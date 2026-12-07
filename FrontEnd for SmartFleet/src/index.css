@@ -428,6 +428,29 @@ html, body, #root {
 .safety-charging > summary { padding: 12px 0; cursor: pointer; }
 @media (max-width: 640px) { .safety-content { padding: 16px; } .safety-header { padding: 18px 16px; } .safety-task { padding: 14px; } }
 
-.admin-map > div { height: auto; }
-.admin-map [aria-label="Map view controls"] + div { flex: none; height: clamp(320px, 44vh, 560px); }
+.sf-overview-grid { grid-template-columns: minmax(0, 1fr); }
+.sf-overview-map > div { height: auto; }
+.sf-overview-map .fleet-map-canvas { flex: none; height: clamp(280px, 44vh, 560px); }
+@media (min-width: 1360px) {
+    .sf-overview-grid { grid-template-columns: minmax(0, 2fr) minmax(280px, 1fr); }
+}
+@media (max-width: 640px) {
+    .sf-data-page > form, .sf-data-page > section, .sf-data-page > details,
+    .sf-data-page > div:has(> table) { min-width: 0; max-width: 100%; padding: 12px; }
+    .sf-data-page :is(input, select, textarea), .sf-app-shell select { max-width: 100%; }
+    .sf-data-page :is(td, th) { padding: 8px 10px; }
+    .sf-data-page td, .sf-data-page p { overflow-wrap: anywhere; }
+    .sf-data-page form > label { min-width: 0; max-width: 100%; }
+    .operations-panel-body { padding: 14px; }
+}
+@media (max-width: 480px) {
+    .sf-sidebar.is-collapsed { width: 54px; }
+    .is-collapsed .sidebar-brand { padding: 14px 9px; min-height: 64px; }
+    .is-collapsed .sidebar-links { padding: 12px 5px; }
+    .is-collapsed .sidebar-links button { min-height: 42px; padding: 9px; }
+    .is-collapsed .sidebar-account { padding: 8px 5px; }
+    .is-collapsed .sidebar-safety { padding: 0 5px 8px; }
+    .tracking-toolbar .sf-segmented button { padding-inline: 8px; }
+    .tracking-robot-filter { flex-wrap: wrap; }
+}
 .admin-overview section[aria-label="Operational summary"] .grid > div { background: var(--surface-1) !important; border-top: 2px solid var(--primary); }

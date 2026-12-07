@@ -106,14 +106,14 @@ export function StatusBadge({ status }: { status: TaskStatus }) {
 export function PageHeader({ title, sub, children }: { title: string; sub: string; children?: React.ReactNode }) {
     return (
         <div
-            className="shrink-0 flex flex-wrap gap-4 items-center justify-between px-6 py-5 transition-colors"
+            className="shrink-0 flex flex-wrap gap-4 items-center justify-between px-3 py-4 sm:px-6 sm:py-5 transition-colors"
             style={{ borderBottom: "1px solid var(--border-subtle)", background: "var(--surface-1)" }}
         >
             <div>
                 <h1 className="text-[22px] font-bold tracking-tight" style={{ color: "var(--text-primary)" }}>{title}</h1>
                 <p className="text-[12px] mt-1 leading-relaxed" style={{ color: "var(--text-muted)" }}>{sub}</p>
             </div>
-            <div className="flex items-center gap-3">{children}</div>
+            <div className="flex min-w-0 flex-wrap items-center gap-2 sm:gap-3">{children}</div>
         </div>
     );
 }

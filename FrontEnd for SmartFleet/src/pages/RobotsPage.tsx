@@ -302,7 +302,7 @@ export function RobotsPage() {
                                 </div>
 
                                 {/* Stats Strip */}
-                                <div className="grid grid-cols-4 divide-x divide-[var(--border-subtle)]" style={{ borderBottom: "1px solid var(--border-subtle)" }}>
+                                <div className="grid grid-cols-2 sm:grid-cols-4 [&>div]:min-w-0 [&>div]:break-words" style={{ borderBottom: "1px solid var(--border-subtle)" }}>
                                     {[
                                         { label: "Connection", val: robot.connectionStatus, highlight: robot.connectionStatus === "ONLINE" },
                                         { label: "Battery", val: robot.batteryPercent === null ? "N/A" : `${robot.batteryPercent}%`, highlight: (robot.batteryPercent ?? 0) > 20 },

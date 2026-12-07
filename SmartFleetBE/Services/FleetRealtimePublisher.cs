@@ -12,6 +12,10 @@ public sealed class FleetRealtimePublisher(
 {
     public Task SimulationLayoutChangedAsync(CancellationToken ct = default) =>
         hub.Clients.All.SendAsync("SimulationLayoutChanged", new { changedAt = DateTime.UtcNow }, ct);
+    public Task RobotCheckpointUpdatedAsync(string robotCode, int? arucoId, int mapRevision,
+        DateTime acceptedAtUtc, CancellationToken ct = default) =>
+        hub.Clients.All.SendAsync("RobotCheckpointUpdated", new { robotCode, arucoId, mapRevision, acceptedAtUtc }, ct);
+
     public Task MissionProgressUpdatedAsync(long missionId, CancellationToken ct = default) =>
         hub.Clients.All.SendAsync("MissionUpdated", new { missionId }, ct);
 

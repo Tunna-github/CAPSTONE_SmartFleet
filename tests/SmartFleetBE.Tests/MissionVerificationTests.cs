@@ -9,6 +9,7 @@ using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Logging.Abstractions;
+using System.Data.Common;
 using SmartFleetBE.Constants;
 using SmartFleetBE.Controllers;
 using SmartFleetBE.Model;
@@ -93,7 +94,7 @@ public sealed class MissionVerificationTests
             Routes = new(Nav, env, Config, NullLogger<QrDemoRouteService>.Instance);
         }
         public MissionExecutionService Service() => new(Db, Routes, Config);
-        public SmartFleetDbContext OpenDb(SaveChangesInterceptor? interceptor=null) => new(new DbContextOptionsBuilder<SmartFleetDbContext>(options)
+        public SmartFleetDbContext OpenDb(IInterceptor? interceptor=null) => new(new DbContextOptionsBuilder<SmartFleetDbContext>(options)
             .AddInterceptors(interceptor==null ? [] : [interceptor]).Options);
         public MissionLifecycleService Lifecycle() => new(Db, Config, Routes, new(Db,Routes,Config));
         public QrDemoRouteService.RouteProgressReport Report(int index, string? eventId=null, string kind="WAYPOINT_REACHED") => new()
@@ -147,18 +148,61 @@ public sealed class MissionVerificationTests
         Assert.Equal("NAVIGATING_TO_DELIVERY",f.Db.Missions.Single().MissionStatus);
     }
 
+    private sealed class ReadCounter : DbCommandInterceptor
+    {
+        public int Count { get; private set; }
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command,
+            CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+        {
+            Count++;
+            return base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
+        }
+    }
+
+    [Fact]
+    public async Task AvailabilityBatchesReadsAndRetainsActiveAssignmentBlocker()
+    {
+        using var f = new Fixture();
+        f.Config["AutoDispatch:VerifiedPayloadLimitKg"] = "10";
+        var robot = f.Db.Robots.Single();
+        robot.RobotType = "SIMULATION";
+        robot.OperationalStatus = "AVAILABLE";
+        robot.MaxPayloadWeightKg = 5;
+        f.Db.TransportTasks.Add(new TransportTask
+        {
+            TaskId = 2, TaskTrackingCode = "T002", WarehouseId = 1, PickupStationId = 1, DeliveryStationId = 2,
+            CreatedBy = 1, PriorityLevel = 2, PayloadWeightKg = 1, TaskStatus = "QUEUED",
+            DispatchMode = "MANUAL", CreatedAt = DateTime.UtcNow
+        });
+        await f.Db.SaveChangesAsync();
+        var reads = new ReadCounter();
+        using var db = f.OpenDb(reads);
+        var dispatch = new TaskDispatchService(db, f.Config, NullLogger<TaskDispatchService>.Instance, f.Routes);
+        var result = await dispatch.GetAvailableRobotsAsync(2, includeIneligible: true);
+        var candidate = Assert.Single(result.Value!);
+        Assert.False(candidate.IsEligible);
+        Assert.False(candidate.CanAssignWhenClear);
+        Assert.Contains("Has ACTIVE assignment", candidate.IneligibilityReason);
+        if (db.Database.IsRelational()) Assert.InRange(reads.Count, 1, 6);
+    }
+
     [Fact]
     public async Task StationArrivalAndFirstStoppedReportRefreshTheWorkspaceWithoutDuplicateEvents()
     {
         using var f = new Fixture();
         var service = f.Service();
-        Assert.True((await service.ProgressAsync("R01", f.Report(0), default)).NotifyWorkspace);
+        var departure = await service.ProgressAsync("R01", f.Report(0), default);
+        Assert.True(departure.NotifyWorkspace);
+        Assert.True(departure.CheckpointAdvanced);
         var pickup = f.Report(1);
         pickup.RobotStopped = false;
         Assert.True((await service.ProgressAsync("R01", pickup, default)).NotifyWorkspace);
         Assert.Null(f.Db.MissionExecutions.Single().StationPresenceAt);
         var status = f.Report(1, kind: "VERIFICATION_STATUS");
-        Assert.True((await service.ProgressAsync("R01", status, default)).NotifyWorkspace);
+        var stopped = await service.ProgressAsync("R01", status, default);
+        Assert.True(stopped.NotifyWorkspace);
+        Assert.False(stopped.CheckpointAdvanced);
         Assert.False((await service.ProgressAsync("R01", status, default)).NotifyWorkspace);
         Assert.False((await service.ProgressAsync("R01", pickup, default)).NotifyWorkspace);
     }

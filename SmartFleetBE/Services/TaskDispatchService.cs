@@ -49,6 +49,35 @@ public sealed class TaskDispatchService : ITaskDispatchService
             _db.StationBerths.Any(b => b.RobotId == j.RobotId && b.StationId == j.StationId)));
     }
 
+    private sealed record DispatchTaskChecks(TransportTask Task, bool ValidStations,
+        bool HasVerificationQr, bool Held, bool Busy);
+
+    private IQueryable<DispatchTaskChecks> ReadTaskChecks(long taskId, bool navigationEnabled)
+    {
+        var valid = TaskLocationPolicy.WithValidStations(_db);
+        var qr = TaskLocationPolicy.WithVerificationQr(_db);
+        return _db.TransportTasks.Where(task => task.TaskId == taskId).Select(task => new DispatchTaskChecks(task,
+            valid.Any(row => row.TaskId == task.TaskId),
+            !navigationEnabled || qr.Any(row => row.TaskId == task.TaskId),
+            _db.TaskInterventions.Any(row => row.TaskId == task.TaskId && (row.Paused || row.State != "NORMAL")),
+            task.TaskAssignments.Any(a => a.AssignmentStatus == "ACTIVE")));
+    }
+
+    private sealed record DispatchRobotChecks(Robot Robot, bool Busy, bool Failed, bool Maintenance, bool Incident, bool Berthed);
+
+    private IQueryable<DispatchRobotChecks> ReadRobotChecks(IQueryable<Robot> robots, long taskId)
+    {
+        var failed = FailedWithoutSafeReturn(taskId);
+        var charging = _configuration.GetValue<bool>("Charging:Enabled");
+        return robots.Select(robot => new DispatchRobotChecks(robot,
+            robot.TaskAssignments.Any(a => a.AssignmentStatus == "ACTIVE"),
+            failed.Any(a => a.RobotId == robot.RobotId),
+            robot.RobotMaintenanceRecords.Any(m => m.MaintenanceStatus == "SCHEDULED" || m.MaintenanceStatus == "IN_PROGRESS"),
+            robot.RobotIncidents.Any(i => !i.IsResolved && (i.Severity == "ERROR" || i.Severity == "FATAL" || i.Severity == "HIGH" || i.Severity == "CRITICAL")),
+            _db.StationBerths.Any(b => b.RobotId == robot.RobotId) &&
+                !(charging && _db.ChargingJobs.Any(j => j.RobotId == robot.RobotId && j.State == "READY"))));
+    }
+
     public async Task<
         TransportTaskServiceResult<
             IReadOnlyCollection<AvailableRobotResponse>>>
@@ -56,22 +85,19 @@ public sealed class TaskDispatchService : ITaskDispatchService
             long taskId,
             CancellationToken cancellationToken = default, bool includeIneligible = false)
     {
-        var task = await _db.TransportTasks
-            .AsNoTracking()
-            .FirstOrDefaultAsync(
-                t => t.TaskId == taskId,
-                cancellationToken);
-
-        if (task is null)
+        var navigationEnabled = _configuration.GetValue<bool>("DemoRoute:Enabled");
+        var checks = await ReadTaskChecks(taskId, navigationEnabled).AsNoTracking().SingleOrDefaultAsync(cancellationToken);
+        if (checks is null)
         {
             return TransportTaskServiceResult<
                 IReadOnlyCollection<AvailableRobotResponse>>
                 .NotFound($"Task {taskId} was not found.");
         }
-        if (!await TaskLocationPolicy.IsValidAsync(_db, taskId, cancellationToken))
+        var task = checks.Task;
+        if (!checks.ValidStations)
             return TransportTaskServiceResult<IReadOnlyCollection<AvailableRobotResponse>>
                 .Conflict("Warehouse, zones or pickup/delivery stations are invalid or inactive.");
-        if (_configuration.GetValue<bool>("DemoRoute:Enabled") && !await TaskLocationPolicy.HasVerificationQrAsync(_db, taskId, cancellationToken))
+        if (!checks.HasVerificationQr)
             return TransportTaskServiceResult<IReadOnlyCollection<AvailableRobotResponse>>.Conflict("Configure distinct station QR payloads for pickup/delivery verification before assignment.");
 
         if (task.TaskStatus is not (TransportTaskStatuses.Queued or TransportTaskStatuses.Critical))
@@ -82,8 +108,7 @@ public sealed class TaskDispatchService : ITaskDispatchService
                     $"Task must be QUEUED. Current status: {task.TaskStatus}.");
         }
 
-        if (task.ScheduledTime > DateTime.UtcNow || await _db.TaskInterventions.AnyAsync(c =>
-            c.TaskId == taskId && (c.Paused || c.State != "NORMAL"), cancellationToken))
+        if (task.ScheduledTime > DateTime.UtcNow || checks.Held)
             return TransportTaskServiceResult<IReadOnlyCollection<AvailableRobotResponse>>
                 .Conflict("Task is waiting for its scheduled/recovery time or has a safety hold.");
 
@@ -114,36 +139,27 @@ public sealed class TaskDispatchService : ITaskDispatchService
             taskId, task.WarehouseId, weightKg);
 
         // Show exclusion reasons when requested; never silently treat a DB row as a live robot.
-        var allRobots = await _db.Robots.AsNoTracking().OrderBy(r => r.RobotCode).ToListAsync(cancellationToken);
-        var busy = (await _db.TaskAssignments.Where(a => a.AssignmentStatus == "ACTIVE")
-            .Select(a => a.RobotId).Distinct().ToListAsync(cancellationToken)).ToHashSet();
-        var failed = (await FailedWithoutSafeReturn(taskId)
-            .Select(a => a.RobotId).Distinct().ToListAsync(cancellationToken)).ToHashSet();
-        var maintenance = (await _db.RobotMaintenanceRecords.Where(m =>
-            m.MaintenanceStatus == "SCHEDULED" || m.MaintenanceStatus == "IN_PROGRESS")
-            .Select(m => m.RobotId).Distinct().ToListAsync(cancellationToken)).ToHashSet();
-        var incidents = (await _db.RobotIncidents.Where(i => !i.IsResolved &&
-            (i.Severity == "ERROR" || i.Severity == "FATAL" || i.Severity == "HIGH" || i.Severity == "CRITICAL"))
-            .Select(i => i.RobotId).Distinct().ToListAsync(cancellationToken)).ToHashSet();
+        var allRobots = await ReadRobotChecks(_db.Robots.AsNoTracking().OrderBy(r => r.RobotCode), taskId)
+            .ToListAsync(cancellationToken);
         var now = DateTime.UtcNow;
-        var mappingError = _configuration.GetValue<bool>("DemoRoute:Enabled") && _routes != null
-            ? await TaskLocationPolicy.SynchronizeRouteAsync(_db, taskId, _routes, cancellationToken) : null;
-        var berthed = (await _db.StationBerths.Select(b => b.RobotId).ToListAsync(cancellationToken)).ToHashSet();
-        var chargeReady = _configuration.GetValue<bool>("Charging:Enabled") ?
-            (await _db.ChargingJobs.Where(j => j.State == "READY").Select(j => j.RobotId).ToListAsync(cancellationToken)).ToHashSet() : [];
+        var mappingError = navigationEnabled && _routes != null
+            ? await TaskLocationPolicy.SynchronizeRouteAsync(_db, task, _routes, cancellationToken) : null;
         var robots = new List<AvailableRobotResponse>();
-        var energy = new EnergyPlanningService(_db,_configuration,_routes);
-        var fleetMode=await DemoFleetModePolicy.Read(_db,_configuration,cancellationToken);
-        var navigationEnabled = _configuration.GetValue<bool>("DemoRoute:Enabled");
+        var energy = new EnergyPlanningService(_db, _configuration, _routes);
+        var energyStates = energy.Enabled
+            ? await _db.RobotEnergyStates.AsNoTracking().ToDictionaryAsync(s => s.RobotId, cancellationToken)
+            : new Dictionary<int, RobotEnergyState>();
+        var fleetMode = await DemoFleetModePolicy.Read(_db, _configuration, cancellationToken);
         var reservations = navigationEnabled && _routes != null && mappingError == null
             ? await DispatchStationAvailability.Reservations(_db, task, cancellationToken) : [];
         var pending = includeIneligible && navigationEnabled
             ? await _db.DeferredManualAssignments.AsNoTracking().SingleOrDefaultAsync(x => x.TaskId == taskId, cancellationToken) : null;
-        foreach (var robot in allRobots)
+        foreach (var row in allRobots)
         {
+            var robot = row.Robot;
             var reasons = new List<string>();
             if (mappingError != null) reasons.Add(mappingError);
-            if (berthed.Contains(robot.RobotId) && !chargeReady.Contains(robot.RobotId)) reasons.Add("Robot must finish safe return/docking before assignment");
+            if (row.Berthed) reasons.Add("Robot must finish safe return/docking before assignment");
             if (robot.WarehouseId != task.WarehouseId) reasons.Add("Different warehouse");
             if (!robot.IsActive) reasons.Add("Robot inactive");
             if (!DispatchRobotTypePolicy.Allows(_configuration, robot.RobotType,fleetMode)) reasons.Add("Robot type is excluded by the current fleet mode or deployment configuration");
@@ -162,11 +178,11 @@ public sealed class TaskDispatchService : ITaskDispatchService
             }
             if (robot.BatteryPercent == null || robot.BatteryPercent < MinimumBatteryPercent) reasons.Add("Battery must be at least 20%");
             if (robot.MaxPayloadWeightKg < weightKg) reasons.Add("Insufficient payload capacity");
-            if (busy.Contains(robot.RobotId)) reasons.Add("Has ACTIVE assignment");
-            if (failed.Contains(robot.RobotId)) reasons.Add("Previously failed this task; recover the robot and finish safe return to charging before manual retry");
-            if (maintenance.Contains(robot.RobotId)) reasons.Add("Maintenance scheduled or in progress");
-            if (incidents.Contains(robot.RobotId)) reasons.Add("Unresolved serious incident");
-            var estimate=await energy.Estimate(task,robot,cancellationToken);
+            if (row.Busy) reasons.Add("Has ACTIVE assignment");
+            if (row.Failed) reasons.Add("Previously failed this task; recover the robot and finish safe return to charging before manual retry");
+            if (row.Maintenance) reasons.Add("Maintenance scheduled or in progress");
+            if (row.Incident) reasons.Add("Unresolved serious incident");
+            var estimate = energy.EstimateWithState(task, robot, energyStates.GetValueOrDefault(robot.RobotId));
             if (stationBlock == null && energy.Blocks(robot, estimate)) reasons.Add(estimate!.Reason);
             var canDefer = reasons.Count == 0 && stationBlock != null &&
                 task.DispatchMode == "MANUAL" && task.TaskStatus == TransportTaskStatuses.Queued;
@@ -299,17 +315,14 @@ public sealed class TaskDispatchService : ITaskDispatchService
 
         // STEP 1: GET TASK
 
-        var task = await _db.TransportTasks
-            .SingleOrDefaultAsync(
-                t => t.TaskId == taskId,
-                cancellationToken);
-
-        if (task is null)
+        var navigationEnabled = _configuration.GetValue<bool>("DemoRoute:Enabled");
+        var checks = await ReadTaskChecks(taskId, navigationEnabled).SingleOrDefaultAsync(cancellationToken);
+        if (checks is null)
         {
             return TransportTaskServiceResult<ManualAssignTaskResponse>
                 .NotFound($"Task {taskId} was not found.");
         }
-        var navigationEnabled = _configuration.GetValue<bool>("DemoRoute:Enabled");
+        var task = checks.Task;
         var pending = navigationEnabled || defer || expectedRequest.HasValue
             ? await _db.DeferredManualAssignments.SingleOrDefaultAsync(p => p.TaskId == taskId, cancellationToken) : null;
         if (defer && (!navigationEnabled || task.TaskStatus != TransportTaskStatuses.Queued || task.DispatchMode != "MANUAL"))
@@ -319,10 +332,10 @@ public sealed class TaskDispatchService : ITaskDispatchService
             !await _db.UserRoles.AnyAsync(ur => ur.UserId == operatorUserId && ur.User.IsActive &&
                 ur.Role.RoleName == AppRoles.WarehouseOperator, cancellationToken)))
             return TransportTaskServiceResult<ManualAssignTaskResponse>.Conflict("The waiting assignment is no longer valid.");
-        if (!await TaskLocationPolicy.IsValidAsync(_db, taskId, cancellationToken))
+        if (!checks.ValidStations)
             return TransportTaskServiceResult<ManualAssignTaskResponse>
                 .Conflict("Warehouse, zones or pickup/delivery stations are invalid or inactive.");
-        if (_configuration.GetValue<bool>("DemoRoute:Enabled") && !await TaskLocationPolicy.HasVerificationQrAsync(_db, taskId, cancellationToken))
+        if (!checks.HasVerificationQr)
             return TransportTaskServiceResult<ManualAssignTaskResponse>.Conflict("Configure distinct station QR payloads before assignment.");
 
         if (task.TaskStatus is not (TransportTaskStatuses.Queued or TransportTaskStatuses.Critical))
@@ -354,23 +367,11 @@ public sealed class TaskDispatchService : ITaskDispatchService
                     "or the limit has not been configured.");
         }
 
-        if (task.ScheduledTime > DateTime.UtcNow || await _db.TaskInterventions.AnyAsync(c =>
-            c.TaskId == taskId && (c.Paused || c.State != "NORMAL"), cancellationToken))
+        if (task.ScheduledTime > DateTime.UtcNow || checks.Held)
             return TransportTaskServiceResult<ManualAssignTaskResponse>
                 .Conflict("Task is waiting for its scheduled/recovery time or has a safety hold.");
 
-        if (await FailedWithoutSafeReturn(taskId).AnyAsync(a => a.RobotId == robotId, cancellationToken))
-            return TransportTaskServiceResult<ManualAssignTaskResponse>
-                .Conflict("This robot previously failed this task. Recover it and finish safe return to charging before manual retry, or select another robot.");
-
-        // STEP 2: CHECK TASK IS NOT ALREADY ASSIGNED
-
-        bool taskBusy = await _db.TaskAssignments.AnyAsync(
-            a => a.TaskId == taskId &&
-                 a.AssignmentStatus == "ACTIVE",
-            cancellationToken);
-
-        if (taskBusy)
+        if (checks.Busy)
         {
             return TransportTaskServiceResult<ManualAssignTaskResponse>
                 .Conflict("Task already has an ACTIVE assignment.");
@@ -378,22 +379,23 @@ public sealed class TaskDispatchService : ITaskDispatchService
 
         // STEP 3: GET REQUESTED ROBOT
 
-        var robot = await _db.Robots
-            .SingleOrDefaultAsync(
-                r => r.RobotId == robotId,
-                cancellationToken);
-
-        if (robot is null)
+        var selected = await ReadRobotChecks(_db.Robots.Where(r => r.RobotId == robotId), taskId)
+            .SingleOrDefaultAsync(cancellationToken);
+        if (selected is null)
         {
             return TransportTaskServiceResult<ManualAssignTaskResponse>
                 .NotFound($"Robot {robotId} was not found.");
         }
 
-        if (_configuration.GetValue<bool>("DemoRoute:Enabled") && _routes != null &&
-            await TaskLocationPolicy.SynchronizeRouteAsync(_db, taskId, _routes, cancellationToken) is { } routeError)
+        var robot = selected.Robot;
+        if (selected.Failed)
+            return TransportTaskServiceResult<ManualAssignTaskResponse>
+                .Conflict("This robot previously failed this task. Recover it and finish safe return to charging before manual retry, or select another robot.");
+
+        if (navigationEnabled && _routes != null &&
+            await TaskLocationPolicy.SynchronizeRouteAsync(_db, task, _routes, cancellationToken) is { } routeError)
             return TransportTaskServiceResult<ManualAssignTaskResponse>.Conflict(routeError);
-        if (await _db.StationBerths.AnyAsync(b => b.RobotId == robotId, cancellationToken) &&
-            !(_configuration.GetValue<bool>("Charging:Enabled") && await _db.ChargingJobs.AnyAsync(j => j.RobotId == robotId && j.State == "READY", cancellationToken)))
+        if (selected.Berthed)
             return TransportTaskServiceResult<ManualAssignTaskResponse>.Conflict("Release robot berth reservation before dispatch.");
         string? stationBlock = null;
         if (navigationEnabled)
@@ -483,14 +485,7 @@ public sealed class TaskDispatchService : ITaskDispatchService
 
         // STEP 6: CHECK MAINTENANCE
 
-        bool inMaintenance =
-            await _db.RobotMaintenanceRecords.AnyAsync(
-                m => m.RobotId == robotId &&
-                     (m.MaintenanceStatus == "SCHEDULED" ||
-                      m.MaintenanceStatus == "IN_PROGRESS"),
-                cancellationToken);
-
-        if (inMaintenance)
+        if (selected.Maintenance)
         {
             return TransportTaskServiceResult<ManualAssignTaskResponse>
                 .Conflict("Robot is under maintenance.");
@@ -498,14 +493,7 @@ public sealed class TaskDispatchService : ITaskDispatchService
 
         // STEP 7: CHECK INCIDENTS
 
-        bool severeIncident = await _db.RobotIncidents.AnyAsync(
-            i => i.RobotId == robotId &&
-                 !i.IsResolved &&
-                 (i.Severity == "ERROR" || i.Severity == "FATAL" || i.Severity == "HIGH" ||
-                  i.Severity == "CRITICAL"),
-            cancellationToken);
-
-        if (severeIncident)
+        if (selected.Incident)
         {
             return TransportTaskServiceResult<ManualAssignTaskResponse>
                 .Conflict(
@@ -514,12 +502,7 @@ public sealed class TaskDispatchService : ITaskDispatchService
 
         // STEP 8: CHECK ROBOT ACTIVE ASSIGNMENTS
 
-        bool robotBusy = await _db.TaskAssignments.AnyAsync(
-            a => a.RobotId == robotId &&
-                 a.AssignmentStatus == "ACTIVE",
-            cancellationToken);
-
-        if (robotBusy)
+        if (selected.Busy)
         {
             return TransportTaskServiceResult<ManualAssignTaskResponse>
                 .Conflict(
