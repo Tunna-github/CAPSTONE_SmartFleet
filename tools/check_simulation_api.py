@@ -77,7 +77,7 @@ if '--map-write-check' in sys.argv:
         edited_map=json.loads(request('/api/v1/navigation/map',admin,changed,'PUT'));edited=True
         assert not json.loads(request('/api/v1/simulation',admin))['mapCompatible']
         probe=json.loads(request('/api/v1/transport-tasks',operator,{'warehouseId':1,'pickupStationId':1,
-            'deliveryStationId':2,'priorityLevel':2,'payloadWeightKg':1,'dispatchMode':'MANUAL',
+            'deliveryStationId':2,'priorityLevel':2,'payloadWeightKg':1,'packageCode':'TEST-PACKAGE-01','dispatchMode':'MANUAL',
             },expected=201))['taskId']
         eligible=json.loads(request(f'/api/v1/transport-tasks/{probe}/available-robots?includeIneligible=true',operator))
         expected_codes={r['code'] for r in json.loads((root/'simulation/config/scene-manifest.json').read_text())['robots']}

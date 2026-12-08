@@ -119,7 +119,7 @@ public sealed class MissionVerificationTests
         }
     }
     private static VerificationRequest Request(string stage="PICKUP", string? id=null) => new(id??Guid.NewGuid().ToString(),stage,"QRCODE",
-        stage=="PICKUP"?"STATION:P1":"STATION:D1","BOX-1",true,null);
+        null,"BOX-1",true,null);
 
     [Theory]
     [InlineData("QR6","WH1:QR6",6,true)]
@@ -134,13 +134,13 @@ public sealed class MissionVerificationTests
         => Assert.Equal(accepted,MissionExecutionService.MatchesStationQr(scanned,expected,marker));
 
     [Fact]
-    public async Task NamespacedStationAcceptsShortQrWithoutChangingSnapshotOrBypassingPackage()
+    public async Task LegacyMissionWithoutPackageAcceptsOnlyTheFrozenStationQr()
     {
         using var f=new Fixture();await f.ReachPickup();
-        var execution=f.Db.MissionExecutions.Single();execution.ExpectedPickupQr="WH1:QR1";
+        var execution=f.Db.MissionExecutions.Single();execution.ExpectedPickupQr="WH1:QR1";execution.PackageCode=null;
         await f.Db.SaveChangesAsync();
         Assert.False((await f.Service().VerifyAsync(1,1,Request() with { ScannedQr="WH2:QR1" },default)).Accepted);
-        Assert.False((await f.Service().VerifyAsync(1,1,Request() with { ScannedQr="QR1",ScannedPackageCode="WRONG" },default)).Accepted);
+        Assert.False((await f.Service().VerifyAsync(1,1,Request() with { ScannedQr="QR2" },default)).Accepted);
         Assert.True((await f.Service().VerifyAsync(1,1,Request() with { ScannedQr="QR1" },default)).Accepted);
         Assert.Equal("WH1:QR1",execution.ExpectedPickupQr);
         var saved=f.Db.DeliveryVerifications.Single();
@@ -312,16 +312,21 @@ public sealed class MissionVerificationTests
     }
 
     [Fact]
-    public async Task WrongQrOrPackageRecordsFailuresWithoutReleasingLoadAndAllowsReasonedManualVerification()
+    public async Task WrongPackageLocksVerificationWithoutReleasingLoadOrAllowingManualBypass()
     {
         using var f=new Fixture(); await f.ReachPickup();
-        for(var i=0;i<3;i++) Assert.False((await f.Service().VerifyAsync(1,1,Request() with { ScannedPackageCode="WRONG" },default)).Accepted);
+        await Assert.ThrowsAsync<ArgumentException>(() => f.Service().VerifyAsync(1, 1,
+            Request() with { ScannedQr = "STATION:P1", ScannedPackageCode = null }, default));
+        for (var i = 0; i < 3; i++)
+            Assert.Equal("PACKAGE_CODE_MISMATCH", (await f.Service().VerifyAsync(1, 1,
+                Request() with { ScannedPackageCode = i == 0 ? "QR1" : "WRONG" }, default)).Result);
         await Assert.ThrowsAsync<InvalidOperationException>(()=>f.Service().VerifyAsync(1,1,Request(),default));
         Assert.Equal("AT_PICKUP",f.Db.Missions.Single().MissionStatus); Assert.Equal("ACTIVE",f.Db.TaskAssignments.Single().AssignmentStatus);
         await Assert.ThrowsAsync<ArgumentException>(()=>f.Service().VerifyAsync(1,1,Request() with { Type="MANUAL" },default));
-        Assert.True((await f.Service().VerifyAsync(1,1,Request() with { Type="MANUAL",ScannedQr=null,Note="Scanner damaged; goods checked physically." },default)).Accepted);
-        Assert.Equal(4,f.Db.VerificationAttempts.Count()); Assert.Equal(1,f.Db.DeliveryVerifications.Count());
-        Assert.Equal("MANUAL",f.Db.DeliveryVerifications.Single().VerificationType);
+        await Assert.ThrowsAsync<ArgumentException>(() => f.Service().VerifyAsync(1, 1,
+            Request() with { Type = "MANUAL", ScannedPackageCode = null, Note = "Scanner damaged." }, default));
+        Assert.Equal(3, f.Db.VerificationAttempts.Count());
+        Assert.Empty(f.Db.DeliveryVerifications);
     }
 
     [Fact]
@@ -372,10 +377,10 @@ public sealed class MissionVerificationTests
     }
 
     [Fact]
-    public async Task RestartWhileCarryingPreservesProgressVerificationAndOriginalStationPayload()
+    public async Task RestartWhileCarryingPreservesProgressAndFrozenPackageCode()
     {
         using var f=new Fixture(); await f.ReachPickup(); await f.Service().VerifyAsync(1,1,Request(),default);
-        f.Db.Stations.Single(s=>s.StationId==2).QrCodePayload="EDITED"; await f.Db.SaveChangesAsync(); f.Restart();
+        f.Db.TransportTasks.Single().PackageCode = "EDITED"; await f.Db.SaveChangesAsync(); f.Restart();
         Assert.True((await f.Service().ProgressAsync("R01",f.Report(2),default)).Accepted);
         Assert.True((await f.Service().VerifyAsync(1,1,Request("DELIVERY"),default)).Accepted);
         var view=JsonSerializer.SerializeToElement(await f.Service().ViewAsync(1,default));
@@ -384,7 +389,7 @@ public sealed class MissionVerificationTests
     }
 
     [Fact]
-    public async Task ActiveMissionAndItsViewKeepFrozenCodesAfterCatalogCutover()
+    public async Task ActivePackageMissionVerifiesBothStagesAgainstFrozenPackageAndAuditsIt()
     {
         using var f = new Fixture(); await f.ReachPickup();
         var frozenRoute = f.Db.MissionExecutions.Single().RoutePayloadJson;
@@ -392,25 +397,32 @@ public sealed class MissionVerificationTests
         f.Db.Stations.Single(s => s.StationId == 2).QrCodePayload = "QR7";
         await f.Db.SaveChangesAsync();
         var view = JsonSerializer.SerializeToElement(await f.Service().ViewAsync(1, default));
-        Assert.Equal("STATION:P1", view.GetProperty("PickupVerificationCode").GetString());
-        Assert.Equal("STATION:D1", view.GetProperty("DeliveryVerificationCode").GetString());
-        Assert.False((await f.Service().VerifyAsync(1, 1, Request() with { ScannedQr = "QR2" }, default)).Accepted);
+        Assert.True(view.GetProperty("PackageRequired").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, view.GetProperty("PickupVerificationCode").ValueKind);
+        Assert.Equal(JsonValueKind.Null, view.GetProperty("DeliveryVerificationCode").ValueKind);
+        Assert.False((await f.Service().VerifyAsync(1, 1, Request() with { ScannedPackageCode = "QR2" }, default)).Accepted);
         Assert.Equal("AT_PICKUP", f.Db.Missions.Single().MissionStatus);
         Assert.True((await f.Service().VerifyAsync(1, 1, Request(), default)).Accepted);
         Assert.True((await f.Service().ProgressAsync("R01", f.Report(2), default)).Accepted);
-        Assert.False((await f.Service().VerifyAsync(1, 1, Request("DELIVERY") with { ScannedQr = "QR7" }, default)).Accepted);
-        Assert.True((await f.Service().VerifyAsync(1, 1, Request("DELIVERY"), default)).Accepted);
+        Assert.False((await f.Service().VerifyAsync(1, 1, Request("DELIVERY") with { ScannedPackageCode = "QR7" }, default)).Accepted);
+        Assert.True((await f.Service().VerifyAsync(1, 1, Request("DELIVERY") with { ScannedPackageCode = " BOX-1 " }, default)).Accepted);
         Assert.Equal("ACTIVE", f.Db.TaskAssignments.Single().AssignmentStatus);
         Assert.Equal(frozenRoute, f.Db.MissionExecutions.Single().RoutePayloadJson);
-        Assert.All(f.Db.DeliveryVerifications, v => Assert.StartsWith("STATION:", v.ExpectedQrPayload));
+        Assert.All(f.Db.DeliveryVerifications, v =>
+        {
+            Assert.Equal("BOX-1", v.ExpectedQrPayload);
+            Assert.Equal("BOX-1", v.QrPayloadScanned);
+        });
+        Assert.All(f.Db.RobotQrScanEvents.Where(v => v.ScanPurpose == "PICKUP" || v.ScanPurpose == "DELIVERY")
+            .Where(v => v.IsValid), v => Assert.Equal("BOX-1", v.QrPayloadScanned));
     }
 
     [Fact]
-    public async Task NewlyAssignedMissionUsesCanonicalCodesAndRejectsLegacyCodes()
+    public async Task NewPackageMissionCanBeDispatchedWithArUcoMappingsAndNoStationQrLabels()
     {
         using var f = new Fixture();
-        f.Db.Stations.Single(s => s.StationId == 1).QrCodePayload = "QR2";
-        f.Db.Stations.Single(s => s.StationId == 2).QrCodePayload = "QR7";
+        f.Db.Stations.Single(s => s.StationId == 1).QrCodePayload = null;
+        f.Db.Stations.Single(s => s.StationId == 2).QrCodePayload = null;
         f.Db.TaskAssignments.Single().AssignmentStatus = "COMPLETED";
         f.Db.Missions.Single().MissionStatus = "COMPLETED";
         f.Db.TransportTasks.Add(new() { TaskId = 2, TaskTrackingCode = "T2", WarehouseId = 1, PickupStationId = 1,
@@ -419,6 +431,7 @@ public sealed class MissionVerificationTests
         f.Db.TaskAssignments.Add(new() { AssignmentId = 2, TaskId = 2, RobotId = 1, AssignmentType = "MANUAL", AssignmentStatus = "ACTIVE", AssignedAt = DateTime.UtcNow });
         f.Db.Missions.Add(new() { MissionId = 2, AssignmentId = 2, MissionCode = "M2", MissionStatus = "NAVIGATING_TO_PICKUP", CreatedAt = DateTime.UtcNow });
         await f.Db.SaveChangesAsync();
+        Assert.True(await TaskLocationPolicy.HasVerificationQrAsync(f.Db, 2, default));
         await MissionExecutionService.PrepareAsync(f.Db, f.Routes, f.Db.TaskAssignments.Single(a => a.AssignmentId == 2), default);
         await f.Db.SaveChangesAsync();
         Assert.Equal("STATION:P1", f.Db.MissionExecutions.Single(e => e.MissionId == 1).ExpectedPickupQr);
@@ -426,15 +439,14 @@ public sealed class MissionVerificationTests
             var report = f.Report(index); report.MissionId = 2;
             Assert.True((await f.Service().ProgressAsync("R01", report, default)).Accepted);
         }
-        Assert.False((await f.Service().VerifyAsync(2, 1, Request(), default)).Accepted);
-        Assert.True((await f.Service().VerifyAsync(2, 1, Request() with { ScannedQr = "QR2" }, default)).Accepted);
+        Assert.True((await f.Service().VerifyAsync(2, 1, Request(), default)).Accepted);
         var delivery = f.Report(2); delivery.MissionId = 2;
         Assert.True((await f.Service().ProgressAsync("R01", delivery, default)).Accepted);
-        Assert.False((await f.Service().VerifyAsync(2, 1, Request("DELIVERY"), default)).Accepted);
-        Assert.True((await f.Service().VerifyAsync(2, 1, Request("DELIVERY") with { ScannedQr = "QR7" }, default)).Accepted);
+        Assert.True((await f.Service().VerifyAsync(2, 1, Request("DELIVERY"), default)).Accepted);
         var view = JsonSerializer.SerializeToElement(await f.Service().ViewAsync(2, default));
-        Assert.Equal("QR2", view.GetProperty("PickupVerificationCode").GetString());
-        Assert.Equal("QR7", view.GetProperty("DeliveryVerificationCode").GetString());
+        Assert.True(view.GetProperty("PackageRequired").GetBoolean());
+        Assert.True(view.GetProperty("PickupVerified").GetBoolean());
+        Assert.True(view.GetProperty("DeliveryVerified").GetBoolean());
     }
 
     [Fact]

@@ -44,6 +44,7 @@ try {
     await page.getByLabel('Pickup station',{exact:true}).selectOption(String(selectedPickup.stationId));
     await page.getByLabel('Delivery station',{exact:true}).selectOption(String(selectedDelivery.stationId));
     await page.getByLabel('Weight(kg) *',{exact:true}).fill('1');
+    await page.getByLabel('Package code').fill(`TEST-PACKAGE-${pickupQr}-${deliveryQr}`);
     const resolved=await page.getByText(/Navigation resolved by station:/).innerText();
     assert.ok(resolved.includes(`QR${pickupQr} → QR${deliveryQr}`));
     if(mode==='AUTO') await page.locator('input[name="dispatchMode"][value="AUTO"]').check();

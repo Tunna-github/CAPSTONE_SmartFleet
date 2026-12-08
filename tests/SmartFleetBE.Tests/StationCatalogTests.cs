@@ -116,7 +116,7 @@ public sealed class StationCatalogTests
         var pickup = initial.RootElement.GetProperty("stations").EnumerateArray().Single(s => s.GetProperty("code").GetString() == "P1");
         Assert.False(pickup.GetProperty("usable").GetBoolean());
         Assert.Equal("Navigation checkpoint is not configured.", pickup.GetProperty("unavailableReason").GetString());
-        await f.Catalog.SaveStation(1, f.Request(), 1, default);
+        await f.Catalog.SaveStation(1, f.Request() with { QrCodePayload = null }, 1, default);
         using var configured = JsonDocument.Parse(JsonSerializer.Serialize(await f.Catalog.Read(default), options));
         pickup = configured.RootElement.GetProperty("stations").EnumerateArray().Single(s => s.GetProperty("code").GetString() == "P1");
         Assert.True(pickup.GetProperty("usable").GetBoolean());
@@ -126,14 +126,12 @@ public sealed class StationCatalogTests
     [Theory]
     [InlineData("zone", "Station zone is inactive.")]
     [InlineData("warehouse", "Warehouse is inactive.")]
-    [InlineData("payload", "Station verification QR payload is not configured.")]
     [InlineData("intersection", "Mapped checkpoint is a reserved intersection.")]
     public async Task CatalogReadinessReflectsOperationalPrerequisites(string failure, string expected) {
         using var f = new Fixture(); await f.Catalog.SaveStation(1, f.Request(), 1, default);
         var station = await f.Db.Stations.Include(s => s.Zone).ThenInclude(z => z.Warehouse).Include(s => s.Checkpoint).SingleAsync(s => s.StationId == 1);
         if (failure == "zone") station.Zone.IsActive = false;
         if (failure == "warehouse") station.Zone.Warehouse.IsActive = false;
-        if (failure == "payload") station.QrCodePayload = " ";
         if (failure == "intersection") station.Checkpoint!.ArucoId = 4;
         Assert.Equal(expected, StationCatalogService.UnavailableReason(station, f.Nav.GetMap(), 1));
     }

@@ -195,6 +195,7 @@ test("Task selects operational stations; WAITING and independent QR selectors ar
     await page.getByLabel('Pickup station',{exact:true}).selectOption('1');await page.getByLabel('Delivery station',{exact:true}).selectOption('2');
     await expect(page.locator('select[name="pickupStationId"] option[value="3"]')).toHaveCount(0);
     await expect(page.locator('select[name="pickupArUcoId"]')).toHaveCount(0);
+    await expect(page.getByLabel("Package code")).toHaveAttribute("required", "");
     await expect(page.getByText(/Navigation resolved by station:/)).toContainText('QR2 → QR7');
     await expect(page.getByText(/Navigation resolved by station:/)).toContainText('QR2 → QR7');
 });

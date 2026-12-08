@@ -96,6 +96,10 @@ public sealed class TransportTaskService : ITransportTaskService
                     "PayloadWeightKg must be greater than zero.");
         }
 
+        var packageCode = NormalizeOptional(request.PackageCode);
+        if (packageCode is null || packageCode.Length > 80)
+            return TransportTaskServiceResult<TransportTaskResponse>.ValidationFailed("Package code must contain 1 to 80 characters.");
+
         // STEP 3: CHECK AUTO DISPATCH SETTINGS
 
         if (isAuto)
@@ -177,8 +181,7 @@ public sealed class TransportTaskService : ITransportTaskService
 
             QueuedAt = now,
 
-            PackageCode =
-                NormalizeOptional(request.PackageCode),
+            PackageCode = packageCode,
 
             ItemDescription =
                 NormalizeOptional(request.ItemDescription),
@@ -349,6 +352,10 @@ public sealed class TransportTaskService : ITransportTaskService
             return TransportTaskServiceResult<TransportTaskResponse>
                 .ValidationFailed("PayloadWeightKg must be greater than zero.");
 
+        var packageCode = NormalizeOptional(request.PackageCode);
+        if (packageCode is null || packageCode.Length > 80)
+            return TransportTaskServiceResult<TransportTaskResponse>.ValidationFailed("Package code must contain 1 to 80 characters.");
+
         var validationError = await ValidateLocationAsync(
             request.WarehouseId,
             request.PickupStationId,
@@ -372,8 +379,7 @@ public sealed class TransportTaskService : ITransportTaskService
         task.DeliveryStationId = request.DeliveryStationId;
         task.PriorityLevel = request.PriorityLevel;
 
-        task.PackageCode =
-            NormalizeOptional(request.PackageCode);
+        task.PackageCode = packageCode;
 
         task.ItemDescription =
             NormalizeOptional(request.ItemDescription);

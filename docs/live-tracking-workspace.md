@@ -13,7 +13,7 @@ Open **Live tracking & handover** in the sidebar (`/simulation`).
 1. Create and assign a transport task using the configured pickup/delivery stations.
 2. Open tracking. The right panel lists active missions, prioritizing ones awaiting a goods transfer when no individual robot is selected.
 3. When the robot reaches pickup or delivery, the existing verification form appears beside either map view. The panel stays associated with the selected robot/task/mission; selecting an idle robot does not display another robot's confirmation form.
-4. Scan the station QR payload and package code when required, physically check the goods, check the transfer confirmation, then submit. Station verification payloads are distinct from navigation ArUco IDs. They are never automatically filled or confirmed by this screen.
+4. Scan the package QR or type the package code, check the goods, confirm the physical transfer, then submit. The same package code is used at pickup and delivery after the robot confirms its position and stop at the assigned ArUco marker. The form stays empty until the operator provides the code. Legacy missions without a package code use their saved station label.
 5. Manual verification still requires a reason. QR retry limits, safety holds, stopped-robot presence checks and backend authorization remain in force. Admin and Maintenance can inspect transfers; only users with the Warehouse Operator role can confirm them.
 6. Open route details for station names, navigation QR IDs and camera-confirmed waypoint progress. Full verification/mission history remains available via the panel footer.
 
@@ -29,7 +29,7 @@ npm run test:web -- --workers=3
 npm run build
 ```
 
-`tests/operations-workspace.spec.ts` exercises iframe identity across view/route changes, logout cleanup, pickup/delivery forms beside both map modes, incorrect QR rejection, package/physical confirmation requirements, manual reason and request-ID retry, role restrictions, stale snapshots, safety holds, robot selection, and mobile/light/dark layouts. Transfer scenarios in this browser suite use mocked API responses; backend verification rules have their separate service tests.
+`tests/operations-workspace.spec.ts` exercises iframe identity across view/route changes, logout cleanup, pickup/delivery forms beside both map modes, wrong package code rejection, package and physical confirmation requirements, legacy station labels, and request-ID retry, role restrictions, stale snapshots, safety holds, robot selection, and mobile/light/dark layouts. Transfer scenarios in this browser suite use mocked API responses; backend verification rules have their separate service tests.
 
 From the repository root with the Docker stack running:
 

@@ -1,3 +1,4 @@
+import { QRCodeCanvas } from "qrcode.react";
 import EnergyEstimateView from "../components/EnergyEstimateView";
 import { useFleetRealtime } from "../hooks/useFleetRealtime";
 import { useState, useEffect, useId, useRef } from "react";
@@ -13,7 +14,7 @@ import { PageHeader, PrimaryBtn, PriorityBadge, StatusBadge } from "../component
 // Tasks Page — Full lifecycle management (list + create + edit + cancel + delete)
 // ═══════════════════════════════════════════════════════════════════════════════
 
-interface EditState { delivery: string; priority: Priority; }
+interface EditState { delivery: string; priority: Priority; packageCode: string; }
 
 const PRIORITY_ORDER: Record<Priority, number> = { HIGH: 0, MEDIUM: 1, LOW: 2 };
 const TASKS_PER_PAGE = 10;
@@ -36,8 +37,10 @@ export function TasksPage() {
     const tableScrollRefs = useRef<Record<string, HTMLDivElement | null>>({});
     const [createOpen, setCreateOpen] = useState(false);
     const [assignTarget, setAssignTarget] = useState<Task | null>(null);
+    const [packageLabel, setPackageLabel] = useState<{ taskCode: string; packageCode: string } | null>(null);
+    const packageQrCanvas = useRef<HTMLCanvasElement>(null);
     const [editTarget, setEditTarget] = useState<Task | null>(null);
-    const [editState, setEditState] = useState<EditState>({ delivery: "", priority: "MEDIUM" });
+    const [editState, setEditState] = useState<EditState>({ delivery: "", priority: "MEDIUM", packageCode: "" });
     const [editDetails, setEditDetails] = useState<TransportTaskDetails | null>(null);
     const [editError, setEditError] = useState("");
     const [editBusy, setEditBusy] = useState(false);
@@ -218,7 +221,7 @@ export function TasksPage() {
             if (!task.taskId) throw new Error("Reload this task before editing.");
             const details = await getTransportTaskDetailsById(task.taskId);
             setEditDetails(details);
-            setEditState({ delivery: String(details.deliveryStationId ?? ""), priority: task.priority });
+            setEditState({ delivery: String(details.deliveryStationId ?? ""), priority: task.priority, packageCode: details.packageCode ?? "" });
         } catch (error) { setEditError((error as Error).message); }
         finally { setEditBusy(false); }
     };
@@ -229,6 +232,11 @@ export function TasksPage() {
         if (!Number.isInteger(deliveryId) || deliveryId <= 0) {
             setEditError("Delivery station ID must be a positive integer."); return;
         }
+        const packageCode = editState.packageCode.trim();
+        if (!packageCode || packageCode.length > 80) {
+            setEditError("Package code must contain 1 to 80 characters.");
+            return;
+        }
         editInFlight.current = true;
         setEditBusy(true);
         setEditError("");
@@ -236,7 +244,7 @@ export function TasksPage() {
             await updateTransportTask(editTarget.taskId, {
                 warehouseId: editDetails.warehouseId!, pickupStationId: editDetails.pickupStationId!,
                 deliveryStationId: deliveryId, priorityLevel: priorityToLevel(editState.priority),
-                packageCode: editDetails.packageCode ?? null, itemDescription: editDetails.itemDescription ?? null,
+                packageCode, itemDescription: editDetails.itemDescription ?? null,
                 payloadWeightKg: editDetails.payloadWeightKg ?? null, scheduledTime: editDetails.scheduledTime ?? null,
             });
             setEditTarget(null);
@@ -506,7 +514,14 @@ export function TasksPage() {
                                             <td className="px-4 py-3 text-[12px]" style={{ color: "var(--text-muted)" }}>{task.warehouseName || (task.warehouseId ? `Warehouse ${task.warehouseId}` : "—")}</td>
                                             <td className="px-4 py-3 text-[12px]" style={{ color: "var(--text-secondary)" }}>{task.pickup}</td>
                                             <td className="px-4 py-3 text-[12px]" style={{ color: "var(--text-secondary)" }}>{task.delivery}</td>
-                                            <td className="px-4 py-3 text-[12px]" style={{ color: "var(--text-muted)" }}>{task.packageInfo}</td>
+                                            <td className="px-4 py-3 text-[12px]" style={{ color: "var(--text-muted)" }}>
+                                                <div className="break-all">{task.packageInfo}</div>
+                                                {task.packageCode?.trim() && <button type="button" className="mt-1 text-xs underline underline-offset-2"
+                                                    aria-label={`Show package QR for ${task.id}`}
+                                                    onClick={() => setPackageLabel({ taskCode: task.id, packageCode: task.packageCode!.trim() })}>
+                                                    View package QR
+                                                </button>}
+                                            </td>
                                             <td className="px-4 py-3"><PriorityBadge priority={task.priority} /></td>
                                             <td className="px-4 py-3">
                                                 {task.robotId ? (
@@ -694,7 +709,10 @@ export function TasksPage() {
                         <div className="p-6 space-y-5">
                             <div className="grid grid-cols-2 gap-4">
                                 <ReadOnlyField label="Pickup Location" value={editTarget.pickup} />
-                                <ReadOnlyField label="Package Info" value={editTarget.packageInfo} />
+                                <label className="block text-sm">Package code *
+                                    <input className="sf-input mt-1 block w-full" required maxLength={80} value={editState.packageCode}
+                                        onChange={event => setEditState(state => ({ ...state, packageCode: event.target.value }))} />
+                                </label>
                             </div>
                             <InputField
                                 autoFocus
@@ -741,6 +759,22 @@ export function TasksPage() {
                     </form>
                 </ModalShell>
             )}
+
+            {packageLabel && <ModalShell title="Package QR" sub={packageLabel.taskCode} onClose={() => setPackageLabel(null)} width={400}>
+                <div className="p-6 flex flex-col items-center gap-3">
+                    <QRCodeCanvas ref={packageQrCanvas} value={packageLabel.packageCode} size={248} marginSize={4} level="M"
+                        role="img" aria-label="Package QR code" style={{ maxWidth: "100%", height: "auto" }} />
+                    <p className="text-sm font-mono break-all">{packageLabel.packageCode}</p>
+                    <button type="button" className="sf-button sf-button-primary" onClick={() => {
+                        const canvas = packageQrCanvas.current;
+                        if (!canvas) return;
+                        const link = document.createElement("a");
+                        link.download = `${packageLabel.taskCode}-package-qr.png`;
+                        link.href = canvas.toDataURL("image/png");
+                        link.click();
+                    }}>Download PNG</button>
+                </div>
+            </ModalShell>}
 
             {requeueTarget && <ModalShell title="Requeue cancelled task" sub={`${requeueTarget.id} · ${requeueTarget.pickup} → ${requeueTarget.delivery}`}
                 busy={requeueBusy} onClose={() => setRequeueTarget(null)} width={520}>

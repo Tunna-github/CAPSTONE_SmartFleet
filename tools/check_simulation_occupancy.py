@@ -38,7 +38,7 @@ for _ in range(120):
 else:
     raise RuntimeError("This regression requires a fresh world: R01 QR0 and R02 QR4")
 task = call("/api/v1/transport-tasks", {"warehouseId": pickup['warehouseId'], "pickupStationId": pickup['stationId'], "deliveryStationId": delivery['stationId'],
-    "payloadWeightKg": 1, "priorityLevel": 2, "dispatchMode": "MANUAL", "itemDescription": "Parked QR4 robot regression"})
+    "payloadWeightKg": 1, "packageCode": "TEST-PACKAGE-01", "priorityLevel": 2, "dispatchMode": "MANUAL", "itemDescription": "Parked QR4 robot regression"})
 available = call(f'/api/v1/transport-tasks/{task["taskId"]}/available-robots?includeIneligible=true')
 selected = next(r for r in available if r["robotCode"] == "R01")
 assert selected["isEligible"], selected.get("ineligibilityReason")
@@ -59,7 +59,7 @@ while time.monotonic() < deadline:
     if stage and stage not in confirmed and mission["stationPresenceFresh"]:
         result = call(f'/api/v1/missions/{mission["missionId"]}/verifications', {
             "requestId": str(uuid.uuid4()), "stage": stage, "type": "QRCODE",
-            "scannedQr": mission['pickupVerificationCode'] if stage == "PICKUP" else mission['deliveryVerificationCode'], "physicalTransferConfirmed": True})
+            "scannedPackageCode": task["packageCode"], "physicalTransferConfirmed": True})
         assert result["accepted"]
         confirmed.add(stage)
     if mission["missionStatus"] == "COMPLETED":

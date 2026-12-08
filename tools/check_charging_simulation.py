@@ -60,7 +60,7 @@ def main():
     blocked_task=None
     def create(a,b,code,assign=True,auto=False):
         t=call('/api/v1/transport-tasks',{'warehouseId':1,'pickupStationId':station[a],'deliveryStationId':station[b],
-            'payloadWeightKg':1,'priorityLevel':2,'dispatchMode':'AUTO' if auto else 'MANUAL','itemDescription':'Dual lane charging integration test'},token)
+            'payloadWeightKg':1,'packageCode':'TEST-PACKAGE-01','priorityLevel':2,'dispatchMode':'AUTO' if auto else 'MANUAL','itemDescription':'Dual lane charging integration test'},token)
         if assign: call(f'/api/v1/transport-tasks/{t["taskId"]}/assign',{'robotId':robots[code]['robotId']},token)
         tasks.append(t['taskId']);return t['taskId']
     if args.resume_progress:
@@ -117,9 +117,13 @@ def main():
             assert m['missionStatus'] not in ('FAILED','ABORTED','CANCELLED'),m
             stage='PICKUP' if m['missionStatus']=='AT_PICKUP' else 'DELIVERY' if m['missionStatus']=='AT_DELIVERY' else None
             if stage and m['stationPresenceFresh'] and (m['missionId'],stage) not in confirmed:
-                code=m['pickupVerificationCode'] if stage=='PICKUP' else m['deliveryVerificationCode']
+                if m['packageRequired']:
+                    task=call(f'/api/v1/transport-tasks/{m["taskId"]}',token=token)
+                    code={'scannedPackageCode':task['packageCode']}
+                else:
+                    code={'scannedQr':m['pickupVerificationCode'] if stage=='PICKUP' else m['deliveryVerificationCode']}
                 result=call(f'/api/v1/missions/{m["missionId"]}/verifications',{'requestId':str(uuid.uuid4()),'stage':stage,'type':'QRCODE',
-                    'scannedQr':code,'physicalTransferConfirmed':True},token)
+                    **code,'physicalTransferConfirmed':True},token)
                 assert result['accepted'];confirmed.add((m['missionId'],stage))
         for j in jobs:
             key='C'+j['id'];state=(j['state'],j['nextWaypointIndex'])

@@ -115,7 +115,7 @@ call(f'/api/v1/warehouse-catalog/stations/{waiting_id}/berth', maintenance, {"ro
 call(f'/api/v1/warehouse-catalog/stations/{waiting_id}/berth', maintenance, {"robotId": 1, "release": False, "reason": "Capacity test"}, expected=(409,))
 call(f'/api/v1/warehouse-catalog/stations/{waiting_id}/berth', maintenance, {"robotId": 2, "release": True, "physicalAreaConfirmedClear": False, "reason": "No clearance"}, expected=(409,))
 call(f'/api/v1/warehouse-catalog/stations/{waiting_id}/berth', maintenance, {"robotId": 2, "release": True, "physicalAreaConfirmedClear": True, "reason": "Physically confirmed clear"})
-task_body = {"warehouseId": 1, "pickupStationId": pickup["stationId"], "deliveryStationId": delivery["stationId"], "payloadWeightKg": 1,
+task_body = {"warehouseId": 1, "pickupStationId": pickup["stationId"], "deliveryStationId": delivery["stationId"], "payloadWeightKg": 1, "packageCode": "TEST-PACKAGE-01",
     "priorityLevel": 2, "dispatchMode": "MANUAL", "itemDescription": "FE02 station-route acceptance"}
 call("/api/v1/transport-tasks", operator, {**task_body, "pickupArUcoId": 0, "deliveryArUcoId": 7}, expected=(400,))
 call("/api/v1/transport-tasks", operator, {**task_body, "pickupStationId": waiting_id}, expected=(400,))
@@ -142,7 +142,7 @@ while time.monotonic() < deadline:
     stage = "PICKUP" if mission["missionStatus"] == "AT_PICKUP" else "DELIVERY" if mission["missionStatus"] == "AT_DELIVERY" else None
     if stage and stage not in confirmed and mission["stationPresenceFresh"]:
         result = call(f'/api/v1/missions/{mission["missionId"]}/verifications', operator, {"requestId": str(uuid.uuid4()), "stage": stage,
-            "type": "QRCODE", "scannedQr": mission["pickupVerificationCode"] if stage == "PICKUP" else mission["deliveryVerificationCode"], "physicalTransferConfirmed": True})
+            "type": "QRCODE", "scannedPackageCode": task["packageCode"], "physicalTransferConfirmed": True})
         assert result["accepted"]; confirmed.add(stage)
     if mission["missionStatus"] == "COMPLETED": break
     time.sleep(1)

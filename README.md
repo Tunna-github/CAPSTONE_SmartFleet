@@ -136,25 +136,24 @@ BR28-31/87-89, Report 4 page 11 (waypoints, verification and scan events).
 Operator confirms the physical transfer; navigation ArUco detection alone never
 counts as loading/unloading or completes a mission.
 
-Apply patch 4 before running this backend/controller version. Configure distinct,
-nonempty `Stations.QrCodePayload` values for the pickup/delivery stations; select
-navigation markers outside reserved intersections. The selected station QR payloads,
-optional package code and route are snapshotted when assigning the mission.
-Station-to-navigation-QR commissioning is managed in **Warehouse & Stations**.
+Apply patch 4 before running this backend/controller version. Configure pickup and
+delivery ArUco checkpoints outside reserved intersections in **Warehouse & Stations**.
+New transport tasks require a package code. Use **Transport tasks → View package QR**
+to display the label or download it as a PNG. The code and route are saved with the
+mission at assignment.
 
-In **QR Mission Monitor**, the robot stops at `AT_PICKUP`. Warehouse Operator
-uses a keyboard/USB QR scanner to enter the station payload, scans the package code
-when the task specifies one, and confirms the correct goods are loaded. Successful
-verification permits `NAVIGATING_TO_DELIVERY`. At `AT_DELIVERY` it waits for the
-unloading confirmation. Only after both verifications and the robot's final
-completion event may the task/assignment complete and the robot become available.
-Admin may inspect but cannot verify under UC06. Manual verification is available
-to Operator with a mandatory reason and physical-transfer confirmation.
+At `AT_PICKUP` and `AT_DELIVERY`, the responsible station Operator can scan the
+package QR using a camera, upload an image, or type the exact package code. Camera
+access requires HTTPS or localhost. Confirm the physical transfer before submitting.
+Completion requires both verifications and the robot's final completion event.
+Existing missions without a package code can still use their saved station QR
+or manual confirmation with a reason.
 
 `GET /api/v1/missions` and `GET /api/v1/missions/{id}` read persisted progress and
 history. Operator submits `POST /api/v1/missions/{id}/verifications` with
 `requestId` (UUID), `stage` (`PICKUP`/`DELIVERY`), `type` (`QRCODE`/`MANUAL`),
-`scannedQr`, `scannedPackageCode`, `physicalTransferConfirmed`, and optional `note`.
+`physicalTransferConfirmed`, and `scannedPackageCode` for package verification.
+`scannedQr` and the `MANUAL` method with a reason apply to legacy missions without a package code.
 Retry a lost response with the **same UUID and body**. Mismatch returns 422 and
 records the attempt; phase/hold/freshness/retry-limit conflicts return 409.
 Default `Verification:MaxQrAttempts` is 3 (configurable 1-20); this is an explicit

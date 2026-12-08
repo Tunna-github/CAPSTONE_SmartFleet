@@ -52,13 +52,17 @@ public static class TaskLocationPolicy
             return null;
         } catch (ArgumentException e) { return e.Message; }
     }
+    internal const string VerificationConfigurationMessage =
+        "Add a package code or configure distinct station QR labels for this legacy task before dispatch.";
+
     public static Task<bool> HasVerificationQrAsync(SmartFleetDbContext db, long taskId, CancellationToken ct) =>
         WithVerificationQr(db).AnyAsync(t => t.TaskId == taskId, ct);
 
     internal static IQueryable<Model.TransportTask> WithVerificationQr(SmartFleetDbContext db) =>
-        db.TransportTasks.Where(t => t.PickupStation.QrCodePayload != null &&
+        db.TransportTasks.Where(t => (t.PackageCode != null && t.PackageCode.Trim() != "") ||
+            (t.PickupStation.QrCodePayload != null &&
             t.DeliveryStation.QrCodePayload != null && t.PickupStation.QrCodePayload.Trim() != "" &&
-            t.DeliveryStation.QrCodePayload.Trim() != "" && t.PickupStation.QrCodePayload.Trim() != t.DeliveryStation.QrCodePayload.Trim());
+            t.DeliveryStation.QrCodePayload.Trim() != "" && t.PickupStation.QrCodePayload.Trim() != t.DeliveryStation.QrCodePayload.Trim()));
 
     public static Task<bool> IsValidAsync(SmartFleetDbContext db, long taskId, CancellationToken ct) =>
         WithValidStations(db).AnyAsync(t => t.TaskId == taskId, ct);

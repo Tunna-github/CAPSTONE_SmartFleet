@@ -74,10 +74,10 @@ outside the map document.
    reserved intersections or missing/inactive mappings. Only the selected
    StationIds are sent; the backend resolves and validates their QR checkpoints.
    A TRANSFER station can be used at either end, including QR7 → QR2.
-6. In **Live tracking & handover**, confirm loading/unloading using the selected
-   station's verification payload (and package code when required). Newly assigned missions use `QR2`/`QR7` at those points; the other shipped points use `QR0`, `QR3`, etc. Mission snapshots created before the code upgrade keep their original `P1`/`D1` expectations. These text
-   payloads are separate from the camera's numeric ArUco navigation IDs. The stage
-   is PICKUP or DELIVERY according to the mission, not according to a station's name.
+6. In **Live tracking & handover**, scan the package QR or enter its package code
+   at pickup and delivery, then confirm the physical transfer. The ArUco marker
+   supports the robot's arrival check. Legacy missions without a package code
+   use their saved station label.
 
 Station coordinates are logical local metric metadata. They do not change a
 physical marker's map row/column, pose or size. The selected marker's commissioned
@@ -230,11 +230,9 @@ cutover can retain the older snapshot; the authoritative value is always its
 persisted execution record, not the task's creation date or today's catalog.
 
 Mission API fields `pickupVerificationCode` and `deliveryVerificationCode` expose
-that snapshot. Both verification screens display these values, with an explicit
-legacy notice for P1/D1. They never derive a mission's expected code from mutable
-catalog data or automatically fill/submit the scanner input. Missing snapshot
-codes keep QR verification disabled until mission data is refreshed. Package,
-physical-transfer, retry, idempotency, role and safety checks remain enforced.
+that snapshot for legacy missions without a package code. Package missions use
+the package code saved at assignment. The operator submits the scanned or typed
+code and their confirmation of the physical transfer.
 
 For an application update, deploy the snapshot-aware backend and frontend in an
 idle window before applying the catalog cutover; refresh old browser clients.

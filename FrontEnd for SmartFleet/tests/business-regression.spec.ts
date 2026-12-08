@@ -104,11 +104,12 @@ test("AUTO creation sends station IDs and correct HIGH priority without independ
   await page.getByLabel("Pickup station", { exact: true }).selectOption("1");
   await page.getByLabel("Delivery station", { exact: true }).selectOption("2");
   await page.getByLabel("Weight(kg) *", { exact: true }).fill("1");
+  await page.getByLabel("Package code").fill(" PKG-1001 ");
   await page.getByRole("radio", { name: /HIGH/ }).check();
   await page.getByRole("radio", { name: /^Automatic/ }).check();
   await page.getByRole("button", { name: "Create & Auto Assign", exact: true }).click();
   await expect.poll(() => creates.length).toBe(1);
-  expect(creates[0]).toMatchObject({ dispatchMode: "AUTO", priorityLevel: 3, pickupStationId: 1, deliveryStationId: 2 });
+  expect(creates[0]).toMatchObject({ dispatchMode: "AUTO", priorityLevel: 3, pickupStationId: 1, deliveryStationId: 2, packageCode: "PKG-1001" });
   expect(creates[0]).not.toHaveProperty("pickupArUcoId");
   expect(creates[0]).not.toHaveProperty("deliveryArUcoId");
   expect(separateQrPosts).toHaveLength(0);

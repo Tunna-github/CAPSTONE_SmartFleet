@@ -64,7 +64,7 @@ def consume():
 threading.Thread(target=consume,daemon=True).start()
 try:
     task=api('/api/v1/transport-tasks',token,{'warehouseId':1,'pickupStationId':stations[5]['stationId'],
-        'deliveryStationId':stations[2]['stationId'],'payloadWeightKg':1,'priorityLevel':2,'dispatchMode':'MANUAL',
+        'deliveryStationId':stations[2]['stationId'],'payloadWeightKg':1,'packageCode':'TEST-PACKAGE-01','priorityLevel':2,'dispatchMode':'MANUAL',
         'itemDescription':'Isolated cancel-before-pickup regression'},201)
     task_id=task['taskId']
     api(f'/api/v1/transport-tasks/{task_id}/assign',token,{'robotId':robot['robotId']})

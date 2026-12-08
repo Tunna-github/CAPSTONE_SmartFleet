@@ -27,7 +27,10 @@ async function setup(page: Page, role = "Warehouse Operator", beforeNavigate?: (
         if (path.endsWith("/verifications")) {
             const body = req.postDataJSON(); state.posts.push(body);
             if (state.loseResponse) return route.abort("failed");
-            if (body.scannedQr === "WRONG") { mission.pickupQrAttempts++; return route.fulfill({ status: 422, json: { result: "QR_OR_PACKAGE_MISMATCH" } }); }
+            if (mission.packageRequired && body.scannedPackageCode !== "BOX-1") {
+                mission.pickupQrAttempts++;
+                return route.fulfill({ status: 422, json: { result: "PACKAGE_CODE_MISMATCH" } });
+            }
             if (body.stage === "PICKUP") { mission.pickupVerified = true; mission.missionStatus = "NAVIGATING_TO_DELIVERY"; }
             else { mission.deliveryVerified = true; mission.missionStatus = "COMPLETED"; mission.assignmentStatus = "COMPLETED"; }
             return route.fulfill({ json: { accepted: true } });
@@ -55,7 +58,7 @@ test("3D iframe and unfinished handover survive view switches and internal navig
     const iframe = page.locator('iframe[title="Live Webots 3D simulation"]');
     await expect(iframe).toBeVisible();
     await iframe.evaluate(el => (window as any).keptViewer = el);
-    await page.getByLabel("Station QR payload").fill("P1");
+    await page.getByLabel("Package code").fill("BOX-1");
     await page.getByRole("button", { name: "Fleet map 2D", exact: true }).click();
     await expect(iframe).toBeHidden();
     await expect(page.getByRole("form", { name: "PICKUP verification" })).toBeVisible();
@@ -63,7 +66,7 @@ test("3D iframe and unfinished handover survive view switches and internal navig
     await expect(page.getByRole("heading", { name: "Transport Task Management" })).toBeVisible();
     await expect(iframe).toHaveCount(1);
     await page.getByRole("button", { name: "Live tracking & handover", exact: true }).click();
-    await expect(page.getByLabel("Station QR payload")).toHaveValue("P1");
+    await expect(page.getByLabel("Package code")).toHaveValue("BOX-1");
     await page.getByRole("button", { name: "Webots 3D", exact: true }).click();
     await expect(iframe).toBeVisible();
     expect(await iframe.evaluate(el => el === (window as any).keptViewer)).toBe(true);
@@ -78,7 +81,6 @@ test("Expired viewing session reconnects without losing an unfinished transfer o
     await page.getByRole("button", { name: "Connect 3D", exact: true }).click();
     await expect(page.getByText("3D connected", { exact: true })).toBeVisible();
     const form = page.getByRole("form", { name: "PICKUP verification" });
-    await form.getByLabel("Station QR payload").fill("P1");
     await form.getByLabel("Package code").fill("BOX-1");
     await form.getByRole("checkbox").check();
     await page.frameLocator('iframe').locator('body').evaluate(() => {
@@ -86,7 +88,6 @@ test("Expired viewing session reconnects without losing an unfinished transfer o
     });
     await expect.poll(() => state.sessionRequests).toBe(2);
     await expect(page.getByText("3D connected", { exact: true })).toBeVisible();
-    await expect(form.getByLabel("Station QR payload")).toHaveValue("P1");
     await expect(form.getByLabel("Package code")).toHaveValue("BOX-1");
     await expect(form.getByRole("checkbox")).toBeChecked();
     expect(state.posts).toHaveLength(0);
@@ -105,7 +106,7 @@ test("Repeated stream failures stop automatic reconnection after three retries",
     expect(state.posts).toHaveLength(0);
 });
 
-test("Operator verifies pickup beside 2D and delivery beside 3D without bypassing station/package checks", async ({ page }, info) => {
+test("Operator verifies pickup beside 2D and delivery beside 3D using one package code at both stops", async ({ page }, info) => {
     const { mission, state } = await setup(page);
     await page.getByRole("button", { name: "Fleet map 2D", exact: true }).click();
     expect(await page.getByLabel("Live robot status").evaluate(el => {
@@ -119,13 +120,13 @@ test("Operator verifies pickup beside 2D and delivery beside 3D without bypassin
     await expect(panel.getByText("QR2 → QR7", { exact: false })).toBeVisible();
     const form = page.getByRole("form", { name: "PICKUP verification" });
     const button = form.getByRole("button", { name: "Confirm pickup", exact: true });
-    await expect(form.getByLabel("Station QR payload")).toBeEmpty();
+    await expect(form.getByLabel("Station QR payload")).toHaveCount(0);
+    await expect(form.getByLabel("Package code")).toBeEmpty();
     await expect(button).toBeDisabled();
-    await form.getByLabel("Station QR payload").fill("WRONG");
-    await form.getByLabel("Package code").fill("BOX-1");
+    await form.getByLabel("Package code").fill("QR2");
     await expect(button).toBeDisabled(); await form.getByRole("checkbox").check(); await button.click();
-    await expect(form.getByRole("alert")).toContainText("station QR or package does not match");
-    await form.getByLabel("Station QR payload").fill("P1");
+    await expect(form.getByRole("alert")).toContainText("package code does not match");
+    await form.getByLabel("Package code").fill("BOX-1");
     await page.screenshot({ path: info.outputPath("operations-2d-pickup.png"), fullPage: true });
     await button.click();
     await expect(form).toHaveCount(0); expect(state.posts[1].stage).toBe("PICKUP");
@@ -133,11 +134,11 @@ test("Operator verifies pickup beside 2D and delivery beside 3D without bypassin
     await page.getByRole("button", { name: "Webots 3D", exact: true }).click();
     await page.getByRole("button", { name: "Connect 3D", exact: true }).click();
     const delivery = page.getByRole("form", { name: "DELIVERY verification" });
-    await delivery.getByLabel("Station QR payload").fill("D1"); await delivery.getByLabel("Package code").fill("BOX-1");
+    await delivery.getByLabel("Package code").fill("BOX-1");
     await delivery.getByRole("checkbox").check();
     await page.screenshot({ path: info.outputPath("operations-3d-delivery.png"), fullPage: true });
     await delivery.getByRole("button", { name: "Confirm delivery", exact: true }).click();
-    await expect(delivery).toHaveCount(0); expect(state.posts[2]).toMatchObject({ stage: "DELIVERY", scannedQr: "D1", physicalTransferConfirmed: true });
+    await expect(delivery).toHaveCount(0); expect(state.posts[2]).toMatchObject({ stage: "DELIVERY", scannedQr: null, scannedPackageCode: "BOX-1", physicalTransferConfirmed: true });
 });
 
 for (const role of ["Administrator", "Maintenance Technician"]) test(`${role} tracks transfers without Operator controls`, async ({ page }) => {
@@ -370,7 +371,7 @@ test("A confirmed checkpoint moves the map marker without waiting for the positi
 test("Holds, stale presence and lost mission reads lock confirmation; unknown robot does not show another robot's transfer", async ({ page }) => {
     const { mission, state } = await setup(page);
     const form = page.getByRole("form", { name: "PICKUP verification" });
-    await form.getByLabel("Station QR payload").fill("P1"); await form.getByLabel("Package code").fill("BOX-1"); await form.getByRole("checkbox").check();
+    await form.getByLabel("Package code").fill("BOX-1"); await form.getByRole("checkbox").check();
     const button = form.getByRole("button", { name: "Confirm pickup" });
     await expect(button).toBeEnabled(); mission.held = true;
     await expect(button).toBeDisabled(); mission.held = false; mission.stationPresenceFresh = false;
@@ -383,35 +384,37 @@ test("Holds, stale presence and lost mission reads lock confirmation; unknown ro
     await expect(form).toHaveCount(0); await expect(page.getByText("R02 has no active mission")).toBeVisible(); expect(state.posts).toHaveLength(0);
 });
 
-test("Lost response retries the same transfer ID and manual fallback requires a reason", async ({ page }) => {
+test("Lost package verification response retries the same transfer ID", async ({ page }) => {
     const { state } = await setup(page);
     const form = page.getByRole("form", { name: "PICKUP verification" });
-    await form.getByLabel("Verification method").selectOption("MANUAL"); await form.getByRole("checkbox").check();
-    const button = form.getByRole("button", { name: "Confirm pickup" }); await expect(button).toBeDisabled();
-    await form.getByLabel("Manual verification reason").fill("Scanner damaged; goods physically inspected.");
+    await form.getByLabel("Package code").fill("BOX-1");
+    await form.getByRole("checkbox").check();
+    const button = form.getByRole("button", { name: "Confirm pickup" });
     state.loseResponse = true; await button.click(); await expect(form.getByRole("alert")).toBeVisible();
     await expect(button).toBeEnabled(); state.loseResponse = false; await button.click();
     await expect(form).toHaveCount(0); expect(state.posts).toHaveLength(2); expect(state.posts[1].requestId).toBe(state.posts[0].requestId);
 });
 
-test("Pickup at QR7 uses a neutral point name and shows D1 as its barcode, not as a delivery role", async ({ page }) => {
+test("Legacy pickup at QR7 uses a neutral point name and its saved D1 station label", async ({ page }) => {
     const { mission, state } = await setup(page);
+    mission.packageRequired = false;
     mission.pickupArUcoId = 7; mission.deliveryArUcoId = 2; mission.pickupVerificationCode = "D1"; mission.deliveryVerificationCode = "P1";
     const form = page.getByRole("form", { name: "PICKUP verification" });
     await expect(form.getByRole("heading", { name: "Confirm pickup · QR7", exact: true })).toBeVisible();
     await expect(form.getByText("Transfer point QR7", { exact: true })).toBeVisible();
     await expect(form.getByLabel("Station verification code")).toContainText("D1");
-    await expect(form.getByLabel("Station verification code")).toContainText("retains its original code");
+    await expect(form.getByLabel("Station verification code")).toContainText("saved station code");
     await expect(form.getByLabel("Station QR payload")).toBeEmpty();
     await expect(form.getByRole("button", { name: "Confirm pickup", exact: true })).toBeDisabled();
-    await form.getByLabel("Station QR payload").fill("D1"); await form.getByLabel("Package code").fill("BOX-1");
+    await form.getByLabel("Station QR payload").fill("D1");
     await form.getByRole("checkbox").check(); await form.getByRole("button", { name: "Confirm pickup", exact: true }).click();
     await expect.poll(() => state.posts.length).toBe(1);
     expect(state.posts[0]).toMatchObject({ stage: "PICKUP", scannedQr: "D1", physicalTransferConfirmed: true });
 });
 
-test("New mission displays QR7 from its frozen snapshot and never fills the scan automatically", async ({ page }) => {
+test("Legacy mission displays its frozen QR7 label and never fills the scan automatically", async ({ page }) => {
     const { mission, state } = await setup(page);
+    mission.packageRequired = false;
     mission.pickupArUcoId = 7; mission.deliveryArUcoId = 2;
     mission.pickupVerificationCode = "QR7"; mission.deliveryVerificationCode = "QR2";
     const form = page.getByRole("form", { name: "PICKUP verification" });
@@ -419,7 +422,7 @@ test("New mission displays QR7 from its frozen snapshot and never fills the scan
     await expect(form.getByLabel("Station verification code")).toContainText("QR7");
     await expect(form.getByLabel("Station verification code")).not.toContainText("D1");
     await expect(form.getByLabel("Station QR payload")).toBeEmpty();
-    await form.getByLabel("Station QR payload").fill("QR7"); await form.getByLabel("Package code").fill("BOX-1");
+    await form.getByLabel("Station QR payload").fill("QR7");
     const button = form.getByRole("button", { name: "Confirm pickup", exact: true });
     await expect(button).toBeDisabled(); await form.getByRole("checkbox").check(); await button.click();
     await expect.poll(() => state.posts.length).toBe(1); expect(state.posts[0].scannedQr).toBe("QR7");
@@ -427,10 +430,10 @@ test("New mission displays QR7 from its frozen snapshot and never fills the scan
 
 test("Missing frozen verification code never falls back to the mutable station catalog", async ({ page }) => {
     const { mission, state } = await setup(page);
-    Object.assign(mission, { pickupVerificationCode: null });
+    Object.assign(mission, { packageRequired: false, pickupVerificationCode: null });
     const form = page.getByRole("form", { name: "PICKUP verification" });
-    await expect(form.getByRole("status")).toContainText("saved verification code");
-    await form.getByLabel("Station QR payload").fill("QR2"); await form.getByLabel("Package code").fill("BOX-1");
+    await expect(form.getByRole("status")).toContainText("saved station code");
+    await form.getByLabel("Station QR payload").fill("QR2");
     await form.getByRole("checkbox").check();
     await expect(form.getByRole("button", { name: "Confirm pickup", exact: true })).toBeDisabled();
     expect(state.posts).toHaveLength(0);

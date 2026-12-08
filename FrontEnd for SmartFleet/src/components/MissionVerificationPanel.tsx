@@ -23,8 +23,8 @@ export interface VerificationMission {
     stationPresenceFresh: boolean;
     pickupArUcoId?: number;
     deliveryArUcoId?: number;
-    pickupVerificationCode?: string;
-    deliveryVerificationCode?: string;
+    pickupVerificationCode?: string | null;
+    deliveryVerificationCode?: string | null;
     attempts: { id: number; stage: string; type: string; accepted: boolean; result: string; note?: string; userId: number; createdAt: string }[];
     verifications: { verificationStage: string; verificationType: string; verifiedAt: string; verifiedBy: number; note?: string }[];
 }
@@ -35,29 +35,31 @@ function VerificationForm({ mission, stage, onSaved, point, visible }: {
     mission: VerificationMission; stage: string; onSaved: () => Promise<void>; point?: VerificationPoint; visible: boolean;
 }) {
     const [method, setMethod] = useState("QRCODE");
-    const [qr, setQr] = useState("");
-    const [packageCode, setPackageCode] = useState("");
+    const packageRequired = mission.packageRequired;
+    const verificationMethod = packageRequired ? "QRCODE" : method;
+    const [code, setCode] = useState("");
     const [note, setNote] = useState("");
-    const [cameraField, setCameraField] = useState<"station" | "package" | null>(null);
-    useEffect(() => { if (!visible || method !== "QRCODE") setCameraField(null); }, [method, visible]);
+    const [camera, setCamera] = useState(false);
+    useEffect(() => { if (!visible || verificationMethod !== "QRCODE") setCamera(false); }, [verificationMethod, visible]);
     const [confirmed, setConfirmed] = useState(false);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState("");
     const retry = useRef<{ fingerprint: string; requestId: string } | null>(null);
     const attempts = stage === "PICKUP" ? mission.pickupQrAttempts : mission.deliveryQrAttempts;
-    const locked = method === "QRCODE" && attempts >= mission.maxQrAttempts;
+    const locked = verificationMethod === "QRCODE" && attempts >= mission.maxQrAttempts;
     const verificationCode = stage === "PICKUP" ? mission.pickupVerificationCode : mission.deliveryVerificationCode;
     const checkpointId = stage === "PICKUP" ? mission.pickupArUcoId : mission.deliveryArUcoId;
     const savedQr = verificationCode?.match(/^(?:WH[0-9]+:)?QR([0-9]+)$/i);
     const shortCode = savedQr && Number(savedQr[1]) === checkpointId ? `QR${checkpointId}` : undefined;
     const disabled = busy || mission.held || !mission.stationPresenceFresh || locked || !confirmed ||
-        (method === "MANUAL" ? !note.trim() : !verificationCode || !qr.trim() || mission.packageRequired && !packageCode.trim());
+        (verificationMethod === "MANUAL" ? !note.trim() : !code.trim() || (!packageRequired && !verificationCode));
     async function submit(event: React.FormEvent) {
         event.preventDefault();
         if (disabled) return;
         setBusy(true); setError("");
-        const body = { stage, type: method, scannedQr: method === "QRCODE" ? qr.trim() : null,
-            scannedPackageCode: method === "QRCODE" && packageCode.trim() ? packageCode.trim() : null,
+        const body = { stage, type: verificationMethod,
+            scannedQr: !packageRequired && verificationMethod === "QRCODE" ? code.trim() : null,
+            scannedPackageCode: packageRequired ? code.trim() : null,
             physicalTransferConfirmed: confirmed, note: note.trim() || null };
         const fingerprint = JSON.stringify(body);
         try {
@@ -67,9 +69,13 @@ function VerificationForm({ mission, stage, onSaved, point, visible }: {
             await onSaved();
         } catch (ex) {
             const failure = ex as { status?: number; message?: string };
-            setError(failure.status === 422 && failure.message === "QR_OR_PACKAGE_MISMATCH"
-                ? `The station QR or package does not match this mission. Use ${shortCode ? `${shortCode} or ` : ""}${verificationCode ?? "the saved station code"}${mission.packageRequired ? " and check the package code" : ""}.`
-                : failure.message || "Verification failed");
+            if (failure.status === 422 && packageRequired) {
+                setError("The package code does not match this mission. Check the label on the goods.");
+            } else if (failure.status === 422 && failure.message === "QR_OR_PACKAGE_MISMATCH") {
+                setError("The station QR does not match this mission. Check the label at this station.");
+            } else {
+                setError(failure.message || "Verification failed");
+            }
             // A definite mismatch is recorded. A lost response retains the ID so retry cannot duplicate a transfer.
             if (failure.status === 422) retry.current = null;
             await onSaved();
@@ -82,31 +88,34 @@ function VerificationForm({ mission, stage, onSaved, point, visible }: {
         <p className="text-xs opacity-70 mt-1">Robot remains stopped until Warehouse Operator confirms the physical transfer.</p>
         {mission.held ? <p role="status" className="text-amber-500 mt-2">Safety hold is active. The transfer cannot be confirmed while the robot is held.</p> :
             !mission.stationPresenceFresh && <p role="status" className="text-amber-500 mt-2">Waiting for the robot to report it is stopped at this station.</p>}
-        <label className="block mt-3 text-sm">Verification method
+        {!packageRequired && <label className="block mt-3 text-sm">Verification method
             <select className={fieldClass} value={method} onChange={e => setMethod(e.target.value)} disabled={busy}>
                 <option value="QRCODE">Scan station QR</option><option value="MANUAL">Manual confirmation with reason</option>
             </select>
-        </label>
-        {method === "QRCODE" ? <>
-            <label className="block mt-3 text-sm">Station QR payload
-                <input className={fieldClass} value={qr} onChange={e => setQr(e.target.value)} placeholder={shortCode ?? verificationCode} maxLength={150} autoComplete="off" disabled={busy} />
-            </label>
-            <QrCodeScanner label="station QR" disabled={busy || locked || !visible} onScan={setQr}
-                camera={cameraField === "station"} setCamera={active => setCameraField(active ? "station" : null)} />
-            {shortCode && <p className="sf-notice mt-2" aria-label="Accepted station QR">Enter <strong className="font-mono">{shortCode}</strong> or scan the full station code <strong className="font-mono">{verificationCode}</strong>. This applies only to this mission's station.</p>}
-            {verificationCode ? <p className="sf-notice mt-2" aria-label="Station verification code">Verification code saved for this mission: <strong className="font-mono">{verificationCode}</strong>
-                {(["P1", "D1"].includes(verificationCode)) && <span className="block mt-1">This mission retains its original code. Use the code saved above; new assignments use the updated station configuration.</span>}
-            </p> : <p role="status" className="sf-notice mt-2">Waiting for this mission's saved verification code. Reload mission data before scanning.</p>}
-            <p className="text-xs opacity-70 mt-1">Scan this point's station QR label. Pickup/delivery is the task stage; navigation ArUco IDs are separate.</p>
-            {mission.packageRequired && <>
+        </label>}
+        {verificationMethod === "QRCODE" ? <>
+            {packageRequired ? <>
                 <label className="block mt-3 text-sm">Package code
-                    <input className={fieldClass} value={packageCode} onChange={e => setPackageCode(e.target.value)} maxLength={150} disabled={busy} />
+                    <input className={fieldClass} value={code} onChange={e => setCode(e.target.value)} maxLength={150}
+                        placeholder="Scan the package label or enter its code" autoComplete="off" spellCheck={false} disabled={busy || locked} />
                 </label>
-                <QrCodeScanner label="package QR" disabled={busy || locked || !visible} onScan={setPackageCode}
-                    camera={cameraField === "package"} setCamera={active => setCameraField(active ? "package" : null)} />
+                <QrCodeScanner label="package QR" disabled={busy || locked || !visible} onScan={setCode}
+                    camera={camera} setCamera={setCamera} />
+            </> : <>
+                <label className="block mt-3 text-sm">Station QR payload
+                    <input className={fieldClass} value={code} onChange={e => setCode(e.target.value)} placeholder={shortCode ?? verificationCode ?? undefined}
+                        maxLength={150} autoComplete="off" disabled={busy || locked} />
+                </label>
+                <QrCodeScanner label="station QR" disabled={busy || locked || !visible} onScan={setCode}
+                    camera={camera} setCamera={setCamera} />
+                {shortCode && <p className="sf-notice mt-2" aria-label="Accepted station QR">Enter <strong className="font-mono">{shortCode}</strong> or scan <strong className="font-mono">{verificationCode}</strong>.</p>}
+                {verificationCode ? <p className="sf-notice mt-2" aria-label="Station verification code">This task has no package code. Its saved station code is <strong className="font-mono">{verificationCode}</strong>.</p>
+                    : <p role="status" className="sf-notice mt-2">Waiting for this mission's saved station code. Reload mission data before scanning.</p>}
             </>}
             <p className="text-xs mt-2">Failed QR attempts: {attempts}/{mission.maxQrAttempts}</p>
-            {locked && <p role="alert" className="text-amber-500">QR retry limit reached. Investigate before using manual confirmation or requesting Maintenance recovery.</p>}
+            {locked && <p role="alert" className="text-amber-500">{packageRequired
+                ? "Package code retry limit reached. Request Maintenance recovery."
+                : "Station QR retry limit reached. Investigate before using manual confirmation or requesting Maintenance recovery."}</p>}
         </> : <label className="block mt-3 text-sm">Manual verification reason
             <textarea className={fieldClass} value={note} onChange={e => setNote(e.target.value)} maxLength={500} disabled={busy} />
         </label>}

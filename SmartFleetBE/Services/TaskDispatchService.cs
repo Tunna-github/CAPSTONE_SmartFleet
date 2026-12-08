@@ -98,7 +98,7 @@ public sealed class TaskDispatchService : ITaskDispatchService
             return TransportTaskServiceResult<IReadOnlyCollection<AvailableRobotResponse>>
                 .Conflict("Warehouse, zones or pickup/delivery stations are invalid or inactive.");
         if (!checks.HasVerificationQr)
-            return TransportTaskServiceResult<IReadOnlyCollection<AvailableRobotResponse>>.Conflict("Configure distinct station QR payloads for pickup/delivery verification before assignment.");
+            return TransportTaskServiceResult<IReadOnlyCollection<AvailableRobotResponse>>.Conflict(TaskLocationPolicy.VerificationConfigurationMessage);
 
         if (task.TaskStatus is not (TransportTaskStatuses.Queued or TransportTaskStatuses.Critical))
         {
@@ -336,7 +336,7 @@ public sealed class TaskDispatchService : ITaskDispatchService
             return TransportTaskServiceResult<ManualAssignTaskResponse>
                 .Conflict("Warehouse, zones or pickup/delivery stations are invalid or inactive.");
         if (!checks.HasVerificationQr)
-            return TransportTaskServiceResult<ManualAssignTaskResponse>.Conflict("Configure distinct station QR payloads before assignment.");
+            return TransportTaskServiceResult<ManualAssignTaskResponse>.Conflict(TaskLocationPolicy.VerificationConfigurationMessage);
 
         if (task.TaskStatus is not (TransportTaskStatuses.Queued or TransportTaskStatuses.Critical))
         {

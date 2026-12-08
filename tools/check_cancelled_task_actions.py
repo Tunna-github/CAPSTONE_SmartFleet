@@ -52,7 +52,7 @@ created = []
 for mode in ['MANUAL', 'AUTO']:
     task = api('/api/v1/transport-tasks', token, {'warehouseId': 1,
         'pickupStationId': stations[5]['stationId'], 'deliveryStationId': stations[1]['stationId'],
-        'dispatchMode': mode, 'payloadWeightKg': 1, 'priorityLevel': 2,
+        'dispatchMode': mode, 'payloadWeightKg': 1, 'packageCode': 'TEST-PACKAGE-01', 'priorityLevel': 2,
         'itemDescription': 'Isolated cancelled task lifecycle acceptance'}, expected=201)
     tid = task['taskId']; created.append(tid)
     api(f'/api/v1/task-interventions/{tid}/cancel', token, {'reason': 'Isolated lifecycle test'})

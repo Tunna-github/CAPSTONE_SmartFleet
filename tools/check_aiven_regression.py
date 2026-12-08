@@ -27,7 +27,7 @@ def main():
     robot = next(r for r in api('/api/v1/robots', token) if r['robotCode'] == 'R02')
     assert robot['operationalStatus'] == 'AVAILABLE' and robot['connectionStatus'] == 'ONLINE'
     task = api('/api/v1/transport-tasks', token, {'warehouseId': 1, 'pickupStationId': stations[5]['stationId'],
-        'deliveryStationId': stations[1]['stationId'], 'payloadWeightKg': 1, 'priorityLevel': 2, 'dispatchMode': 'AUTO',
+        'deliveryStationId': stations[1]['stationId'], 'payloadWeightKg': 1, 'packageCode': 'TEST-PACKAGE-01', 'priorityLevel': 2, 'dispatchMode': 'AUTO',
         'scheduledTime': (datetime.now(timezone.utc) + timedelta(seconds=15)).isoformat(),
         'itemDescription': '[Validation] Aiven scheduled AUTO / real empty cancel / requeue / logical delete'})
     tid = task['taskId']; print('Created scheduled AUTO test task', tid, flush=True)

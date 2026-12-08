@@ -349,7 +349,7 @@ public sealed class BusinessRegressionTests
             var task = await other.TransportTasks.SingleAsync(); task.TaskStatus = "ASSIGNED"; await other.SaveChangesAsync();
         }
         var result = await f.Tasks().UpdateAsync(1, new() { WarehouseId = 1, PickupStationId = 1,
-            DeliveryStationId = 2, PayloadWeightKg = 2, PriorityLevel = 3 });
+            DeliveryStationId = 2, PayloadWeightKg = 2, PriorityLevel = 3, PackageCode = "BOX-1" });
         Assert.Equal(TransportTaskResultStatus.Conflict, result.Status);
     }
 
@@ -396,6 +396,21 @@ public sealed class BusinessRegressionTests
         Assert.Equal(TransportTaskResultStatus.Conflict, result.Status); Assert.Empty(f.Db.TaskAssignments);
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("   ")]
+    public async Task CreateAndEditRequirePackageCode(string? code)
+    {
+        using var f = new Fixture();
+        var create = await f.Tasks().CreateAsync(new() { WarehouseId = 1, PickupStationId = 1,
+            DeliveryStationId = 2, PayloadWeightKg = 1, PackageCode = code }, 42);
+        var update = await f.Tasks().UpdateAsync(1, new() { WarehouseId = 1, PickupStationId = 1,
+            DeliveryStationId = 2, PayloadWeightKg = 1, PackageCode = code });
+        Assert.Equal(TransportTaskResultStatus.ValidationFailed, create.Status);
+        Assert.Equal(TransportTaskResultStatus.ValidationFailed, update.Status);
+        Assert.Single(f.Db.TransportTasks);
+    }
+
     [Fact]
     public async Task AutoTaskHasQrRouteBeforeDispatcherCanAssignIt()
     {
@@ -408,7 +423,7 @@ public sealed class BusinessRegressionTests
         f.Db.StationCheckpoints.AddRange(new() { StationId=1, WarehouseId=1, ArucoId=0 }, new() { StationId=2, WarehouseId=1, ArucoId=1 });
         await f.Db.SaveChangesAsync();
         var result = await f.Tasks().CreateAsync(new() { WarehouseId = 1, PickupStationId = 1, DeliveryStationId = 2,
-            DispatchMode = "AUTO", PayloadWeightKg = 1, PickupArUcoId = 0, DeliveryArUcoId = 1 }, 42);
+            DispatchMode = "AUTO", PayloadWeightKg = 1, PackageCode = "BOX-1", PickupArUcoId = 0, DeliveryArUcoId = 1 }, 42);
         Assert.Equal(TransportTaskResultStatus.Success, result.Status);
         Assert.Equal("AUTO", result.Value!.DispatchMode); Assert.Equal("QUEUED", result.Value.TaskStatus);
         Assert.Equal(1, f.Routes.GetTaskSelection(result.Value.TaskId)!.DeliveryArUcoId);
@@ -420,7 +435,7 @@ public sealed class BusinessRegressionTests
     {
         using var f = new Fixture(); f.Config["DemoRoute:Enabled"] = "true";
         var result = await f.Tasks().CreateAsync(new() { WarehouseId = 1, PickupStationId = 1, DeliveryStationId = 2,
-            DispatchMode = "MANUAL", PayloadWeightKg = 1 }, 42);
+            DispatchMode = "MANUAL", PayloadWeightKg = 1, PackageCode = "BOX-1" }, 42);
         Assert.Equal(TransportTaskResultStatus.ValidationFailed, result.Status); Assert.Single(f.Db.TransportTasks);
     }
 
@@ -435,13 +450,14 @@ public sealed class BusinessRegressionTests
         using var f = new Fixture();
         var input = timestamp == null ? (DateTime?)null : System.Text.Json.JsonSerializer.Deserialize<DateTime>("\"" + timestamp + "\"");
         var result = await f.Tasks().CreateAsync(new() { WarehouseId = 1, PickupStationId = 1, DeliveryStationId = 2,
-            DispatchMode = "MANUAL", PayloadWeightKg = 1, ScheduledTime = input }, 42);
+            DispatchMode = "MANUAL", PayloadWeightKg = 1, PackageCode = " BOX-1 ", ScheduledTime = input }, 42);
         Assert.Equal(TransportTaskResultStatus.Success, result.Status);
-        var id = result.Value!.TaskId;
+        Assert.Equal("BOX-1", result.Value!.PackageCode);
+        var id = result.Value.TaskId;
         foreach (var phase in new[] { "create", "update" }) {
             if (phase == "update") {
                 var updated = await f.Tasks().UpdateAsync(id, new() { WarehouseId = 1, PickupStationId = 1,
-                    DeliveryStationId = 2, PayloadWeightKg = 1, PriorityLevel = 2, ScheduledTime = input });
+                    DeliveryStationId = 2, PayloadWeightKg = 1, PriorityLevel = 2, PackageCode = "BOX-1", ScheduledTime = input });
                 Assert.Equal(TransportTaskResultStatus.Success, updated.Status);
             }
             var stored = f.Db.TransportTasks.Single(t => t.TaskId == id).ScheduledTime;
@@ -460,7 +476,7 @@ public sealed class BusinessRegressionTests
         var old = f.Db.TransportTasks.Single(); old.DispatchMode = "AUTO"; old.PriorityLevel = 3;
         old.CreatedAt = DateTime.UtcNow.AddMinutes(-1); await f.Db.SaveChangesAsync();
         var result = await f.Tasks().CreateAsync(new() { WarehouseId = 1, PickupStationId = 1, DeliveryStationId = 2,
-            DispatchMode = "AUTO", PayloadWeightKg = 1, PriorityLevel = 1 }, 42);
+            DispatchMode = "AUTO", PayloadWeightKg = 1, PriorityLevel = 1, PackageCode = "BOX-1" }, 42);
         Assert.Equal(TransportTaskResultStatus.Success, result.Status);
         Assert.Equal("QUEUED", result.Value!.TaskStatus);
         Assert.Equal(1, f.Db.TaskAssignments.Single().TaskId);

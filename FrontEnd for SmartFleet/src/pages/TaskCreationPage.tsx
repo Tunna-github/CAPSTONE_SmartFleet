@@ -127,6 +127,12 @@ export function TaskCreateForm({
             return;
         }
 
+        const packageCode = String(values.get("packageCode") || "").trim();
+        if (!packageCode || packageCode.length > 80) {
+            setError("Package code must contain 1 to 80 characters.");
+            return;
+        }
+
         submitting.current = true;
         setBusy(true);
         onBusyChange?.(true);
@@ -148,9 +154,7 @@ export function TaskCreateForm({
                     values.get("priorityLevel")
                 ),
 
-                packageCode:
-                    String(values.get("packageCode") || "")
-                        .trim() || null,
+                packageCode,
 
                 itemDescription:
                     String(values.get("itemDescription") || "")
@@ -294,13 +298,14 @@ export function TaskCreateForm({
                                 htmlFor={`${id}-package`}
                                 className="block text-[12px] mb-1.5"
                             >
-                                Package Code(optional)
+                                Package code *
                             </label>
 
                             <input
                                 id={`${id}-package`}
                                 name="packageCode"
                                 maxLength={80}
+                                required
                                 placeholder="e.g. PKG-1001"
                                 className={inputClass}
                                 style={inputStyle}

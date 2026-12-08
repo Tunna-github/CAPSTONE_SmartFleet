@@ -20,7 +20,7 @@ try {
  const cat=await get('/api/v1/warehouse-catalog');const w=cat.navigationWarehouseId;
  assert.equal((await get('/api/v1/map-profiles')).activeKey,'map2');
  const stations=Object.fromEntries(cat.stations.filter(s=>s.warehouseId===w&&s.isActive&&s.type==='TRANSFER').map(s=>[s.arucoId,s]));
- const created=await context.request.post(base+'/api/v1/transport-tasks',{headers,data:{warehouseId:w,pickupStationId:stations[5].stationId,deliveryStationId:stations[7].stationId,payloadWeightKg:1,priorityLevel:2,dispatchMode:'MANUAL',itemDescription:'[Validation] Quick same-task Pause / Resume'}});
+ const created=await context.request.post(base+'/api/v1/transport-tasks',{headers,data:{warehouseId:w,pickupStationId:stations[5].stationId,deliveryStationId:stations[7].stationId,payloadWeightKg:1,packageCode:"TEST-PACKAGE-01",priorityLevel:2,dispatchMode:'MANUAL',itemDescription:'[Validation] Quick same-task Pause / Resume'}});
  assert.ok(created.ok(),await created.text());const task=await created.json();
  const pose=async()=>(await get('/api/v1/simulation/poses')).poses.find(p=>p.robotCode==='R02');
  const originalPose=await pose();

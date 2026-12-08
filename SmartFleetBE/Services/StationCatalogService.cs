@@ -82,8 +82,6 @@ public sealed class StationCatalogService(SmartFleetDbContext db, NavigationCoor
         if (markers[0].IsIntersection) return "Mapped checkpoint is a reserved intersection.";
         if (map.DirectedLinks && markers[0].OperationalRole == "NAVIGATION") return "Through-lane checkpoint is transit-only.";
         if (markers[0].MarkerYawDeg == null || markers[0].MarkerSizeM == null) return "Mapped checkpoint has not been commissioned.";
-        if (station.StationType is "PICKUP" or "DELIVERY" or "TRANSFER" && string.IsNullOrWhiteSpace(station.QrCodePayload))
-            return "Station verification QR payload is not configured.";
         return null;
     }
 
@@ -155,7 +153,7 @@ public sealed class StationCatalogService(SmartFleetDbContext db, NavigationCoor
         if (request.Capacity != 1) throw new ArgumentException("Initial physical capacity is exactly one robot per checkpoint.");
         if (request.CoordX is < -999999 or > 999999 || request.CoordY is < -999999 or > 999999 || request.CoordZ is < -999999 or > 999999 || request.YawAngle is < -180 or > 180) throw new ArgumentException("Invalid metric coordinates or yaw.");
         var payload = request.QrCodePayload?.Trim();
-        if (payload?.Length > 150 || request.IsActive && request.Type is "PICKUP" or "DELIVERY" or "TRANSFER" && string.IsNullOrWhiteSpace(payload)) throw new ArgumentException("Active pickup/delivery requires a station verification QR payload (max 150 characters).");
+        if (payload?.Length > 150) throw new ArgumentException("Station QR payload must not exceed 150 characters.");
         await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
         if (config != null && !await MapSwitchGate.AllowsDispatch(db, config, ct))
             throw new InvalidOperationException("Map change in progress. Wait before changing station configuration.");

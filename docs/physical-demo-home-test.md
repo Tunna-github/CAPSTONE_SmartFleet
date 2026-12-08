@@ -244,16 +244,16 @@ Xem [hướng dẫn nhiều Operator](station-operators.md) và file tài khoả
 2. Vào Transport tasks. Có thể dùng lại **T026 nếu vẫn QUEUED** và đúng tuyến;
    không cần tạo thêm task chỉ vì lần chạy trước thất bại.
 3. Nếu tạo mới: chọn **Warehouse 1 (Map 1)** → pickup **Canned Food (QR6)** →
-   delivery **Cleaning Supplies (QR7)**. Dùng MANUAL và assign **R03**; tải hàng
-   không vượt cấu hình robot (R03 hiện giới hạn 1 kg).
+   delivery **Cleaning Supplies (QR7)**. Nhập **Package code**, ví dụ `PKG-1001`.
+   Dùng **View package QR** để tải nhãn PNG. Dùng MANUAL và assign **R03**.
+   Tải hàng không vượt cấu hình robot (R03 hiện giới hạn 1 kg).
 4. Vào Live tracking & handover. Xe tại pickup phải dừng, báo chờ verification.
-5. Kiểm tra hàng thật, đánh dấu xác nhận giao nhận; nhập **QR6** hoặc **WH1:QR6**.
-   Nếu task yêu cầu package code thì nhập đúng package code riêng, không dùng QR6
-   thay cho mã hàng. Việc đọc QR bằng camera không tự thay thao tác Operator.
+5. Kiểm tra và xác nhận hàng thật. Quét nhãn QR của kiện hoặc nhập đúng mã kiện.
+   Task cũ không có mã kiện dùng nhãn trạm đã lưu từ lần assign.
 6. Backend xác nhận pickup, gửi CONTINUE; controller lấy ACK navigation và GO mới,
    sau đó mới follow line. Chờ xe đi tới mã **QR7**, dừng và hiện delivery form.
-7. Xác nhận giao hàng, nhập **QR7** hoặc **WH1:QR7**, xác nhận hàng và package nếu
-   được yêu cầu. Chỉ sau backend COMPLETE và ACK, task mới COMPLETED.
+7. Xác nhận dỡ hàng, quét hoặc nhập lại cùng mã kiện. Task chuyển COMPLETED
+   sau khi backend nhận đủ xác nhận và sự kiện hoàn tất của controller.
 8. **Để notebook tiếp tục chạy.** Controller trở về IDLE chờ task kế tiếp; không
    tự kết thúc chương trình. Demo thẳng không tự quay đầu hoặc trở về sạc.
 

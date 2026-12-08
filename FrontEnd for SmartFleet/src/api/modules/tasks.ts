@@ -21,7 +21,7 @@ export interface CreateTransportTaskPayload {
     pickupStationId: number;
     deliveryStationId: number;
     priorityLevel: number;
-    packageCode: string | null;
+    packageCode: string;
     itemDescription: string | null;
     payloadWeightKg: number | null;
     scheduledTime: string | null;
@@ -381,7 +381,7 @@ export interface UpdateTransportTaskPayload {
     pickupStationId: number;
     deliveryStationId: number;
     priorityLevel: number;
-    packageCode: string | null;
+    packageCode: string;
     itemDescription: string | null;
     payloadWeightKg: number | null;
     scheduledTime: string | null;

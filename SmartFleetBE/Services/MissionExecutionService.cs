@@ -37,8 +37,10 @@ public sealed class MissionExecutionService(SmartFleetDbContext db, QrDemoRouteS
             .SingleAsync(t => t.TaskId == assignment.TaskId, ct);
         var pickup = task.PickupStation.QrCodePayload?.Trim();
         var delivery = task.DeliveryStation.QrCodePayload?.Trim();
-        if (string.IsNullOrWhiteSpace(pickup) || string.IsNullOrWhiteSpace(delivery) || pickup == delivery)
-            throw new InvalidOperationException("Configure distinct pickup/delivery station QR payloads before dispatch.");
+        var packageCode = task.PackageCode?.Trim();
+        if (string.IsNullOrEmpty(packageCode) &&
+            (string.IsNullOrWhiteSpace(pickup) || string.IsNullOrWhiteSpace(delivery) || pickup == delivery))
+            throw new InvalidOperationException(TaskLocationPolicy.VerificationConfigurationMessage);
         var resolved = await TaskLocationPolicy.ResolveRouteAsync(db, task.WarehouseId, task.PickupStationId, task.DeliveryStationId, routes, ct);
         routes.ConfigureTask(task.TaskId, resolved.PickupArUcoId, resolved.DeliveryArUcoId);
         var payload = routes.BuildMqttCommand(assignment);
@@ -49,8 +51,8 @@ public sealed class MissionExecutionService(SmartFleetDbContext db, QrDemoRouteS
         var now = DateTime.UtcNow;
         db.MissionExecutions.Add(new MissionExecution { MissionId = view.MissionId,
             RoutePayloadJson = payload, MapRevision = view.MapRevision,
-            ExpectedPickupQr = pickup, ExpectedDeliveryQr = delivery,
-            PackageCode = task.PackageCode, UpdatedAt = now });
+            ExpectedPickupQr = pickup ?? "", ExpectedDeliveryQr = delivery ?? "",
+            PackageCode = packageCode, UpdatedAt = now });
         using var document = JsonDocument.Parse(payload);
         var scale = document.RootElement.GetProperty("metersPerGridCell").GetDecimal();
         foreach (var pair in view.Waypoints.Select((w, index) => (w, index)))
@@ -113,6 +115,7 @@ public sealed class MissionExecutionService(SmartFleetDbContext db, QrDemoRouteS
         var history = readHistory?.Where(h => h.MissionId == id).ToList() ??
             await db.MissionStatusHistories.AsNoTracking().Where(h => h.MissionId == id).OrderBy(h => h.ChangedAt).ThenBy(h => h.MissionStatusHistoryId).ToListAsync(ct);
         var held = readHeldTasks?.Contains(e.Mission.Assignment.TaskId) ?? await IsHeld(e.Mission.Assignment.TaskId, ct);
+        var packageRequired = !string.IsNullOrWhiteSpace(e.PackageCode);
         return new { route.TaskId, route.MissionId, e.Mission.AssignmentId, route.MapRevision, route.RobotCode,
             WarehouseId = warehouseId, PickupStationId = pickupStationId, DeliveryStationId = deliveryStationId,
             CanVerifyPickup = userId.HasValue && readPermissions!.Any(a => a.StationId == pickupStationId && a.CanPickup &&
@@ -124,9 +127,10 @@ public sealed class MissionExecutionService(SmartFleetDbContext db, QrDemoRouteS
             e.Mission.MissionStatus, e.Mission.FailureReason, e.Mission.Assignment.AssignmentStatus,
             PickupVerified = verifications.Any(v => v.VerificationStage == "PICKUP" && v.IsVerified),
             DeliveryVerified = verifications.Any(v => v.VerificationStage == "DELIVERY" && v.IsVerified),
-            // The UI must use the same immutable expectations as VerifyAsync, not today's catalog.
-            PickupVerificationCode = e.ExpectedPickupQr, DeliveryVerificationCode = e.ExpectedDeliveryQr,
-            PackageRequired = !string.IsNullOrEmpty(e.PackageCode), MaxQrAttempts,
+            // Only legacy tasks without a package code use frozen station labels.
+            PickupVerificationCode = packageRequired ? null : e.ExpectedPickupQr,
+            DeliveryVerificationCode = packageRequired ? null : e.ExpectedDeliveryQr,
+            PackageRequired = packageRequired, MaxQrAttempts,
             PickupQrAttempts = attempts.Count(a => a.Stage == "PICKUP" && a.Type == "QRCODE" && !a.Accepted),
             DeliveryQrAttempts = attempts.Count(a => a.Stage == "DELIVERY" && a.Type == "QRCODE" && !a.Accepted),
             Held = held, StationPresenceFresh = e.StationPresenceAt > DateTime.UtcNow.AddSeconds(-15) && e.StationPresenceAt >= ProcessStartedAt,
@@ -226,13 +230,23 @@ public sealed class MissionExecutionService(SmartFleetDbContext db, QrDemoRouteS
             throw new InvalidOperationException("Resolve the robot safety fault before verification.");
         if (await Verified(id, request.Stage, ct)) throw new InvalidOperationException("This stage is already verified. Refresh the mission.");
         var failures = await db.VerificationAttempts.CountAsync(v => v.MissionId == id && v.Stage == request.Stage && v.Type == "QRCODE" && !v.Accepted, ct);
+        var packageCode = e.PackageCode?.Trim();
+        var packageRequired = !string.IsNullOrEmpty(packageCode);
+        if (packageRequired && (request.Type != "QRCODE" || string.IsNullOrWhiteSpace(request.ScannedPackageCode)))
+            throw new ArgumentException("Scan the package QR or enter its package code.");
         if (request.Type == "QRCODE" && failures >= MaxQrAttempts)
-            throw new InvalidOperationException("QR retry limit reached. Investigate and use a reasoned manual verification or Maintenance recovery.");
-        var expected = request.Stage == "PICKUP" ? e.ExpectedPickupQr : e.ExpectedDeliveryQr;
+            throw new InvalidOperationException(packageRequired
+                ? "Package code retry limit reached. Request Maintenance recovery."
+                : "Station QR retry limit reached. Use a reasoned manual verification or request Maintenance recovery.");
+
+        var legacyStationCode = request.Stage == "PICKUP" ? e.ExpectedPickupQr : e.ExpectedDeliveryQr;
+        var expected = packageRequired ? packageCode! : legacyStationCode;
+        var scanned = (packageRequired ? request.ScannedPackageCode : request.ScannedQr)?.Trim();
         var checkpointId = route.Waypoints[request.Stage == "PICKUP" ? route.PickupWaypointIndex : route.Waypoints.Count - 1].ArucoId;
-        var accepted = request.Type == "MANUAL" || MatchesStationQr(request.ScannedQr, expected, checkpointId) &&
-            (string.IsNullOrEmpty(e.PackageCode) || request.ScannedPackageCode?.Trim() == e.PackageCode);
-        var result = accepted ? "VERIFIED" : "QR_OR_PACKAGE_MISMATCH";
+        var accepted = packageRequired
+            ? string.Equals(scanned, expected, StringComparison.Ordinal)
+            : request.Type == "MANUAL" || MatchesStationQr(scanned, expected, checkpointId);
+        var result = accepted ? "VERIFIED" : packageRequired ? "PACKAGE_CODE_MISMATCH" : "QR_OR_PACKAGE_MISMATCH";
         var now = DateTime.UtcNow;
         db.VerificationAttempts.Add(new VerificationAttempt { MissionId = id, RequestId = request.RequestId,
             RequestHash = hash, Stage = request.Stage, Type = request.Type, ScannedQr = request.ScannedQr,
@@ -242,12 +256,12 @@ public sealed class MissionExecutionService(SmartFleetDbContext db, QrDemoRouteS
             EntityType = "Mission", EntityId = id.ToString(),
             Description = $"{request.Stage} {request.Type}: {result}; robot={a.Robot.RobotCode}/{a.Robot.OperationalStatus}; assignment={a.AssignmentId}; reason={request.Note}", CreatedAt = now });
         if (request.Type == "QRCODE") db.RobotQrScanEvents.Add(new RobotQrScanEvent { RobotId = a.RobotId,
-            MissionId = id, EventId = $"verify:{id}:{request.RequestId}", QrPayloadScanned = request.ScannedQr?.Trim() ?? "",
+            MissionId = id, EventId = $"verify:{id}:{request.RequestId}", QrPayloadScanned = scanned ?? "",
             ScanPurpose = request.Stage, IsValid = accepted, InvalidReason = accepted ? null : result, ScannedAt = now });
         if (accepted)
         {
             db.DeliveryVerifications.Add(new DeliveryVerification { MissionId = id, VerificationStage = request.Stage,
-                VerificationType = request.Type, ExpectedQrPayload = expected, QrPayloadScanned = request.ScannedQr,
+                VerificationType = request.Type, ExpectedQrPayload = expected, QrPayloadScanned = scanned,
                 IsVerified = true, VerifiedAt = now, VerifiedBy = userId, Note = request.Note?.Trim(), CreatedAt = now });
             if (request.Stage == "PICKUP") ChangeStatus(e.Mission, "NAVIGATING_TO_DELIVERY", "OPERATOR", "Pickup physically confirmed.", now, userId);
             // Completion still requires a matching final robot event; never free the robot from a UI POST.

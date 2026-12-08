@@ -78,12 +78,12 @@ if args.pickup_station_id:
     routes = [(next(s for s in pickups if s['stationId']==args.pickup_station_id), next(s for s in deliveries if s['stationId']==args.delivery_station_id))]
 assert routes, 'Configure active mapped pickup/delivery stations first'
 if args.single or args.manual: routes = routes[:1]
-task_stations = {}
+task_packages = {}
 for pickup, delivery in routes:
     assert pickup['warehouseId']==delivery['warehouseId']
     task = call("/api/v1/transport-tasks", {"warehouseId": pickup['warehouseId'], "pickupStationId": pickup['stationId'], "deliveryStationId": delivery['stationId'],
-        "payloadWeightKg": 1, "priorityLevel": 2, "dispatchMode": "MANUAL" if args.manual else "AUTO", "itemDescription": "Compose integration check"})
-    task_stations[task['taskId']] = (pickup,delivery)
+        "payloadWeightKg": 1, "packageCode": f"TEST-PACKAGE-{uuid.uuid4().hex}", "priorityLevel": 2, "dispatchMode": "MANUAL" if args.manual else "AUTO", "itemDescription": "Compose integration check"})
+    task_packages[task['taskId']] = task['packageCode']
     tasks.append(task["taskId"])
     if args.manual:
         available = call(f'/api/v1/transport-tasks/{task["taskId"]}/available-robots?includeIneligible=true')
@@ -118,26 +118,25 @@ while time.monotonic() < deadline:
         stage = "PICKUP" if status == "AT_PICKUP" else "DELIVERY" if status == "AT_DELIVERY" else None
         if stage and (mid, stage) not in confirmed and mission["stationPresenceFresh"]:
             if args.cutover_project and not cutover_checked:
-                before_codes = (mission['pickupVerificationCode'], mission['deliveryVerificationCode'])
-                assert before_codes == ('P1', 'D1'), before_codes
+                assert mission['packageRequired']
                 subprocess.run(['docker', 'compose', '-p', args.cutover_project, 'exec', '-T', 'database',
                     'psql', '-X', '-v', 'ON_ERROR_STOP=1', '-U', 'smartfleet', '-d', 'smartfleet'],
                     input=(root/'deploy/unify-demo-verification-codes.sql').read_text(),text=True,capture_output=True,check=True,cwd=root)
                 updated = call(f'/api/v1/missions/{mid}')
-                assert (updated['pickupVerificationCode'],updated['deliveryVerificationCode']) == before_codes
+                assert updated['packageRequired']
                 assert updated['waypoints'] == mission['waypoints']
                 latest = call('/api/v1/warehouse-catalog')
                 assert next(s for s in latest['stations'] if s['arucoId']==2)['qrCodePayload']=='QR2'
                 assert next(s for s in latest['stations'] if s['arucoId']==7)['qrCodePayload']=='QR7'
                 cutover_checked = True
-                print('PASS: live catalog cutover; active mission keeps frozen P1/D1 and route.',flush=True)
+                print('PASS: live catalog cutover; active mission keeps its package verification and route.',flush=True)
             verification = {"requestId": str(uuid.uuid4()), "stage": stage, "type": "QRCODE",
-                "scannedQr": mission['pickupVerificationCode'] if stage=='PICKUP' else mission['deliveryVerificationCode'], "scannedPackageCode": None,
+                "scannedPackageCode": task_packages[mission['taskId']],
                 "physicalTransferConfirmed": True, "note": None}
             if not wrong_checked:
-                station_code = task_stations[mission['taskId']][0 if stage=='PICKUP' else 1]['code']
-                wrong_code = station_code if station_code in ('P1','D1') and station_code != verification['scannedQr'] else 'WRONG'
-                rejected = call(f"/api/v1/missions/{mid}/verifications", {**verification, "scannedQr": wrong_code}, expected=(422,))
+                checkpoint = mission['pickupArUcoId'] if stage == 'PICKUP' else mission['deliveryArUcoId']
+                rejected = call(f"/api/v1/missions/{mid}/verifications",
+                    {**verification, "scannedPackageCode": f"QR{checkpoint}"}, expected=(422,))
                 assert not rejected["accepted"]
                 wrong_checked = True
                 verification["requestId"] = str(uuid.uuid4())

@@ -11,8 +11,13 @@ async function setup(page: Page, role: string, enabled=true) {
     if(path.endsWith("/users/me")) return route.fulfill({json:user});
     if(path==="/api/v1/notifications/inbox") return route.fulfill({json:{items:[],unreadCount:0}});
     if(path==="/api/v1/simulation") return route.fulfill({json:{enabled,mapCompatible:enabled,sceneId:"test"}});
-    if(path.endsWith("/navigation/map")) return route.fulfill({json:{revision:5,rows:18,columns:28,
-      cells:Array.from({length:18},()=>Array.from({length:28},()=>({type:"floor"}))),links:[]}});
+    if (path.endsWith("/navigation/map")) {
+      const cells = Array.from({ length: 18 }, () => Array.from({ length: 28 }, () =>
+        ({ type: "floor", arucoId: null as number | null, label: "" })));
+      cells[3][4] = { type: "qr", arucoId: 0, label: "QR0" };
+      cells[3][5] = { type: "qr", arucoId: 2, label: "QR2" };
+      return route.fulfill({ json: { revision: 5, rows: 18, columns: 28, cells, links: [["QR0", "QR2"]] } });
+    }
     if(path==="/api/v1/robots") return route.fulfill({json:[{robotId:1,robotCode:"R01",model:"TurtleBot3",
       batteryPercent:85,connectionStatus:"ONLINE",operationalStatus:"BUSY",openIncidents:[]}]});
     if(path.endsWith("/simulation/poses")) return route.fulfill({json:{mapRevision:5,serverTimeUtc:new Date().toISOString(),poses:[
