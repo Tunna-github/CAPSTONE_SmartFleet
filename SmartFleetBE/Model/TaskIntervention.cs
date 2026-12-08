@@ -10,6 +10,7 @@ public sealed class TaskIntervention
     public int Generation { get; set; }
     public bool CommandAcknowledged { get; set; }
     public string? PauseContextJson { get; set; }
+    public string? LoadRecoveryLocationJson { get; set; }
     public string? ResumeFailureReason { get; set; }
     public DateTime? ResumedAt { get; set; }
     public DateTime UpdatedAt { get; set; }

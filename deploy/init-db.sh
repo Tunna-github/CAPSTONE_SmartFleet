@@ -4,6 +4,7 @@ export PGPASSWORD="$POSTGRES_PASSWORD"
 until pg_isready -h database -U "$POSTGRES_USER" -d "$POSTGRES_DB"; do sleep 2; done
 finish_charging_schema() {
   psql -X -v ON_ERROR_STOP=1 -h database -U "$POSTGRES_USER" -d "$POSTGRES_DB" -f /database/20261130_deferred_manual_dispatch.sql
+  psql -X -v ON_ERROR_STOP=1 -h database -U "$POSTGRES_USER" -d "$POSTGRES_DB" -f /database/20261208_load_recovery_location.sql
   psql -X -v ON_ERROR_STOP=1 -h database -U "$POSTGRES_USER" -d "$POSTGRES_DB" -f /database/20261129_energy_planning.sql
   psql -X -v ON_ERROR_STOP=1 -h database -U "$POSTGRES_USER" -d "$POSTGRES_DB" -f /database/20261129_operator_stations.sql
   psql -X -v ON_ERROR_STOP=1 -h database -U "$POSTGRES_USER" -d "$POSTGRES_DB" -f /database/20261127_task_resume.sql

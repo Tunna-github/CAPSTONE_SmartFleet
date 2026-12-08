@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { completeCrossingRecovery, navigationErrorMessage, requestCrossingRecovery, type IntersectionTraffic } from "../api/modules/navigation";
+import { getInterventions, type InterventionRow } from "../api/modules/interventions";
 
 export default function CrossingRecoveryControls({ crossing, role, unavailable, onChange }: {
   crossing: IntersectionTraffic;
@@ -15,13 +16,38 @@ export default function CrossingRecoveryControls({ crossing, role, unavailable, 
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState("");
   const [error, setError] = useState("");
+  const [loadTask, setLoadTask] = useState<InterventionRow | null>(null);
   const { recovery, clearanceToken, heldRobotCode, intersectionArUcoId } = crossing;
   const canRequest = !recovery && !!heldRobotCode && !!clearanceToken && (role === "operator" || role === "admin");
   const canComplete = !!recovery && role === "maintenance";
   const current = canComplete ? recovery.requestId : canRequest ? clearanceToken : null;
   const needsLoadCheck = canComplete && recovery.taskId != null;
   const canSubmit = !busy && !unavailable && openedFor === current && reason.trim().length >= 10 &&
-    (!canComplete || (isolated && clear && (!needsLoadCheck || loadReturned)));
+    (!canComplete || (isolated && clear && (!needsLoadCheck || (loadReturned && !loadTask?.loadRecovery?.problem))));
+
+  async function openRecovery() {
+    setReason("");
+    setIsolated(false);
+    setClear(false);
+    setLoadReturned(false);
+    setResult("");
+    setError("");
+    setLoadTask(null);
+    if (needsLoadCheck) {
+      setBusy(true);
+      try {
+        const rows = await getInterventions();
+        setLoadTask(rows.find(row => row.taskId === recovery.taskId && row.robotCode === recovery.robotCode &&
+          row.assignmentStatus === "ACTIVE") ?? null);
+      } catch (err) {
+        setError(navigationErrorMessage(err));
+        return;
+      } finally {
+        setBusy(false);
+      }
+    }
+    setOpenedFor(current);
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -33,6 +59,7 @@ export default function CrossingRecoveryControls({ crossing, role, unavailable, 
         ? await completeCrossingRecovery(intersectionArUcoId, {
           requestId: recovery.requestId, reason: reason.trim(), robotIsolatedOffRoute: isolated,
           crossingAndExitsClear: clear, loadReturnedToPickup: loadReturned,
+          confirmedRecoveryStationId: loadTask?.loadRecovery?.stationId ?? loadTask?.pickupStationId,
         })
         : await requestCrossingRecovery(intersectionArUcoId, current, reason.trim());
       setResult(message);
@@ -68,10 +95,12 @@ export default function CrossingRecoveryControls({ crossing, role, unavailable, 
             <input type="checkbox" checked={clear} disabled={busy} onChange={e => setClear(e.target.checked)} />
             I checked that the crossing and its exits are clear.
           </label>
-          {needsLoadCheck && <label className="flex items-start gap-2">
+          {needsLoadCheck && (loadTask?.loadRecovery?.problem ? <p role="alert">{loadTask.loadRecovery.problem}</p> : <label className="flex items-start gap-2">
             <input type="checkbox" checked={loadReturned} disabled={busy} onChange={e => setLoadReturned(e.target.checked)} />
-            I returned the load to its original pickup station or confirmed the robot was unloaded.
-          </label>}
+            {loadTask?.loadRecovery
+              ? `I placed the load at ${loadTask.loadRecovery.stationName} (QR${loadTask.loadRecovery.arucoId}).`
+              : "I returned the load to its original pickup station or confirmed the robot was unloaded."}
+          </label>)}
         </> : <p className="sf-muted">This requests a software stop and holds the crossing. Use the device stop if entering the area.</p>}
         {error && <p role="alert">{error}</p>}
         <div className="flex flex-wrap gap-2">
@@ -81,14 +110,9 @@ export default function CrossingRecoveryControls({ crossing, role, unavailable, 
           </button>
         </div>
       </form>
-    ) : <button type="button" className="sf-button" disabled={busy || unavailable} onClick={() => {
-      setOpenedFor(current);
-      setReason("");
-      setIsolated(false);
-      setClear(false);
-      setLoadReturned(false);
-      setResult("");
-      setError("");
-    }}>{canComplete ? "Complete recovery" : "Stop & request recovery"}</button>)}
+    ) : <>
+      {error && <p role="alert">{error}</p>}
+      <button type="button" className="sf-button" disabled={busy || unavailable} onClick={() => void openRecovery()}>{canComplete ? "Complete recovery" : "Stop & request recovery"}</button>
+    </>)}
   </>;
 }

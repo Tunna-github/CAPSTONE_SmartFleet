@@ -12,6 +12,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using System.Data.Common;
 using SmartFleetBE.Constants;
 using SmartFleetBE.Controllers;
+using SmartFleetBE.DTOs;
 using SmartFleetBE.Model;
 using SmartFleetBE.Navigation;
 using SmartFleetBE.Services;
@@ -32,7 +33,7 @@ public sealed class MissionVerificationTests
         public QrDemoRouteService Routes { get; private set; }
         public IConfiguration Config { get; } = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?>
             { ["DemoRoute:Enabled"]="true", ["Verification:MaxQrAttempts"]="3" }).Build();
-        public Fixture()
+        public Fixture(bool recoveryMap = false)
         {
             var builder = new DbContextOptionsBuilder<SmartFleetDbContext>();
             if (Environment.GetEnvironmentVariable("SMARTFLEET_TEST_PG") is { Length: >0 } connection)
@@ -50,7 +51,7 @@ public sealed class MissionVerificationTests
                     .ConfigureWarnings(w => w.Ignore(InMemoryEventId.TransactionIgnoredWarning));
                 options = builder.Options; Db = new(options);
             }
-            Nav = null!; Routes = null!; ResetRoutes();
+            Nav = null!; Routes = null!; ResetRoutes(recoveryMap);
             var now = DateTime.UtcNow;
             Db.Warehouses.Add(new Warehouse { WarehouseId=1, WarehouseCode="W1", WarehouseName="Test", IsActive=true, CreatedAt=now });
             Db.Zones.Add(new Zone { ZoneId=1, WarehouseId=1, ZoneCode="Z1", ZoneName="Test", ZoneType="STORAGE", IsActive=true, CreatedAt=now });
@@ -79,7 +80,7 @@ public sealed class MissionVerificationTests
             MissionExecutionService.PrepareAsync(Db, Routes, Db.TaskAssignments.Single(), default).GetAwaiter().GetResult();
             Db.SaveChanges();
         }
-        private void ResetRoutes()
+        private void ResetRoutes(bool recoveryMap = false)
         {
             var env = new Env { ContentRootPath=temp };
             Nav = new NavigationCoordinator(env, Config, NullLogger<NavigationCoordinator>.Instance);
@@ -89,6 +90,13 @@ public sealed class MissionVerificationTests
                 map.Cells = Enumerable.Range(0,18).Select(_=>Enumerable.Range(0,28).Select(_=>new WarehouseMapCell { Type="floor" }).ToList()).ToList();
                 for(var i=0;i<3;i++) map.Cells[5][10+i]=new WarehouseMapCell { Type="qr", Label=$"QR{i}", ArucoId=i, MarkerYawDeg=0, MarkerSizeM=.04 };
                 map.Links = [["QR0","QR1"],["QR1","QR2"]];
+                if (recoveryMap)
+                {
+                    map.Cells[5][15] = map.Cells[5][12];
+                    map.Cells[5][12] = new() { Type = "qr", Label = "QR3", ArucoId = 3, MarkerYawDeg = 0, MarkerSizeM = .04 };
+                    map.Cells[5][14] = new() { Type = "qr", Label = "QR4", ArucoId = 4, MarkerYawDeg = 0, MarkerSizeM = .04 };
+                    map.Links = [["QR0", "QR1"], ["QR1", "QR3"], ["QR3", "QR4"], ["QR4", "QR2"]];
+                }
                 Assert.True(Nav.ReplaceMap(map).Success);
             }
             Routes = new(Nav, env, Config, NullLogger<QrDemoRouteService>.Instance);
@@ -120,6 +128,113 @@ public sealed class MissionVerificationTests
     }
     private static VerificationRequest Request(string stage="PICKUP", string? id=null) => new(id??Guid.NewGuid().ToString(),stage,"QRCODE",
         stage=="PICKUP"?"STATION:P1":"STATION:D1","BOX-1",true,null);
+
+    [Theory]
+    [InlineData("reported checkpoint")]
+    [InlineData("last confirmed checkpoint")]
+    [InlineData("pose between station and delivery")]
+    [InlineData("lost connection")]
+    public async Task RecoveredLoadUsesNearestEligibleQrInTheNextMission(string evidence)
+    {
+        using var f = new Fixture(recoveryMap: true);
+        var db = f.Db;
+        db.Robots.Single().RobotType = "SIMULATION";
+        db.Stations.Single(s => s.StationId == 2).StationType = "TRANSFER"; // Delivery would otherwise also qualify as a pickup.
+        db.Stations.AddRange(
+            new Station { StationId = 3, ZoneId = 1, StationCode = "T3", StationName = "Recovery Transfer",
+                StationType = "TRANSFER", QrCodePayload = "STATION:T3", IsActive = true },
+            new Station { StationId = 4, ZoneId = 1, StationCode = "T4", StationName = "Inactive Transfer",
+                StationType = "TRANSFER", QrCodePayload = "STATION:T4", IsActive = false });
+        await db.SaveChangesAsync();
+        db.StationCheckpoints.AddRange(new() { StationId = 3, WarehouseId = 1, ArucoId = 3 },
+            new() { StationId = 4, WarehouseId = 1, ArucoId = 4 });
+        await db.SaveChangesAsync();
+        await f.ReachPickup();
+        Assert.True((await f.Service().VerifyAsync(1, 1, Request(), default)).Accepted);
+        if (evidence == "last confirmed checkpoint")
+        {
+            var reached = f.Report(2);
+            reached.ArucoId = 3;
+            Assert.True((await f.Service().ProgressAsync("R01", reached, default)).Accepted);
+        }
+        var poses = new RobotPoseStore();
+        var revision = f.Nav.GetMap().Revision;
+        if (evidence is "pose between station and delivery" or "lost connection")
+        {
+            poses.BeginRun("test");
+            Assert.True(poses.TryAccept(new("R01", "test", 1, revision, "SIMULATION_GROUND_TRUTH", "GRID_COL_ROW",
+                14.8, 5, 0, DateTimeOffset.UtcNow), f.Nav.GetMap()));
+        }
+
+        var interventions = new TaskInterventionService(db, f.Routes, f.Config, poses: poses);
+        if (evidence == "lost connection")
+        {
+            var now = DateTime.UtcNow;
+            var robot = db.Robots.Single();
+            robot.LastHeartbeatTime = robot.LastTelemetryTime = now.AddMinutes(-2);
+            await db.SaveChangesAsync();
+            Assert.Contains("R01", await new RobotHealthMonitor(db, f.Config, interventions).CheckAsync(now));
+        }
+        else
+        {
+            var failure = new RobotMissionEvent { Event = "MISSION_FAILED", TaskId = 1, AssignmentId = 1, MissionId = 1,
+                CurrentArUcoId = evidence == "reported checkpoint" ? 3 : null };
+            var lifecycle = new MissionLifecycleService(db, f.Config, f.Routes, interventions);
+            Assert.Equal(MissionEventResult.Applied, await lifecycle.HandleAsync("R01", failure));
+            Assert.Equal(MissionEventResult.Duplicate, await lifecycle.HandleAsync("R01", failure));
+        }
+        Assert.Equal("FAILED", db.TransportTasks.Single().TaskStatus);
+        Assert.Equal(1, db.TransportTasks.Single().PickupStationId);
+        Assert.Contains("Recovery Transfer (QR3)", db.Notifications.Single(n => n.NotificationCategory == "ROBOT_ALERT").Message);
+        var originalExecution = db.MissionExecutions.Single().RoutePayloadJson;
+
+        f.Restart(); // The saved location is available even without the in-memory pose.
+        db = f.Db;
+        interventions = new TaskInterventionService(db, f.Routes, f.Config);
+        Assert.Equal(3, (await interventions.GetLoadRecoveryAsync(1, default))?.StationId);
+        var confirmation = new InterventionRequest("Load moved to the recovery station", true, true, true, 1);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => interventions.Act(1, "recover-requeue",
+            confirmation with { ConfirmedRecoveryStationId = 2 }, 1, default));
+        db.ChangeTracker.Clear();
+        await interventions.Act(1, "recover-requeue", confirmation with { ConfirmedRecoveryStationId = 3 }, 1, default);
+        var task = db.TransportTasks.Single();
+        Assert.Equal("QUEUED", task.TaskStatus);
+        Assert.Equal(3, task.PickupStationId);
+        Assert.Equal(2, task.DeliveryStationId);
+        Assert.Equal("MANUAL", task.DispatchMode);
+        Assert.Equal(originalExecution, db.MissionExecutions.Single().RoutePayloadJson);
+        Assert.Equal("MAINTENANCE", db.Robots.Single().OperationalStatus);
+
+        // Maintenance has removed the failed simulation robot from the route.
+        f.Nav.RemoveStoppedSimulationOccupancy("R01");
+        f.Routes.RemoveStoppedSimulationPosition("R01");
+        var readyAt = DateTime.UtcNow;
+        task.ScheduledTime = readyAt.AddSeconds(-1);
+        db.Robots.Add(new Robot { RobotId = 2, WarehouseId = 1, RobotCode = "R02", RobotType = "PHYSICAL",
+            Model = "Test", ControlSoftware = "Test", MqttClientIdentifier = "test-r02", OperationalStatus = "AVAILABLE",
+            ConnectionStatus = "ONLINE", IsActive = true, BatteryPercent = 80, MaxPayloadWeightKg = 10,
+            LastHeartbeatTime = readyAt, LastTelemetryTime = readyAt, CreatedAt = readyAt });
+        await db.SaveChangesAsync();
+        if (db.Database.IsNpgsql())
+        {
+            await db.Database.ExecuteSqlRawAsync("""
+                SELECT setval(pg_get_serial_sequence('"TaskAssignments"', 'AssignmentID'), 1);
+                SELECT setval(pg_get_serial_sequence('"Missions"', 'MissionID'), 1);
+                """);
+        }
+        Assert.True(f.Routes.ReceiveProgress("R02", new() { Event = "READY", ArucoId = 0, MapRevision = revision,
+            HeadingDeg = 0, LocalizationSource = "ARUCO_IMU", ReprojectionErrorPx = .1, StableFrames = 5 }).Accepted);
+        f.Config["AutoDispatch:VerifiedPayloadLimitKg"] = "10";
+        var dispatch = new TaskDispatchService(db, f.Config, NullLogger<TaskDispatchService>.Instance, f.Routes);
+        var result = await dispatch.AssignManualAsync(1, 2, 1);
+        Assert.True(result.Status == SmartFleetBE.Services.Results.TransportTaskResultStatus.Success, result.Error);
+        var execution = db.MissionExecutions.Single(e => e.MissionId != 1);
+        Assert.Equal("STATION:T3", execution.ExpectedPickupQr);
+        Assert.Equal("STATION:D1", execution.ExpectedDeliveryQr);
+        using var route = JsonDocument.Parse(execution.RoutePayloadJson);
+        Assert.Equal(3, route.RootElement.GetProperty("pickupArUcoId").GetInt32());
+        Assert.Equal(2, route.RootElement.GetProperty("deliveryArUcoId").GetInt32());
+    }
 
     [Theory]
     [InlineData("QR6","WH1:QR6",6,true)]

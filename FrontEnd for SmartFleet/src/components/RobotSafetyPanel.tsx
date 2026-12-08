@@ -16,14 +16,16 @@ export default function RobotSafetyPanel({ isCollapsed = false }: { isCollapsed?
   const [open, setOpen] = useState(false);
   const [rows, setRows] = useState<InterventionRow[]>([]);
   const [reason, setReason] = useState("");
-  const [confirmations, setConfirmations] = useState<Record<number, { stopped: boolean; unloaded: boolean; returned: boolean }>>({});
+  const [confirmations, setConfirmations] = useState<Record<number, { stopped: boolean; unloaded: boolean; returnedAt: string | null }>>({});
   const [message, setMessage] = useState("");
   const [readError, setReadError] = useState("");
   const [busy, setBusy] = useState(false);
   const [resumeConfirmed,setResumeConfirmed] = useState<Record<number,boolean>>({});
   const trigger = useRef<HTMLButtonElement>(null), panel = useRef<HTMLElement>(null), close = useRef<HTMLButtonElement>(null);
-  const confirm = (id: number, field: "stopped" | "unloaded" | "returned", value: boolean) =>
-    setConfirmations(prev => ({ ...prev, [id]: { ...(prev[id] ?? { stopped: false, unloaded: false, returned: false }), [field]: value } }));
+  const confirm = (id: number, updates: Partial<{ stopped: boolean; unloaded: boolean; returnedAt: string | null }>) =>
+    setConfirmations(prev => ({ ...prev, [id]: { ...(prev[id] ?? { stopped: false, unloaded: false, returnedAt: null }), ...updates } }));
+  const pickupKey = (row: InterventionRow) =>
+    `${row.loadRecovery?.stationId ?? row.pickupStationId}:${row.loadRecovery?.arucoId ?? ""}`;
   async function refresh() {
     try { setRows(await getInterventions()); setReadError(""); }
     catch (e) { setReadError((e as Error).message); }
@@ -48,7 +50,9 @@ export default function RobotSafetyPanel({ isCollapsed = false }: { isCollapsed?
     try {
       const checked = confirmations[row.assignmentId];
       setMessage(await intervene(row.taskId, action, action === "pause" ? reason.trim() || "Emergency software stop requested by user" : reason,
-        action==="resume" ? resumeConfirmed[row.assignmentId] : checked?.stopped, checked?.unloaded, checked?.returned, row.assignmentId));
+        action==="resume" ? resumeConfirmed[row.assignmentId] : checked?.stopped, checked?.unloaded,
+        checked?.returnedAt === pickupKey(row), row.assignmentId,
+        action === "recover-requeue" ? row.loadRecovery?.stationId ?? row.pickupStationId : undefined));
       setResumeConfirmed(prev=>({...prev,[row.assignmentId]:false}));
       setConfirmations(prev => { const next = { ...prev }; delete next[row.assignmentId]; return next; }); await refresh();
     } catch (e) { setMessage((e as Error).message); }
@@ -76,6 +80,7 @@ export default function RobotSafetyPanel({ isCollapsed = false }: { isCollapsed?
           const canResume=normalPause && row.intervention?.resumeSupported && row.intervention.commandAcknowledged && row.connectionStatus==="ONLINE" && row.operationalStatus==="BUSY";
           const info = row.manualChargingOnly && (recovered || state === "CANCEL_STOP_PENDING" || state === "CANCELLED_HOLD") ? { title: "Manual recovery / charging", detail: "The robot remains held until Maintenance accounts for its load and resource locks. It will not automatically return to a charger." } : recovered ? { title: "Task queued · robot awaiting recovery", detail: "The failed attempt is preserved. Maintenance can return the inspected empty robot to charging before it takes another task." } : paused && pending ? {title:"Cancellation return paused",detail:"Movement has stopped. Request Maintenance recovery before continuing the return; task and resource locks remain held."} : stages[state] ?? (paused ? { title: "Movement paused", detail: "The same task, load and resource locks remain held. Check safety before using Resume; faults or a lost controller session require Maintenance." } : { title: "Task in progress", detail: canDirect ? "No pickup confirmed. Direct cancellation is available while the device is healthy." : "Load or device state needs Maintenance review before cancellation." });
           const checked = confirmations[row.assignmentId], physical = !!checked?.stopped && !!checked?.unloaded && !!reason.trim() && !busy && !readError;
+          const returned = checked?.returnedAt === pickupKey(row);
           return <article key={row.assignmentId} className="safety-task">
             <div className="flex justify-between gap-3 items-start"><div><h3>{row.robotCode}</h3><p className="sf-muted text-xs">Task #{row.taskId} · Pickup: {row.pickupStationName || "See transport task"}</p></div><span className="sf-badge">{row.connectionStatus}</span></div>
             <div className={`safety-stage ${state === "CANCELLED_HOLD" || paused ? "safety-stage-warning" : ""}`}><strong>{info.title}</strong><p>{info.detail}</p>{row.intervention && <span className="text-xs sf-muted block mt-2">{row.intervention.commandAcknowledged ? "Robot acknowledged control" : "Waiting for robot acknowledgement"}</span>}</div>
@@ -97,12 +102,16 @@ export default function RobotSafetyPanel({ isCollapsed = false }: { isCollapsed?
                 To end this task, ask a Warehouse Operator to open Robot safety and select <strong>Request Maintenance cancel</strong>.
                 The cancellation button appears here when that request arrives.
               </p>}
-              <label><input type="checkbox" checked={!!checked?.stopped} onChange={e => confirm(row.assignmentId, "stopped", e.target.checked)} /> I physically confirmed the robot is stopped and safe.</label>
-              <label><input type="checkbox" checked={!!checked?.unloaded} onChange={e => confirm(row.assignmentId, "unloaded", e.target.checked)} /> I confirmed the load is removed and accounted for.</label>
-              {!cancelled && !recovered && <label><input type="checkbox" checked={!!checked?.returned} onChange={e => confirm(row.assignmentId, "returned", e.target.checked)} /> I confirmed the load is back at this task's original pickup station.</label>}
+              <label><input type="checkbox" checked={!!checked?.stopped} onChange={e => confirm(row.assignmentId, { stopped: e.target.checked })} /> I physically confirmed the robot is stopped and safe.</label>
+              <label><input type="checkbox" checked={!!checked?.unloaded} onChange={e => confirm(row.assignmentId, { unloaded: e.target.checked })} /> I confirmed the load is removed and accounted for.</label>
+              {!cancelled && !recovered && (row.loadRecovery?.problem
+                ? <p role="alert">{row.loadRecovery.problem}</p>
+                : <label><input type="checkbox" checked={returned} onChange={e => confirm(row.assignmentId, { returnedAt: e.target.checked ? pickupKey(row) : null })} /> {row.loadRecovery
+                  ? `I confirmed the load is at ${row.loadRecovery.stationName} (QR${row.loadRecovery.arucoId}).`
+                  : "I confirmed the load is back at this task's original pickup station."}</label>)}
               {state === "CANCEL_REQUESTED" && <button className="sf-button" disabled={!physical} onClick={() => void act(row, "force-cancel")}>Force cancel (keep Maintenance hold)</button>}
               {!row.manualChargingOnly && (cancelled && state === "CANCELLED_HOLD" || recovered) && <button className="sf-button sf-button-primary" disabled={!physical || !row.intervention?.commandAcknowledged} onClick={() => void act(row, "return-to-charge")}>Return empty robot to charging</button>}
-              {!cancelled && !recovered && (row.taskStatus === "FAILED" || row.missionStatus === "FAILED" || row.operationalStatus === "ERROR" || state === "CANCEL_REQUESTED") && <button className="sf-button" disabled={!physical || !checked?.returned} onClick={() => void act(row, "recover-requeue")}>Recover &amp; Requeue (wait 30s)</button>}
+              {!cancelled && !recovered && (row.taskStatus === "FAILED" || row.missionStatus === "FAILED" || row.operationalStatus === "ERROR" || state === "CANCEL_REQUESTED") && <button className="sf-button" disabled={!physical || !returned || !!row.loadRecovery?.problem} onClick={() => void act(row, "recover-requeue")}>Recover &amp; Requeue (wait 30s)</button>}
             </div>}
             {row.manualChargingOnly && <p className="sf-notice text-xs mt-3">Manual charging policy: Maintenance must account for the load and complete safety recovery before moving or charging a robot. Charging does not clear Pause or recovery locks.</p>}
             <details className="text-xs sf-muted mt-3"><summary>Technical details</summary><p className="break-all mt-2">{row.taskTrackingCode}</p><p>{row.taskStatus} · {row.missionStatus} · {state}</p></details>

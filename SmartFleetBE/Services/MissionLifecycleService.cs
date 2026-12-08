@@ -212,6 +212,8 @@ public sealed class MissionLifecycleService(SmartFleetDbContext db,
         // =====================================================
 
         var now = DateTime.UtcNow;
+        var loadRecovery = message.Event == "MISSION_FAILED" ?
+            await interventions.RecordLoadRecoveryAsync(task, mission, robot, now, ct, message.CurrentArUcoId) : null;
 
         var missionStatus =
             message.Event switch
@@ -393,7 +395,7 @@ public sealed class MissionLifecycleService(SmartFleetDbContext db,
                 task.FailureReason =
                     reason;
                 await OperationalAlertService.RaiseAsync(db, robot, "MISSION_FAILED", "ERROR", reason, now,
-                    task.TaskId, mission.MissionId, ct);
+                    task.TaskId, mission.MissionId, ct, loadRecovery);
             }
 
             // =================================================

@@ -58,6 +58,9 @@ public sealed class RobotHealthMonitor(SmartFleetDbContext db, IConfiguration co
                 : "Battery below 20%. New assignments are blocked.";
             if (offline) robot.ConnectionStatus = "OFFLINE";
             var safetyFault = offline || critical || ackTimeout || stalled;
+            var loadRecovery = safetyFault && assignment?.Mission is { } activeMission
+                ? await interventions.RecordLoadRecoveryAsync(assignment.Task, activeMission, robot, now, ct)
+                : null;
             if (safetyFault && assignment != null)
             {
                 robot.OperationalStatus = "ERROR";
@@ -80,7 +83,7 @@ public sealed class RobotHealthMonitor(SmartFleetDbContext db, IConfiguration co
             robot.UpdatedAt = now;
             await OperationalAlertService.RaiseAsync(db, robot, offline ? "OFFLINE" : ackTimeout ? "START_ACK_TIMEOUT" : stalled ? "MISSION_STALLED" : critical ? "CRITICAL_BATTERY" : "LOW_BATTERY",
                 assignment != null && safetyFault ? "ERROR" : "WARNING", reason, now,
-                assignment?.TaskId, assignment?.Mission?.MissionId, ct);
+                assignment?.TaskId, assignment?.Mission?.MissionId, ct, loadRecovery);
             if (safetyFault && assignment != null)
                 await interventions.QueueSystemPauseAsync(assignment, reason, now, ct);
             await db.SaveChangesAsync(ct);

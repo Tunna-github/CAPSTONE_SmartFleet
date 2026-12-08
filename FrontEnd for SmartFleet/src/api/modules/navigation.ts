@@ -136,6 +136,7 @@ export async function requestCrossingRecovery(id: number, expectedClearanceToken
 export async function completeCrossingRecovery(id: number, request: {
   requestId: string; reason: string; robotIsolatedOffRoute: boolean; crossingAndExitsClear: boolean;
   loadReturnedToPickup: boolean;
+  confirmedRecoveryStationId?: number;
 }): Promise<string> {
   const { data } = await apiClient.post<{ message: string }>(`${BASE}/intersections/${id}/recovery/complete`, request);
   return data.message;

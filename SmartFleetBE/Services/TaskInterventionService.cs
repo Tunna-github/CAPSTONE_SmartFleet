@@ -9,7 +9,7 @@ namespace SmartFleetBE.Services;
 
 public sealed record InterventionRequest(string Reason, bool PhysicalSafetyConfirmed = false,
     bool LoadRemovedConfirmed = false, bool LoadReturnedToPickupConfirmed = false,
-    long? ExpectedAssignmentId = null);
+    long? ExpectedAssignmentId = null, int? ConfirmedRecoveryStationId = null);
 
 public static class CancellationPolicy
 {
@@ -21,12 +21,56 @@ public static class CancellationPolicy
 
 public sealed class TaskInterventionService(SmartFleetDbContext db,
     QrDemoRouteService routes, IConfiguration configuration, TimeProvider? clock = null,
-    SmartFleetBE.Navigation.NavigationCoordinator? navigation = null)
+    SmartFleetBE.Navigation.NavigationCoordinator? navigation = null, RobotPoseStore? poses = null)
 {
+    private readonly TaskLoadRecovery loadRecovery = new(db, routes, poses);
+
     public bool ManualChargingOnly => EnergyPlanningService.ManualCharging(configuration);
     public async Task<bool> IsHeld(long taskId, CancellationToken ct) =>
         await db.TaskInterventions.AnyAsync(x => x.TaskId == taskId &&
             (x.Paused || x.State != "NORMAL"), ct);
+
+    internal async Task<LoadRecoveryDestination?> RecordLoadRecoveryAsync(TransportTask task, Mission mission,
+        Robot robot, DateTime faultAt, CancellationToken ct, int? reportedCheckpoint = null)
+    {
+        var control = await db.TaskInterventions.FindAsync([task.TaskId], ct);
+        var location = TaskLoadRecovery.ReadLocation(control, mission.MissionId);
+        if (location == null)
+        {
+            location = await loadRecovery.LocateAsync(task, mission, robot,
+                mission.MissionStatus == "FAILED" ? null : faultAt, reportedCheckpoint, ct);
+            if (location == null) return null;
+            if (control == null)
+            {
+                control = new TaskIntervention { TaskId = task.TaskId, UpdatedAt = faultAt };
+                db.TaskInterventions.Add(control);
+            }
+            control.LoadRecoveryLocationJson = JsonSerializer.Serialize(location);
+        }
+        return await loadRecovery.SelectAsync(task, location, ct);
+    }
+
+    public async Task<LoadRecoveryDestination?> GetLoadRecoveryAsync(long assignmentId, CancellationToken ct)
+    {
+        var assignment = await db.TaskAssignments.AsNoTracking().Include(a => a.Task).Include(a => a.Mission)
+            .Include(a => a.Robot).SingleOrDefaultAsync(a => a.AssignmentId == assignmentId &&
+                a.AssignmentStatus == "ACTIVE", ct);
+        if (assignment?.Mission == null) return null;
+        var control = await db.TaskInterventions.FindAsync([assignment.TaskId], ct);
+        return await ResolveLoadRecoveryAsync(assignment.Task, assignment, control, ct);
+    }
+
+    private async Task<LoadRecoveryDestination?> ResolveLoadRecoveryAsync(TransportTask task,
+        TaskAssignment assignment, TaskIntervention? control, CancellationToken ct)
+    {
+        var mission = assignment.Mission!;
+        var location = TaskLoadRecovery.ReadLocation(control, mission.MissionId);
+        if (location == null && task.TaskStatus != "FAILED" && mission.MissionStatus != "FAILED" &&
+            assignment.Robot.OperationalStatus != "ERROR") return null;
+        location ??=
+            await loadRecovery.LocateAsync(task, mission, assignment.Robot, null, null, ct);
+        return location == null ? null : await loadRecovery.SelectAsync(task, location, ct);
+    }
 
     public async Task<bool> CanReleasePhysicalJournalAsync(string robotCode, long taskId,
         long assignmentId, long missionId, CancellationToken ct)
@@ -96,7 +140,7 @@ public sealed class TaskInterventionService(SmartFleetDbContext db,
     // either commit together or both roll back. Existing interventions are preserved.
     public async Task QueueSystemPauseAsync(TaskAssignment assignment, string reason, DateTime now, CancellationToken ct)
     {
-        var control = await db.TaskInterventions.SingleOrDefaultAsync(c => c.TaskId == assignment.TaskId, ct);
+        var control = await db.TaskInterventions.FindAsync([assignment.TaskId], ct);
         if (control is { Paused: true } || control != null && control.State != "NORMAL") return;
         if (control == null) { control = new TaskIntervention { TaskId = assignment.TaskId }; db.TaskInterventions.Add(control); }
         Audit("SYSTEM_PAUSE", assignment.TaskId, null, reason, assignment, control, now);
@@ -152,8 +196,11 @@ public sealed class TaskInterventionService(SmartFleetDbContext db,
         var robot = assignment?.Robot;
         var mission = assignment?.Mission;
         string? command = null;
+        var pickupDescription = "pickup";
+        LoadRecoveryDestination? destination = null;
         // Capture the device snapshot BEFORE force cancellation changes any status.
-        Audit(action, taskId, userId, request.Reason.Trim(), assignment, control, now, request);
+        if (action != "recover-requeue")
+            Audit(action, taskId, userId, request.Reason.Trim(), assignment, control, now, request);
         switch (action)
         {
             case "resume":
@@ -190,11 +237,24 @@ public sealed class TaskInterventionService(SmartFleetDbContext db,
                     throw new InvalidOperationException("Recovery requires a failed/interrupted task with an active assignment.");
                 if (!request.PhysicalSafetyConfirmed || !request.LoadRemovedConfirmed ||
                     !request.LoadReturnedToPickupConfirmed)
-                    throw new InvalidOperationException("Maintenance must confirm physical stop, load removal, and return of the load to this task's original pickup station.");
-                if (!await db.Stations.AnyAsync(s => s.StationId == task.PickupStationId &&
+                    throw new InvalidOperationException("Maintenance must confirm physical stop, load removal, and placement at the recovery pickup station.");
+                destination = await ResolveLoadRecoveryAsync(task, assignment, control, ct);
+                if (destination?.Problem is { } problem)
+                    throw new InvalidOperationException(problem);
+                if (request.ConfirmedRecoveryStationId is int confirmedStation &&
+                    confirmedStation != (destination?.StationId ?? task.PickupStationId))
+                    throw new InvalidOperationException("The recovery pickup changed. Refresh and confirm the updated station.");
+                if (destination == null && !await db.Stations.AnyAsync(s => s.StationId == task.PickupStationId &&
                     s.Zone.WarehouseId == task.WarehouseId && s.Zone.IsActive && s.Zone.Warehouse.IsActive &&
                     (s.StationType == "PICKUP" || s.StationType == "TRANSFER") && s.IsActive, ct))
-                    throw new InvalidOperationException("Original pickup station is missing or inactive.");
+                    throw new InvalidOperationException("Pickup station is missing or inactive.");
+                Audit(action, taskId, userId, request.Reason.Trim(), assignment, control, now, request,
+                    task.PickupStationId, destination);
+                if (destination?.StationId is int recoveryPickup)
+                {
+                    task.PickupStationId = recoveryPickup;
+                    pickupDescription = $"pickup QR{destination.ArucoId}";
+                }
                 assignment.AssignmentStatus = "FAILED";
                 assignment.EndedAt = now;
                 assignment.ReassignmentReason = request.Reason.Trim();
@@ -215,7 +275,8 @@ public sealed class TaskInterventionService(SmartFleetDbContext db,
                 robot.UpdatedAt = now;
                 db.TaskStatusHistories.Add(new TaskStatusHistory { TaskId = taskId,
                     PreviousStatus = task.TaskStatus, NewStatus = "QUEUED", ChangedBy = userId,
-                    Reason = $"Recovered load at original pickup; redispatch after 30 seconds. {request.Reason.Trim()}", ChangedAt = now });
+                    Reason = $"Recovered load at {pickupDescription}. Redispatch after 30 seconds. {request.Reason.Trim()}",
+                    ChangedAt = now });
                 task.TaskStatus = "QUEUED";
                 task.QueuedAt = now;
                 var retryAt = now.AddSeconds(30);
@@ -313,10 +374,10 @@ public sealed class TaskInterventionService(SmartFleetDbContext db,
         await tx.CommitAsync(ct);
         if (command == "FORCE_CANCEL" && robot?.RobotType == "PHYSICAL")
             routes.RequireFreshLocalization(robot.RobotCode);
-        return new { taskId, taskStatus = task.TaskStatus, state = control.State,
+        return new { taskId, taskStatus = task.TaskStatus, state = control.State, pickupStationId = task.PickupStationId,
             paused = control.Paused, retryAt = task.ScheduledTime,
             message = action == "recover-requeue" ?
-                $"Recovered at pickup. Task QUEUED; eligible for {(task.DispatchMode == "AUTO" ? "AUTO" : "manual")} assignment at {task.ScheduledTime:O}. Failed robot remains in Maintenance." :
+                $"Recovered at {pickupDescription}. Task QUEUED; eligible for {(task.DispatchMode == "AUTO" ? "AUTO" : "manual")} assignment at {task.ScheduledTime:O}. Failed robot remains in Maintenance." :
                 action=="resume" ? "Resume requested. Robot remains stopped until its retained mission and safety checks are acknowledged." :
                 action=="return-to-charge" ? "Stopped-position validation requested. The empty robot will remain unavailable until its charging return is confirmed." :
                 command == null ? "Task cancelled." :
@@ -409,7 +470,8 @@ public sealed class TaskInterventionService(SmartFleetDbContext db,
     }
 
     private void Audit(string action, long taskId, int? userId, string reason,
-        TaskAssignment? a, TaskIntervention control, DateTime now, InterventionRequest? confirmation = null) =>
+        TaskAssignment? a, TaskIntervention control, DateTime now, InterventionRequest? confirmation = null,
+        int? previousPickupStationId = null, LoadRecoveryDestination? destination = null) =>
         db.SystemAuditLogs.Add(new SystemAuditLog { UserId = userId, ActionCategory = "TASK_SAFETY",
             ActionName = action, EntityType = "TransportTask", EntityId = taskId.ToString(), CreatedAt = now,
             Description = JsonSerializer.Serialize(new { reason, taskId, timestamp = now,
@@ -417,7 +479,8 @@ public sealed class TaskInterventionService(SmartFleetDbContext db,
                 connection = a?.Robot.ConnectionStatus, missionState = a?.Mission?.MissionStatus,
                 control.State, control.Paused, control.CommandId, confirmation?.PhysicalSafetyConfirmed,
                 confirmation?.LoadRemovedConfirmed, confirmation?.LoadReturnedToPickupConfirmed,
-                confirmation?.ExpectedAssignmentId }) });
+                confirmation?.ExpectedAssignmentId, previousPickupStationId,
+                recoveryStationId = destination?.StationId, recoveryArUcoId = destination?.ArucoId }) });
 
     private void Queue(TaskIntervention c, TaskAssignment a, string command, DateTime now, object? route = null)
     {

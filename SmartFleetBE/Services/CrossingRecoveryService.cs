@@ -50,7 +50,7 @@ public sealed class CrossingRecoveryService(SmartFleetDbContext db, NavigationCo
         if (navigation.GetIntersection(arucoId)?.Recovery is not { } recovery || recovery.RequestId != request.RequestId)
             throw new InvalidOperationException("Crossing recovery changed. Refresh and inspect again.");
         if (recovery.AssignmentId.HasValue && !request.LoadReturnedToPickup)
-            throw new ArgumentException("Confirm the load was returned to pickup or that there was no load.");
+            throw new ArgumentException("Confirm the load was placed at the recovery pickup or that there was no load.");
 
         var robotId = await ResolveRobotId(recovery.RobotCode, ct);
         var assignment = await ReadAssignment(robotId, ct);
@@ -60,7 +60,7 @@ public sealed class CrossingRecoveryService(SmartFleetDbContext db, NavigationCo
                 throw new InvalidOperationException("The recovered robot has a different active assignment.");
             await EnsureTaskStop(assignment, recovery, ct);
             await interventions.Act(assignment.TaskId, "recover-requeue",
-                new(reason, true, true, true, assignment.AssignmentId), maintenanceId, ct);
+                new(reason, true, true, true, assignment.AssignmentId, request.ConfirmedRecoveryStationId), maintenanceId, ct);
         }
         await using (var tx = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct))
         {

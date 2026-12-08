@@ -29,7 +29,18 @@ public sealed class TaskInterventionsController(TaskInterventionService service,
                 intervention = db.TaskInterventions.Where(c => c.TaskId == a.TaskId).Select(c=>new {
                     c.State,c.Paused,c.CommandAcknowledged,c.ResumeFailureReason,resumeSupported=c.PauseContextJson!=null }).FirstOrDefault() })
             .ToListAsync(ct);
-        return Ok(rows);
+        var result = new List<object>(rows.Count);
+        foreach (var row in rows)
+        {
+            var loadRecovery = row.AssignmentStatus == "ACTIVE" &&
+                (row.TaskStatus == "FAILED" || row.missionStatus == "FAILED" || row.OperationalStatus == "ERROR")
+                ? await service.GetLoadRecoveryAsync(row.AssignmentId, ct) : null;
+            result.Add(new { row.TaskId, row.AssignmentId, row.AssignmentStatus, row.RobotId, row.RobotCode,
+                row.manualChargingOnly, row.TaskTrackingCode, row.TaskStatus, row.OperationalStatus,
+                row.PickupStationId, row.pickupStationName, row.ConnectionStatus, row.missionStatus, row.pickupVerified,
+                row.intervention, loadRecovery });
+        }
+        return Ok(result);
     }
 
     [HttpPost("{taskId:long}/cancel")]

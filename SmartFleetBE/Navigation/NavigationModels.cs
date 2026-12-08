@@ -62,7 +62,8 @@ public sealed class ManualClearRequest
 
 public sealed record RequestCrossingRecovery(string ExpectedClearanceToken, string Reason);
 public sealed record ConfirmCrossingRecovery(Guid RequestId, string Reason,
-    bool RobotIsolatedOffRoute, bool CrossingAndExitsClear, bool LoadReturnedToPickup);
+    bool RobotIsolatedOffRoute, bool CrossingAndExitsClear, bool LoadReturnedToPickup,
+    int? ConfirmedRecoveryStationId = null);
 public sealed record CrossingRecoveryView(Guid RequestId, string RobotCode, long? TaskId,
     long? AssignmentId, int RequestedBy, string Reason, DateTime RequestedAtUtc);
 

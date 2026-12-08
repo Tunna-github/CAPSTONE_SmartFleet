@@ -82,7 +82,7 @@ public sealed class SimulationScene
 public sealed record RobotPose(string RobotCode,string RunId,long Sequence,int MapRevision,
     string Source,string Frame,double X,double Y,double Yaw,DateTimeOffset CapturedAtUtc);
 
-// Visualization data never changes robot availability, task state, or navigation safety grants.
+// Poses can suggest a load recovery station. They never authorize robot motion or safety grants.
 public sealed class RobotPoseStore(TimeProvider? clock=null)
 {
     private readonly object gate=new();
@@ -139,5 +139,12 @@ public sealed class RobotPoseStore(TimeProvider? clock=null)
     public IReadOnlyList<RobotPose> Snapshot(int revision)
     {
         lock(gate) return poses.Values.Where(p=>p.MapRevision==revision && p.CapturedAtUtc>Now.AddSeconds(-15)).ToList();
+    }
+
+    internal RobotPose? LastMissionPose(string robotCode, int revision, DateTime notBefore, DateTime faultAt)
+    {
+        lock (gate)
+            return poses.TryGetValue(robotCode, out var pose) && pose.MapRevision == revision &&
+                pose.CapturedAtUtc >= notBefore && pose.CapturedAtUtc <= faultAt.AddSeconds(3) ? pose : null;
     }
 }

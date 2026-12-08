@@ -168,6 +168,9 @@ public sealed class QrDemoRouteService
     }
     public int CurrentMapRevision => _navigation.GetMap().Revision;
 
+    internal WarehouseMapDocument? GetMapForWarehouse(int warehouseId) =>
+        SupportsWarehouse(warehouseId) ? _navigation.GetMap() : null;
+
     public void RestoreMission(MissionView snapshot, string payload)
     {
         lock (_gate) { _missions[snapshot.MissionId] = snapshot; _publishedPayloads[snapshot.MissionId] = payload; }
@@ -656,6 +659,25 @@ public sealed class QrDemoRouteService
             result.Add((from, to));
         }
         return result;
+    }
+
+    internal static HashSet<int> CheckpointsLeadingTo(WarehouseMapDocument map, int deliveryId)
+    {
+        var links = TraversableQrLinks(map, ReadNodes(map));
+        var incoming = links.Select(link => (From: link.From.Id, To: link.To.Id));
+        if (!map.DirectedLinks)
+            incoming = incoming.Concat(links.Select(link => (From: link.To.Id, To: link.From.Id)));
+        var predecessors = incoming.ToLookup(link => link.To, link => link.From);
+        var reachable = new HashSet<int> { deliveryId };
+        var pending = new Queue<int>();
+        pending.Enqueue(deliveryId);
+        var charging = map.Cells.SelectMany(row => row)
+            .Where(cell => cell.OperationalRole == "CHARGING").Select(cell => cell.ArucoId).ToHashSet();
+        while (pending.TryDequeue(out var checkpoint))
+            foreach (var predecessor in predecessors[checkpoint])
+                if (!charging.Contains(predecessor) && reachable.Add(predecessor))
+                    pending.Enqueue(predecessor);
+        return reachable;
     }
 
     // SMARTFLEET_WEIGHTED_ASTAR_V1: snapshot-based estimated-time routing.

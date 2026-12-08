@@ -11,7 +11,7 @@ public static class OperationalAlertService
     // Call within the caller's transaction. One open incident represents one alarm episode.
     public static async Task RaiseAsync(SmartFleetDbContext db, Robot robot, string type,
         string severity, string reason, DateTime now, long? taskId = null, long? missionId = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default, LoadRecoveryDestination? loadRecovery = null)
     {
         if (await db.RobotIncidents.AnyAsync(i => i.RobotId == robot.RobotId &&
             i.IncidentType == type && !i.IsResolved && i.MissionId == missionId, ct)) return;
@@ -24,6 +24,7 @@ public static class OperationalAlertService
         var (last, next) = Checkpoints(execution);
         var location = last.HasValue ? $"Last confirmed ArUco QR{last}" : "No ArUco checkpoint confirmed";
         if (next.HasValue) location += $" · Next planned QR{next}";
+        if (loadRecovery != null) location += $" · {loadRecovery.Instructions}";
         var task = taskId is long id ? await db.TransportTasks.FindAsync([id], ct) : null;
         var taskLabel = taskId is long relatedId ? $" · {TaskLabel(relatedId, task?.TaskTrackingCode)}" : "";
         var notification = new Notification { NotificationCategory = "ROBOT_ALERT",

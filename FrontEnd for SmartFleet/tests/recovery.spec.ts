@@ -15,7 +15,8 @@ async function prepare(page: Page, role: string) {
     if (path === "/api/v1/task-interventions" && request.method() === "GET")
       return route.fulfill({ json: recovered ? [] : [{ taskId: 1, assignmentId: 1, robotId: 1, robotCode: "ERROR-R1",
         taskTrackingCode: "TASK-FAIL", taskStatus: "FAILED", missionStatus: "FAILED", operationalStatus: "ERROR",
-        connectionStatus: "ONLINE", pickupStationId: 12, pickupStationName: "Original Pickup A", intervention: null }] });
+        connectionStatus: "ONLINE", pickupStationId: 12, pickupStationName: "Original Pickup A", intervention: null,
+        loadRecovery: { stationId: 13, stationName: "Recovery Transfer", arucoId: 2, problem: null } }] });
     if (path.endsWith("/recover-requeue") && request.method() === "POST") {
       calls.push({ url: path, body: request.postDataJSON() });
       recovered = true;
@@ -23,7 +24,7 @@ async function prepare(page: Page, role: string) {
     }
     if (path === "/api/v1/transport-tasks") return route.fulfill({ json: [{ taskId: 1,
       taskTrackingCode: "TASK-FAIL", taskStatus: recovered ? "QUEUED" : "FAILED", priorityLevel: 2,
-      pickupStationName: "Original Pickup A", deliveryStationName: "Delivery B", itemDescription: "Test load" }] });
+      pickupStationName: recovered ? "Recovery Transfer" : "Original Pickup A", deliveryStationName: "Delivery B", itemDescription: "Test load" }] });
     if (path.startsWith("/hubs/")) return route.fulfill({ status: 503, json: {} });
     return route.fulfill({ json: [] });
   });
@@ -37,15 +38,15 @@ test("Maintenance can recover only after all three physical confirmations", asyn
   await expect(page.getByText(/Pickup: Original Pickup A/)).toBeVisible();
   const recover = page.getByRole("button", { name: "Recover & Requeue (wait 30s)", exact: true });
   await expect(recover).toBeDisabled();
-  await page.getByRole("textbox", { name: "Reason" }).fill("Goods returned to original pickup");
+  await page.getByRole("textbox", { name: "Reason" }).fill("Goods moved to QR2");
   await page.getByRole("checkbox", { name: "I physically confirmed" }).check();
   await page.getByRole("checkbox", { name: "I confirmed the load is removed and accounted for.", exact: true }).check();
   await expect(recover).toBeDisabled();
-  await page.getByRole("checkbox", { name: "I confirmed the load is back at this task's original pickup station.", exact: true }).check();
+  await page.getByRole("checkbox", { name: "I confirmed the load is at Recovery Transfer (QR2).", exact: true }).check();
   await recover.click();
   await expect.poll(() => calls.length).toBe(1);
   expect(calls[0].body).toMatchObject({ physicalSafetyConfirmed: true, loadRemovedConfirmed: true,
-    loadReturnedToPickupConfirmed: true, expectedAssignmentId: 1 });
+    loadReturnedToPickupConfirmed: true, expectedAssignmentId: 1, confirmedRecoveryStationId: 13 });
   await expect(page.getByRole("dialog", { name: "Robot safety controls" }).getByRole("status"))
     .toContainText("QUEUED; wait 30 seconds");
   await expect(page.getByText("No transport tasks need intervention", { exact: true })).toBeVisible();
