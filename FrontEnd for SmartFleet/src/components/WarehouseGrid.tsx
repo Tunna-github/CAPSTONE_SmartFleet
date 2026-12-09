@@ -563,13 +563,18 @@ export function WarehouseGrid({
 
             {robots.map((rb) => {
                 const a = animateRobots ? anim.current.get(rb.id) : undefined;
-                const cx = a ? a.x : rb.x * CELL + CELL / 2;
-                const cy = a ? a.y : rb.y * CELL + CELL / 2;
+                const x = a ? a.x : rb.x * CELL + CELL / 2;
+                const y = a ? a.y : rb.y * CELL + CELL / 2;
+                const cx = rb.odometryKey ? 0 : x;
+                const cy = rb.odometryKey ? 0 : y;
                 const filterId = rb.mqtt === "OFFLINE" ? "glow-red" : rb.battery <= 15 ? "glow-yellow" : "glow-cyan";
                 const R = 11;
                 return (
-                    <g key={rb.id} filter={`url(#${filterId})`} onClick={() => onRobotClick?.(rb.id)}
-                        style={{ cursor: onRobotClick ? "pointer" : "default" }} data-robot-code={rb.id}>
+                    <g key={rb.odometryKey ? rb.id + rb.odometryKey : rb.id}
+                        className={rb.odometryAnimate ? "odometry-interpolate" : undefined}
+                        filter={`url(#${filterId})`} onClick={() => onRobotClick?.(rb.id)}
+                        style={{ cursor: onRobotClick ? "pointer" : "default",
+                            transform: rb.odometryKey ? `translate(${x}px, ${y}px)` : undefined }} data-robot-code={rb.id}>
                         <title>{rb.id} · {rb.positionLabel ?? "Robot position"}</title>
                         {rb.mqtt === "ONLINE" && (
                             <circle cx={cx} cy={cy} r={R + 5} fill="none" stroke={rb.color} strokeWidth="0.8" opacity="0.3">

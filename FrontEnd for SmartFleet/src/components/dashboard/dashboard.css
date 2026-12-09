@@ -136,3 +136,12 @@
 @media (max-width: 480px) {
     .ops-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+.odometry-interpolate {
+    transition: transform 850ms linear;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .odometry-interpolate {
+        transition: none;
+    }
+}

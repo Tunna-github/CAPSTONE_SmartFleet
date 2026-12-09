@@ -7,13 +7,17 @@ import time
 import uuid
 from pathlib import Path
 from protocol import HEADINGS, direction as corridor_direction, utc, validate_route, wrap
-from line_vision import is_line_demo
+from line_vision import MOVING_MARKER_AGE, STILL_MARKER_AGE, is_line_demo
+from auto_heading import HEADING_FRAMES, HEADING_HOLD, HEADING_NAMES, TASK_HEADING_AGE, map_supports_heading
 
 
 class MissionAgent:
     def __init__(self, profile, publish, drive, journal, monotonic=time.monotonic, server_now=None):
         self.p, self.publish, self.drive = profile, publish, drive
         self.line_demo=is_line_demo(profile)
+        self.heading_mode = profile.get('autoHeadingMode', 'SHADOW') if self.line_demo else 'OFF'
+        self.ready_heading = None
+        self.heading_rejection = ''
         self.now, self.server_now = monotonic, server_now
         self.path = Path(journal)
         self.code = profile['robotCode']
@@ -29,11 +33,14 @@ class MissionAgent:
         self.connected = False
         self.sample = {}
         self.last_ready = self.refresh_at = self.verify_at = -1e9
+        self.ready_capture = -1e9
         self.error = None
         self.communication_warning = None
         self.commands = {}
         self.paused = None
         self.line_lost_since = None
+        self.checkpoint_scan = None
+        self.segment_origin = None
         self.confirmed_origin = None
         if self.path.exists():
             saved=json.loads(self.path.read_text())
@@ -56,13 +63,14 @@ class MissionAgent:
     def stop(self):
         self.drive(0, 0)
 
-    def can_confirm_direction(self):
-        return (self.line_demo and self.state == 'IDLE' and self.route is None and
-                self.protected is None and self.map is not None and self.ready and
+    def can_confirm_direction(self, sample=None, now=None):
+        return (self.line_demo and self.heading_mode != 'ACTIVE' and self.protected is None and self.map is not None and
                 (self.pending is None or self.pending['kind'] == 'READY') and
-                self.sensor_safe(False) and self.at(self.current))
+                self.task_start_blocker(sample, now) is None)
 
     def confirm_direction(self, checkpoint, next_checkpoint):
+        if self.heading_mode == 'ACTIVE':
+            raise ValueError('AutoHeading ACTIVE uses camera confirmation. Manual confirmation is available in SHADOW or OFF.')
         if not self.can_confirm_direction() or checkpoint != self.current:
             raise ValueError('Stop at the current ArUco checkpoint and wait for Backend READY before confirming.')
         if 'checkpointLinks' not in self.map:
@@ -140,24 +148,79 @@ class MissionAgent:
             if self.connected:
                 self.status('MISSION_FAILED', reason=why)
 
-    def sensor_safe(self, moving=True):
-        s = self.sample
+    def sensor_safe(self, moving=True, sample=None, now=None):
+        s = self.sample if sample is None else sample
+        now = self.now() if now is None else now
         lidar=s.get('lidar',{}).get('status')
         supervised=(self.line_demo and self.p.get('supervisedNoLidar') is True and lidar=='NO_SCAN_DATA' and
             (not self.route or not any(w['isIntersection'] for w in self.route['waypoints'])))
-        common=(self.connected and s.get('healthy') is True and 0<=self.now()-s.get('t',-1e9)<.3 and
+        common=(self.connected and s.get('healthy') is True and 0<=now-s.get('t',-1e9)<.3 and
                 (supervised or lidar in (('CLEAR','DETECTED') if moving else ('CLEAR','DETECTED','CRITICAL'))) and
                 type(s.get('batteryPercent')) in (int,float) and s['batteryPercent']>=10)
         if self.line_demo:return common
         return (common and s.get('poseValid') is True and
                 all(type(s.get(k)) in (int,float) and math.isfinite(s[k]) for k in ('x','y','headingDeg')))
 
-    def at(self, marker_id):
-        observation = self.sample.get('markers', {}).get(marker_id)
-        return (bool(observation) and observation.get('stableFrames',0)>=(self.p['markerConfirmFrames'] if self.line_demo else 5) and
-                0<=self.now()-observation.get('t',-1e9)<.3 and
+    def at(self, marker_id, sample=None, now=None):
+        sample = self.sample if sample is None else sample
+        now = self.now() if now is None else now
+        observation = sample.get('markers', {}).get(marker_id)
+        age_limit = .3
+        if self.line_demo:
+            age_limit = (STILL_MARKER_AGE if observation and observation.get('stationaryCapture') is True
+                         else MOVING_MARKER_AGE)
+        return (bool(observation) and observation.get('visible',True) and
+                observation.get('stableFrames',0)>=(self.p['markerConfirmFrames'] if self.line_demo else 5) and
+                0<=now-observation.get('t',-1e9)<age_limit and
                 (self.line_demo or observation.get('distanceM',999)<=self.p['arrivalRadiusM']) and
-                self.sample.get('stationary') is True)
+                (not self.line_demo or observation.get('stationaryCapture') is not False) and
+                sample.get('stationary') is True)
+
+    def heading_evidence(self, checkpoint, sample=None, now=None, display=False):
+        sample = self.sample if sample is None else sample
+        now = self.now() if now is None else now
+        obs = sample.get('autoHeadingDisplay' if display else 'autoHeading')
+        if (obs and obs['id'] == checkpoint and 0 <= now-obs['t'] < (HEADING_HOLD if display else TASK_HEADING_AGE)
+                and self.sensor_safe(False, sample, now) and sample.get('stationary') is True
+                and not sample.get('markerConflict') and all(i == checkpoint for i in sample.get('markers', {}))
+                and map_supports_heading(self.map, checkpoint)):
+            return obs
+        return None
+
+    def heading_key(self, checkpoint, sample=None, now=None, display=False):
+        obs = self.heading_evidence(checkpoint, sample, now, display=display)
+        if obs and obs.get('confirmed', obs['frames'] >= HEADING_FRAMES):
+            return (self.session, self.map['mapRevision'], obs['epoch'], obs['id'], obs['direction'])
+        return None
+
+    def clear_heading_ready(self, announce=False):
+        advertised = self.ready_heading is not None
+        self.ready_heading = None
+        self.ready = False
+        if self.pending and self.pending['kind'] == 'READY':
+            self.pending = None
+        self.ready_capture = -1e9
+        if advertised and announce:
+            self.publish(self.topic('qr-progress'), dict(event='LOCALIZATION_LOST', eventId=str(uuid.uuid4())))
+
+    def task_start_blocker(self, sample=None, now=None):
+        sample = self.sample if sample is None else sample
+        now = self.now() if now is None else now
+        if self.state != 'IDLE' or self.route is not None:
+            return 'Robot is not idle'
+        if not self.sensor_safe(False, sample, now):
+            return 'Waiting for healthy sensors and MQTT'
+        if sample.get('markerConflict') or not self.at(self.current, sample, now):
+            return 'Waiting for a fresh stationary checkpoint'
+        if self.heading_mode == 'ACTIVE':
+            if not map_supports_heading(self.map, self.current):
+                return 'Map orientation is incompatible with AutoHeading'
+            heading = self.heading_key(self.current, sample, now)
+            if heading is None or (self.ready_heading is not None and heading != self.ready_heading):
+                return 'Waiting for fresh, stationary camera heading'
+        if not self.ready:
+            return 'Waiting for backend to acknowledge READY'
+        return None
 
     def on_command(self, data, retained=False):
         if retained:
@@ -172,14 +235,23 @@ class MissionAgent:
                 return  # QoS/outbox retry cannot reset an executing mission.
             self.fail('Conflicting mission delivery while physical context is held')
             raise ValueError('Another mission/context is already held')
-        if self.state!='IDLE' or not self.ready or not self.sensor_safe(False) or not self.at(self.current):
-            raise ValueError('Fresh stopped camera/IMU READY and healthy sensors required')
+        blocker = self.task_start_blocker()
+        if blocker is not None:
+            raise ValueError('Fresh stopped camera/IMU READY and healthy sensors required: ' + blocker)
         direction = validate_route(self.p, self.map, data, self.current, self.sample.get('headingDeg'))
         if self.line_demo and self.p.get('supervisedNoLidar') and any(w['isIntersection'] for w in data['waypoints']):
             raise ValueError('Supervised no-LiDAR demo supports routes outside reserved intersections only')
-        if self.line_demo and hasattr(self,'direction') and direction!=self.direction:
+        if self.heading_mode == 'ACTIVE':
+            observed = self.ready_heading[-1]
+            if direction != observed:
+                self.heading_rejection = ('Expected direction: {} · Actual direction: {} · Motor stopped: Route heading mismatch'
+                                          .format(HEADING_NAMES[direction], HEADING_NAMES[observed]))
+                raise ValueError(self.heading_rejection)
+            self.heading_rejection = ''
+        elif self.line_demo and hasattr(self,'direction') and direction!=self.direction:
             raise ValueError('Route heading changed. At the starting QR, face the next QR and confirm the direction in Jupyter before assigning.')
-        if self.confirmed_origin is not None and self.confirmed_origin != (self.current, data['mapRevision']):
+        if (self.heading_mode != 'ACTIVE' and self.confirmed_origin is not None and
+                self.confirmed_origin != (self.current, data['mapRevision'])):
             raise ValueError('The starting QR or map changed. Confirm the current direction before assigning.')
         self.direction=direction
         self.route, self.route_hash = copy.deepcopy(data), digest
@@ -187,6 +259,7 @@ class MissionAgent:
         self.index = 0
         # Idle READY retry is superseded only after the mission validates.
         self.pending = None
+        self.ready_heading = None
         self.state = 'START_ACK'
         self.persist()
         self.status('MISSION_STARTED')
@@ -321,6 +394,10 @@ class MissionAgent:
             return
         if p['suffix']=='qr-progress' and p['kind']!='READY' and data.get('missionId')!=self.route['missionId']:
             return
+        if (p['kind'] == 'READY' and self.heading_mode == 'ACTIVE' and data.get('accepted') is True
+                and self.ready_heading is not None and self.heading_key(self.current, display=True) == self.ready_heading
+                and (not self.at(self.current) or self.heading_key(self.current) != self.ready_heading)):
+            return  # Do not promote stale evidence. Retry READY once the camera proves it again.
         self.pending=None
         self.communication_warning=None
         kind=p['kind']
@@ -331,6 +408,10 @@ class MissionAgent:
                 self.fail('Backend rejected '+kind+': '+str(data.get('reason',data.get('result'))))
             return
         if kind=='READY':
+            if self.heading_mode == 'ACTIVE' and (not self.ready_heading or not self.at(self.current) or
+                    self.heading_key(self.current) != self.ready_heading):
+                self.clear_heading_ready(announce=self.connected)
+                return
             self.ready=True
         elif kind=='MISSION_STARTED':
             self.state='PROGRESS_ACK'
@@ -383,7 +464,9 @@ class MissionAgent:
                 self.pending.update(deadline=self.now()+10,retry=self.now())
             if self.state=='MOVING':
                 self.segment_started=self.now()
+                self.segment_origin=self.sample.get('localMotion')
                 self.line_lost_since=None
+                self.checkpoint_scan=None
             self.directive=None  # a fresh grant is required before resumed motion.
             self.paused=None
             self.persist()
@@ -391,11 +474,34 @@ class MissionAgent:
     def tick(self, sample):
         self.sample=sample
         self.stop()
-        if self.line_demo and self.state=='IDLE' and self.ready and not self.at(self.current):
-            self.ready=False
-            if self.pending and self.pending['kind']=='READY':self.pending=None
-            if self.connected:
-                self.publish(self.topic('qr-progress'),dict(event='LOCALIZATION_LOST',eventId=str(uuid.uuid4())))
+        if self.line_demo and self.state == 'IDLE' and (self.ready or
+                self.pending and self.pending['kind'] == 'READY'):
+            if self.heading_mode == 'ACTIVE':
+                ready = self.ready_heading
+                strict = self.heading_key(self.current)
+                if ready is None or (strict != ready and self.heading_key(self.current, display=True) != ready):
+                    self.clear_heading_ready(announce=self.connected)
+                    return
+                if strict != ready:
+                    return  # Keep the existing advertisement; block refresh and task intake.
+            markers = sample.get('markers', {})
+            same_marker = not sample.get('markerConflict') and not any(i != self.current for i in markers)
+            stationary_safe = sample.get('stationary') is True and self.sensor_safe(False)
+            if same_marker and stationary_safe and self.at(self.current):
+                self.ready_capture = markers[self.current]['t']
+            elif same_marker and stationary_safe and 0 <= self.now()-self.ready_capture < STILL_MARKER_AGE:
+                # Hold the existing advertisement through a short scan gap.
+                # No READY refresh or mission start can use this grace period.
+                return
+            else:
+                self.ready = False
+                if self.pending and self.pending['kind'] == 'READY':
+                    self.pending = None
+                self.last_ready = self.ready_capture = -1e9
+                self.ready_heading = None
+                if self.connected:
+                    self.publish(self.topic('qr-progress'), dict(event='LOCALIZATION_LOST', eventId=str(uuid.uuid4())))
+                return
         if self.state=='STOPPING_CONTROL' and sample.get('stationary'):
             command=self.stopping_control
             del self.stopping_control
@@ -411,6 +517,7 @@ class MissionAgent:
                 elif self.pending['kind']=='READY':
                     self.pending=None
                     self.ready=False
+                    self.last_ready=-1e9
                 elif self.state not in ('FAILED','PAUSED','RECOVERY_HOLD'):
                     self.fail('Application ACK timeout waiting for {}; physical state held'.format(self.pending['kind']))
                 if not self.pending or self.state in ('FAILED','PAUSED','RECOVERY_HOLD'):
@@ -432,6 +539,14 @@ class MissionAgent:
                 self.ready=False
                 return
             self.current,obs=candidates[0]
+            if self.heading_mode == 'ACTIVE':
+                heading = self.heading_key(self.current)
+                if heading is None:
+                    return
+                if heading != self.ready_heading:
+                    self.heading_rejection = ''
+                self.ready_heading = heading
+            self.ready_capture=obs['t']
             body=dict(event='READY',arucoId=self.current,mapRevision=self.map['mapRevision'],robotStopped=True,
                 headingDeg=sample.get('headingDeg'),localizationSource='ARUCO_LINE_DEMO' if self.line_demo else 'ARUCO_IMU',
                 stableFrames=obs['stableFrames'])
@@ -456,7 +571,9 @@ class MissionAgent:
                 else:
                     self.state='MOVING'
                     self.segment_started=self.now()
+                    self.segment_origin=sample.get('localMotion')
                     self.line_lost_since=None
+                    self.checkpoint_scan=None
             elif self.protected is None and self.now()>=self.refresh_at:
                 self.begin_segment()
             return
@@ -465,7 +582,8 @@ class MissionAgent:
         now=self.now()
         target=self.route['waypoints'][self.index]
         visible=sample.get('markers',{}).get(target['arucoId'],{})
-        target_seen=(visible.get('stableFrames',0)>=1 and 0<=self.now()-visible.get('t',-1e9)<.3) if self.line_demo else (
+        marker_age = STILL_MARKER_AGE if sample.get('stationary') and visible.get('stationaryCapture') is True else MOVING_MARKER_AGE
+        target_seen=(visible.get('visible',True) and visible.get('stableFrames',0)>=1 and 0<=self.now()-visible.get('t',-1e9)<marker_age) if self.line_demo else (
             visible.get('stableFrames',0)>=5 and visible.get('distanceM',999)<=self.p['arrivalRadiusM'])
         # In marker mode a center tag cannot prove EXIT. The configured outgoing
         # tag must be seen after the center has left the current camera frame.
@@ -474,7 +592,29 @@ class MissionAgent:
         if self.line_demo:
             line=sample.get('line',{})
             line_fresh=0<=now-line.get('t',-1e9)<.3
-            if line_fresh and line.get('visible') is False and not target_seen:
+            upcoming = self.route['waypoints'][self.index+1:self.index+2]
+            if upcoming and not target_seen and not sample.get('markerConflict'):
+                later_id = upcoming[0]['arucoId']
+                later = sample.get('markers', {}).get(later_id, {})
+                if (self.at(later_id) or (sample.get('stationary') is False and later.get('visible', True)
+                        and later.get('stableFrames', 0) >= self.p['markerConfirmFrames']
+                        and 0 <= now-later.get('t', -1e9) < MOVING_MARKER_AGE)):
+                    self.fail('Expected QR{} was not confirmed before camera confirmed QR{}'.format(
+                        target['arucoId'], later_id))
+                    return
+            unread_target = False
+            motion = sample.get('localMotion')
+            if sample.get('unreadCheckpoint') and motion and self.segment_origin:
+                # As in the trial, give the departure tag room to leave view.
+                unread_target = math.hypot(motion['x']-self.segment_origin['x'],
+                                           motion['y']-self.segment_origin['y']) >= .12
+            if self.checkpoint_scan is None and (target_seen or unread_target):
+                self.checkpoint_scan = now
+            if self.checkpoint_scan is not None and not (target_seen and self.at(target['arucoId'])):
+                if now-self.checkpoint_scan >= 3 or now-self.segment_started > self.p['segmentTimeoutSeconds']:
+                    self.fail('Checkpoint scan timed out while stopped at expected QR{}'.format(target['arucoId']))
+                return
+            if (not line_fresh or line.get('visible') is not True) and not target_seen:
                 if self.line_lost_since is None:self.line_lost_since=now
                 if now-self.line_lost_since>=self.p.get('lineLostTimeoutSeconds',5):
                     self.fail('Black line lost; stopped without inventing a waypoint')

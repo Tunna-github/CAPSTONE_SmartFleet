@@ -164,6 +164,40 @@ class LineDemoTests(unittest.TestCase):
         self.assertIn('Expected QR not reached', self.a.error)
         self.assertEqual(self.motor[-1], (0, 0))
 
+    def test_confirmed_later_checkpoint_distinguishes_missed_scan_from_line_loss(self):
+        self.a.current=0;self.sample(0)
+        self.begin(route(self.geometry,[0,6,2]));self.verify_pickup();self.drive_segment(intersection=6)
+        for frames, stationary in ((1, True), (1, False)):
+            sample = self.sample(2, stationary=stationary, frames=frames)
+            sample['line']['visible'] = False
+            self.a.tick(sample)
+            self.assertEqual(self.a.state, 'MOVING')
+        sample = self.sample(2, stationary=False)
+        self.a.tick(sample)
+        self.assertEqual(self.a.state, 'FAILED')
+        self.assertIn('Expected QR6 was not confirmed before camera confirmed QR2', self.a.error)
+        self.assertEqual(self.a.current, 0)
+        self.assertEqual(self.a.index, 1)
+        self.assertEqual(self.a.protected, 6)
+        self.assertEqual(self.motor[-1], (0, 0))
+
+    def test_unread_close_candidate_stops_without_advancing_the_intersection(self):
+        self.a.current=0;self.sample(0)
+        self.begin(route(self.geometry,[0,6,2]));self.verify_pickup();self.drive_segment(intersection=6)
+        sample = self.sample(None, stationary=False)
+        sample['unreadCheckpoint'] = True
+        self.a.tick(sample)
+        self.assertIsNone(self.a.checkpoint_scan)  # The departure tag can still be in view.
+        sample['localMotion'] = dict(x=.15, y=0, yaw=0)
+        self.a.tick(sample)
+        self.assertEqual(self.motor[-1], (0, 0))
+        self.assertIsNone(self.a.pending)
+        self.assertEqual((self.a.current, self.a.index, self.a.protected), (0, 1, 6))
+        self.a.tick(self.sample(None))
+        self.assertEqual(self.motor[-1], (0, 0))
+        self.a.tick(self.sample(6))
+        self.assertEqual(self.a.pending['body']['arucoId'], 6)
+
     def test_verification_retry_and_late_continue_cannot_use_a_lost_marker(self):
         self.begin();self.a.tick(self.sample(5))
         before=len(self.pub);self.time+=11;self.a.tick(self.sample(None))
@@ -241,7 +275,9 @@ class LineDemoTests(unittest.TestCase):
 
     def test_idle_camera_loss_revokes_ready_instead_of_accepting_a_stale_start(self):
         self.assertTrue(self.a.ready)
-        self.a.tick(self.sample(None))
+        sample = self.sample(None)
+        sample['healthy'] = False
+        self.a.tick(sample)
         self.assertFalse(self.a.ready)
         self.assertEqual(self.pub[-1][1]['event'],'LOCALIZATION_LOST')
         with self.assertRaises(ValueError):self.a.on_command(route(self.geometry,[5,7]))
@@ -285,7 +321,7 @@ class LinePixelsTests(unittest.TestCase):
         reader.vision(np.full((480,640),255,np.uint8),[],[],1.05)
         self.assertFalse(reader.line['visible'])
 
-    def test_marker_polygon_is_not_mistaken_for_tape_and_streak_resets_on_missing_frame(self):
+    def test_marker_polygon_is_not_tape_and_brief_dropout_keeps_distinct_frame_history(self):
         gray=np.full((480,640),255,np.uint8)
         cv2.rectangle(gray,(255,200),(385,360),0,-1)
         corners=np.array([[[255,200],[385,200],[385,360],[255,360]]],np.float32)
@@ -294,7 +330,12 @@ class LinePixelsTests(unittest.TestCase):
         self.assertFalse(reader.line['visible'])
         reader.vision(gray,[corners],[7],1.05);self.assertEqual(reader.markers[7]['stableFrames'],2)
         reader.vision(gray,[],[],1.10)
-        reader.vision(gray,[corners],[7],1.15);self.assertEqual(reader.markers[7]['stableFrames'],1)
+        self.assertFalse(reader.markers[7]['visible'])
+        self.assertEqual(reader.markers[7]['t'],1.05)
+        reader.vision(gray,[corners],[7],1.15);self.assertEqual(reader.markers[7]['stableFrames'],2)
+        reader.vision(gray,[],[],1.20)
+        reader.vision(gray,[],[],1.25)
+        reader.vision(gray,[corners],[7],1.30);self.assertEqual(reader.markers[7]['stableFrames'],1)
 
 
 if __name__=='__main__':unittest.main()

@@ -1,6 +1,8 @@
 {
   "navigationMode": "MARKER_LINE_DEMO",
   "demoEnabled": true,
+  "autoHeadingMode": "SHADOW",
+  "odometryTracking": {"enabled": true, "segmentLengthM": 0.85},
   "robotCode": "R01",
   "mqttClientId": "smartfleet-physical-R01",
   "brokerHost": "192.168.137.1",
@@ -9,15 +11,10 @@
   "segmentTimeoutSeconds": 45,
   "markerConfirmFrames": 2,
   "lineLostTimeoutSeconds": 5,
-  "lineRoi": [
-    0.2,
-    0.9
-  ],
-  "lineBlackThreshold": 85,
-  "lineMinAreaPx": 80,
   "lineKp": 0.6,
   "maxLineSteerRad": 0.2,
   "scanMountYawRad": "auto",
+  "visionRecorder": {"enabled": false, "preview": true, "maxMiB": 32},
   "battery": {
     "address": 65,
     "fullVoltage": 12.6,

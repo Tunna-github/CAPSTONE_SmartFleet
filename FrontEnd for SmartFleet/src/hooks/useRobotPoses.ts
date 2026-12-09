@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import * as signalR from "@microsoft/signalr";
 import { apiBaseUrl, apiClient, tokenStorage } from "../api/client";
+import { acceptOdometry, type PhysicalOdometry } from "./physicalOdometry";
 
 export interface RobotPose {
     robotCode: string; runId: string; sequence: number; mapRevision: number;
@@ -22,6 +23,7 @@ export default function useRobotPoses(revision: number | null) {
     const [syncVersion, setSyncVersion] = useState(0);
     const [poses, setPoses] = useState<Record<string, RobotPose>>({});
     const [telemetry, setTelemetry] = useState<Record<string, { encoderDistanceM: number; receivedAt: string }>>({});
+    const [odometry, setOdometry] = useState<Record<string, PhysicalOdometry>>({});
     const [connected, setConnected] = useState(false);
     const [clockOffset, setClockOffset] = useState(0);
     const [now, setNow] = useState(Date.now());
@@ -31,6 +33,9 @@ export default function useRobotPoses(revision: number | null) {
         setCheckpoints({});
         setConnected(false);
         setTelemetry({});
+        setOdometry({});
+        const trackingHeads = new Map<string, PhysicalOdometry>();
+        const retiredSessions = new Map<string, Set<string>>();
         const connection = new signalR.HubConnectionBuilder().withUrl(`${apiBaseUrl}/hubs/robots`,
             { accessTokenFactory: () => tokenStorage.get() ?? "" }).withAutomaticReconnect().build();
         const receive = (pose: RobotPose) => {
@@ -41,7 +46,8 @@ export default function useRobotPoses(revision: number | null) {
             try {
                 const { data } = await apiClient.get<{ poses: RobotPose[]; serverTimeUtc: string }>("/api/v1/simulation/poses");
                 if (disposed) return;
-                if (data.serverTimeUtc) setClockOffset(Date.parse(data.serverTimeUtc) - Date.now());
+                const clock = Date.parse(data.serverTimeUtc);
+                if (Number.isFinite(clock)) setClockOffset(clock - Date.now());
                 for (const pose of data.poses ?? []) receive(pose);
             } catch { /* retain last measured position and let its freshness expire */ }
         }
@@ -63,13 +69,26 @@ export default function useRobotPoses(revision: number | null) {
                 reconnectSnapshot();
             }
         });
-        connection.on("RobotTelemetryUpdated", (event: {robotCode: string; encoderDistanceM: number | null; receivedAt: string}) => {
+        connection.on("RobotTelemetryUpdated", (event: {robotCode: string; encoderDistanceM: number | null; receivedAt: string;
+            odometryTracking?: PhysicalOdometry | null}) => {
             if (!disposed && Number.isFinite(event.encoderDistanceM) && event.encoderDistanceM! >= 0)
                 setTelemetry(old => ({...old, [event.robotCode]: {encoderDistanceM: event.encoderDistanceM!, receivedAt: event.receivedAt}}));
+            const next = event.odometryTracking;
+            if (disposed || !next || !event.robotCode) return;
+            const previous = trackingHeads.get(event.robotCode);
+            let retired = retiredSessions.get(event.robotCode);
+            if (retired?.has(next.sessionId) || !acceptOdometry(previous, next, revision)) return;
+            if (previous && previous.sessionId !== next.sessionId) {
+                if (!retired) retiredSessions.set(event.robotCode, retired = new Set());
+                retired.add(previous.sessionId);
+                if (retired.size > 8) retired.delete(retired.values().next().value!);
+            }
+            trackingHeads.set(event.robotCode, next);
+            setOdometry(old => ({...old, [event.robotCode]: next}));
         });
         connection.onreconnecting(() => { if (!disposed) setConnected(false); });
         connection.onclose(() => { if (!disposed) setConnected(false); });
-        connection.onreconnected(() => { if (!disposed) { setConnected(true); reconnectSnapshot(); } });
+        connection.onreconnected(() => { if (!disposed) { setOdometry({}); setConnected(true); reconnectSnapshot(); } });
         let starting: Promise<void> | null = null;
         const start = () => {
             if (disposed || starting || connection.state !== signalR.HubConnectionState.Disconnected) return;
@@ -80,5 +99,5 @@ export default function useRobotPoses(revision: number | null) {
         return () => { disposed = true; window.clearInterval(timer); void (starting ?? Promise.resolve()).finally(() => connection.stop()); };
     }, [revision]);
     useEffect(() => { const timer = window.setInterval(() => setNow(Date.now()), 500); return () => window.clearInterval(timer); }, []);
-    return { poses, checkpoints, syncVersion, telemetry, connected, serverNow: now + clockOffset };
+    return { poses, checkpoints, syncVersion, telemetry, odometry, connected, serverNow: now + clockOffset };
 }

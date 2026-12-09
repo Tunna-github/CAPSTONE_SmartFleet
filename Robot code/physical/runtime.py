@@ -9,10 +9,12 @@ import subprocess
 import threading
 import time
 import uuid
+from auto_heading import HEADING_HOLD, TASK_HEADING_AGE
+from odometry_tracking import OdometryTracking
 from localization import Localizer
 from mission import MissionAgent
 from protocol import utc, validate_map, validate_profile
-from line_vision import MarkerLineVision,is_line_demo
+from line_vision import MOVING_MARKER_AGE, STILL_MARKER_AGE, MarkerLineVision, is_line_demo
 
 
 class NativeIO:
@@ -30,11 +32,24 @@ class NativeIO:
         self.battery={}
         self.fault=None
         self.preview_jpeg=b''
+        self.marker_map = (None, frozenset())
+        self.scan_urgent = False
+        self.waiting_for_task = False
+        self.diagnostics = None
+        self.marker_diagnostics = ({}, {})
+        self.unread_checkpoint = None
+        self.heading_token = self.heading_result = None
+        self.heading_motion_at = -1e9
 
     def start(self, observe_only=False):
         self.camera.load_cv()
         self.localizer=(MarkerLineVision(self.p,self.camera.cv2,self.camera.np) if self.line_demo
                         else Localizer(self.p,self.camera.cv2,self.camera.np))
+        if self.line_demo:
+            from vision_recorder import VisionRecorder
+            self.camera.cv2.setNumThreads(1)
+            self.diagnostics = VisionRecorder(self.folder, self.camera.cv2,
+                                              self.p.get('visionRecorder', {}))
         self.bridge=self.camera.NotebookBridge(self.folder)
         self.bridge.start()
         self.reader=self.camera.RawReader(str(self.bridge.path),max_age=.5)
@@ -95,6 +110,8 @@ class NativeIO:
                     if 't' not in record:
                         continue
                     self.latest=record
+                    if self.heading_token is not None and not self.stationary(record.get('data', {})):
+                        self.heading_motion_at = time.monotonic()
                     o=record.get('data',{}).get('odom')
                     if o and self.last_odom and o['stamp']!=self.last_odom['stamp']:
                         delta=math.hypot(o['x']-self.last_odom['x'],o['y']-self.last_odom['y'])
@@ -113,44 +130,147 @@ class NativeIO:
                 self.fault='ROS IO process disconnected'
 
     def camera_loop(self):
-        detector=self.camera.Detector(tuned=True)
-        log=(self.folder/'aruco.jsonl').open('a',buffering=1)
-        preview_at=0
+        if self.line_demo:
+            self.line_camera_loop()
+            return
+        detector = self.camera.Detector(tuned=True)
+        preview_at = 0
         try:
+            with (self.folder/'aruco.jsonl').open('a', buffering=1) as log:
+                while self.alive:
+                    self.bridge.check()
+                    frame = self.reader.latest()
+                    data = self.latest.get('data', {})
+                    if frame is None or 'imu' not in data or 'odom' not in data:
+                        time.sleep(.01)
+                        continue
+                    begin = time.monotonic()
+                    gray = frame['gray']
+                    corners, raw_ids, _ = detector.run(gray)
+                    ids = [] if raw_ids is None else raw_ids.flatten().tolist()
+                    self.localizer.vision(corners, ids, gray.shape[1], gray.shape[0], data, begin)
+                    self.vision_t = time.monotonic()
+                    if begin - preview_at > .2:
+                        cv, np = self.camera.cv2, self.camera.np
+                        preview = cv.cvtColor(gray, cv.COLOR_GRAY2BGR)
+                        if ids:
+                            cv.aruco.drawDetectedMarkers(preview, corners, np.asarray(ids, dtype=np.int32).reshape(-1, 1))
+                        okay, jpeg = cv.imencode('.jpg', preview, [cv.IMWRITE_JPEG_QUALITY, 75])
+                        if okay:
+                            self.preview_jpeg = jpeg.tobytes()
+                        preview_at = begin
+                    log.write(json.dumps(dict(t=begin, seq=frame['seq'], ids=ids,
+                              corners=[c.reshape(4, 2).tolist() for c in corners],
+                              headerAgeMs=frame['header_age_ms'], markers=self.localizer.markers))+'\n')
+                    time.sleep(max(0, .05-(time.monotonic()-begin)))
+        except Exception as exc:
+            self.fault = 'Camera/localization failed: ' + str(exc)
+
+    @staticmethod
+    def stationary(data):
+        return abs(data.get('odom', {}).get('v', 999)) < .015 and abs(data.get('imu', {}).get('wz', 999)) < .08
+
+    def line_camera_loop(self):
+        from robust_marker import LatestMarkerWorker
+        worker = None
+        diagnostics_at = 0
+        last_key = None
+        last_capture = 0
+        marker_info = {}
+        last_read = {}
+        last_preview_scan = None
+        preview_lines = {}
+        try:
+            worker = LatestMarkerWorker(self.camera.Detector(tuned=True), self.camera.Detector(),
+                                        record_scans=self.diagnostics.enabled)
             while self.alive:
                 self.bridge.check()
-                frame=self.reader.latest()
-                data=self.latest.get('data',{})
-                if frame is None or 'odom' not in data or 'imu' not in data:
-                    time.sleep(.01)
+                frame = self.reader.latest()
+                begin = time.monotonic()
+                record = self.latest
+                data = record.get('data', {})
+                ages = record.get('ages', {})
+                stationary = (0 <= begin-record.get('t', -1e9) < .3 and
+                              all(0 <= ages.get(key, 999) < .5 for key in ('odom', 'imu')) and self.stationary(data))
+                context = (self.marker_map, stationary)
+                decoded = worker.poll()
+                marker_age = STILL_MARKER_AGE if stationary else MOVING_MARKER_AGE
+                if decoded and decoded['context'] == context and 0 <= begin-decoded['stamp'] < marker_age:
+                    stamp = decoded['stamp']
+                    if decoded['conflict']:
+                        self.localizer.clear_markers()
+                    nearby = decoded['observations']
+                    self.localizer.update_markers([p for _, p in nearby], [i for i, _ in nearby], stamp, context)
+                    marker_info = {k: decoded[k] for k in ('stamp', 'seq', 'ids', 'method', 'ms', 'conflict',
+                                                           'unreadCheckpoint')}
+                    self.unread_checkpoint = (stamp, context) if decoded['unreadCheckpoint'] else None
+                    marker_info['closeIds'] = [i for i, _ in nearby]
+                    token = decoded.get('headingToken')
+                    if token is not None and token == (self.heading_token, self.heading_motion_at):
+                        self.heading_result = (token, decoded['seq'][0], context, decoded['heading'],
+                                               decoded['headingDiagnostics'])
+                        marker_info['heading'] = decoded['heading']
+                        marker_info['headingDiagnostics'] = decoded['headingDiagnostics']
+                        marker_info['headingProcessingMs'] = decoded.get('headingProcessingMs')
+                    if marker_info['ids'] and not marker_info['conflict']:
+                        last_read = marker_info
+                    self.marker_diagnostics = (marker_info, last_read)
+                    decoded['line'] = preview_lines.get(decoded['seq'])
+                    last_preview_scan = decoded if decoded['ids'] and not decoded['conflict'] else None
+                if frame is None or frame['key'] == last_key:
+                    time.sleep(.008)
                     continue
-                begin=time.monotonic()
-                corners,ids,_=detector.run(frame['gray'])
-                ids=[] if ids is None else ids.flatten().tolist()
-                if self.line_demo:self.localizer.vision(frame['gray'],corners,ids,begin)
-                else:self.localizer.vision(corners,ids,frame['gray'].shape[1],frame['gray'].shape[0],data,begin)
-                self.vision_t=time.monotonic()
-                if self.vision_t-preview_at>.2:
-                    cv,np=self.camera.cv2,self.camera.np
-                    preview=cv.cvtColor(frame['gray'],cv.COLOR_GRAY2BGR)
-                    if ids:cv.aruco.drawDetectedMarkers(preview,corners,np.asarray(ids,dtype=np.int32).reshape(-1,1))
-                    if self.line_demo:
-                        line=self.localizer.line
-                        cv.putText(preview,'Line: '+str(line.get('visible'))+' | error: '+str(line.get('error')),
-                            (8,24),cv.FONT_HERSHEY_SIMPLEX,.5,(80,220,80),1)
-                    okay,jpeg=cv.imencode('.jpg',preview,[cv.IMWRITE_JPEG_QUALITY,75])
-                    if okay:self.preview_jpeg=jpeg.tobytes()
-                    preview_at=self.vision_t
-                record=dict(t=begin,seq=frame['seq'],ids=ids,
-                    corners=[c.reshape(4,2).tolist() for c in corners],headerAgeMs=frame['header_age_ms'],
-                    markers=self.localizer.markers)
-                if self.line_demo:record['line']=self.localizer.line
-                log.write(json.dumps(record)+'\n')
-                time.sleep(max(0,.05-(time.monotonic()-begin)))
-        except Exception as ex:
-            self.fault='Camera/localization failed: '+str(ex)
+                if last_key is not None and last_key[0] != frame['key'][0]:
+                    last_capture = 0
+                    self.localizer.clear_markers()
+                    self.unread_checkpoint = None
+                    preview_lines.clear()
+                    marker_info, last_read = {}, {}
+                    last_preview_scan = None
+                    self.marker_diagnostics = (marker_info, last_read)
+                last_key = frame['key']
+                source_capture = frame['captured']
+                if source_capture > 0:
+                    if source_capture <= last_capture:
+                        continue
+                    last_capture = source_capture
+                gray = frame['gray']
+                age = max(0, frame['bridge_age_ms'], frame['header_age_ms'] or 0)/1000
+                stamp = begin-age
+                if age >= MOVING_MARKER_AGE:
+                    continue
+                if context[0][1]:
+                    token = self.heading_token
+                    motion_at = self.heading_motion_at
+                    heading_token = ((token, motion_at) if token is not None and stationary and source_capture > 0
+                                     and stamp > max(token, motion_at) else None)
+                    worker.submit(gray, stamp, frame['key'], context, self.scan_urgent, heading_token=heading_token)
+                self.localizer.update_line(gray, (), stamp)
+                finish = time.monotonic()
+                self.vision_t = stamp
+                if self.diagnostics.preview_enabled:
+                    preview_lines[frame['key']] = self.localizer.line
+                    if len(preview_lines)>8:
+                        del preview_lines[next(iter(preview_lines))]
+                if finish >= diagnostics_at:
+                    diagnostics_at = finish+.5
+                    annotated = None
+                    if (last_preview_scan and last_preview_scan['context'] == context and
+                            0 <= finish-last_preview_scan['stamp'] < marker_age):
+                        annotated = last_preview_scan
+                    self.diagnostics.submit_frame(gray, dict(
+                        seq=frame['seq'], capturedAt=stamp, cameraAgeMs=age*1000, line=self.localizer.line,
+                        lineMs=(finish-begin)*1000, marker=marker_info, markerScans=worker.drain_scan_log(),
+                        odom=data.get('odom'), imu=data.get('imu'), lidar=data.get('lidar')),
+                        annotated=annotated)
+                # Keep the normal 20 Hz budget once a mission can move.
+                interval = .10 if self.waiting_for_task else .05
+                time.sleep(max(0, interval-(time.monotonic()-begin)))
+        except Exception as exc:
+            self.fault = 'Camera/localization failed: ' + str(exc)
         finally:
-            log.close()
+            if worker is not None:
+                worker.close()
 
     def battery_loop(self):
         try:
@@ -178,12 +298,52 @@ class NativeIO:
         fresh=(now-record.get('t',-1e9)<.3 and all(0<=record.get('ages',{}).get(k,999)<.5 for k in required))
         battery=self.battery if now-self.battery.get('t',-1e9)<3 else {}
         result=dict(t=now,healthy=bool(fresh and not self.fault and now-self.vision_t<.4),poseValid=bool(pose),
-            stationary=abs(data.get('odom',{}).get('v',999))<.015 and abs(data.get('imu',{}).get('wz',999))<.08,
+            stationary=self.stationary(data),
             markers=dict(self.localizer.markers),lidar=data.get('lidar',{'status':'NO_SCAN_DATA','distanceCm':None}),
             encoderDistanceM=self.distance,linearVelocity=data.get('odom',{}).get('v'),
             angularVelocity=data.get('imu',{}).get('wz'))
         result.update({k:v for k,v in battery.items() if k!='t'})
         if self.line_demo:
+            context = (self.marker_map, result['stationary'])
+            if self.localizer.marker_context != context:
+                result['markers'] = {}
+            else:
+                marker_age = STILL_MARKER_AGE if result['stationary'] else MOVING_MARKER_AGE
+                result['markers'] = {i: m for i, m in result['markers'].items() if 0 <= now-m['t'] < marker_age}
+            latest_marker, _ = self.marker_diagnostics
+            unread = self.unread_checkpoint
+            result['unreadCheckpoint'] = bool(unread and unread[1] == context and
+                                               0 <= now-unread[0] < MOVING_MARKER_AGE)
+            result['markerConflict'] = bool(latest_marker.get('conflict') and
+                                            0 <= now-latest_marker['stamp'] < .30)
+            heading = self.heading_result
+            if heading and self.heading_token is not None:
+                obs, diagnostic = heading[3:]
+                diagnostic = dict(diagnostic or {})
+                result['headingDiagnostics'] = diagnostic
+                if not result['healthy'] or not result['stationary'] or result['markerConflict']:
+                    diagnostic['reason'] = ('motion' if not result['stationary'] else
+                                            'marker_conflict' if result['markerConflict'] else 'sensors_or_camera_stale')
+                elif heading[1] != self.reader.inode:
+                    diagnostic['reason'] = 'camera_restarted'
+                elif heading[:3] != ((self.heading_token, self.heading_motion_at), self.reader.inode, context):
+                    diagnostic['reason'] = 'context_changed'
+                elif obs:
+                    age = now-obs['t']
+                    native_age = now-obs['nativeAt'] if obs['nativeAt'] is not None else None
+                    diagnostic['ageMs'] = round(age*1000, 1)
+                    diagnostic['nativeAgeMs'] = round(native_age*1000, 1) if native_age is not None else None
+                    if any(i != obs['id'] for i in result['markers']):
+                        diagnostic['reason'] = 'checkpoint_changed'
+                    elif not 0 <= age < HEADING_HOLD:
+                        diagnostic['reason'] = 'evidence_expired'
+                    elif obs['confirmed'] and (native_age is None or native_age >= HEADING_HOLD):
+                        diagnostic['reason'] = 'native_anchor_expired'
+                    else:
+                        display = dict(obs, epoch=(heading[:2], obs['generation']))
+                        result['autoHeadingDisplay'] = display
+                        if age < TASK_HEADING_AGE and obs['confirmed']:
+                            result['autoHeading'] = display
             result.update(line=dict(self.localizer.line),localMotion={k:data.get('odom',{}).get(k) for k in ('x','y','yaw')})
             if any(result['localMotion'][k] is None for k in ('x','y','yaw')):result['localMotion']=None
         if pose:
@@ -203,6 +363,8 @@ class NativeIO:
                 self.proc.terminate()
         for t in getattr(self,'workers',[]):
             t.join(timeout=2)
+        if self.diagnostics is not None:
+            self.diagnostics.close()
         if self.bridge:
             self.bridge.close()
         if self.reader:
@@ -231,6 +393,8 @@ class PhysicalRuntime:
         self.run_id=str(uuid.uuid4())
         self.sequence=0
         self.agent=MissionAgent(self.p,self.publish,self.io.drive,folder/'mission-hold.json',server_now=self.server_now)
+        tracking = OdometryTracking(self.p)
+        self.odometry_tracking = tracking if self.agent.line_demo and tracking.enabled else None
 
     def server_now(self):
         if not self.clock_anchor:
@@ -293,21 +457,59 @@ class PhysicalRuntime:
         self.map_request=(event,time.monotonic(),recovery)
         self.publish(self.agent.topic('qr-progress'),dict(event='LOCALIZATION_CONFIG',eventId=event,recovery=recovery))
 
+    def direction_origin(self):
+        agent = self.agent
+        if self.running and agent.can_confirm_direction():
+            return agent.current, agent.map['mapRevision']
+        return None
+
     def request_direction_confirmation(self, checkpoint, next_checkpoint):
+        origin = self.direction_origin()
+        if origin is None or origin[0] != checkpoint:
+            self.direction_confirmation = 'Direction unchanged. Current checkpoint is not confirmed.'
+            return
         try:
-            self.direction_requests.put_nowait((checkpoint, next_checkpoint))
+            self.direction_requests.put_nowait((checkpoint, next_checkpoint, origin[1]))
         except queue.Full:
             return
+
+    def process_direction_confirmation(self):
+        try:
+            checkpoint, next_checkpoint, revision = self.direction_requests.get_nowait()
+        except queue.Empty:
+            return
+        if self.direction_origin() != (checkpoint, revision):
+            self.direction_confirmation = 'Direction unchanged. Checkpoint is no longer confirmed.'
+            return
+        try:
+            direction = self.agent.confirm_direction(checkpoint, next_checkpoint)
+            self.direction_confirmation = 'QR{} → QR{} ({}) confirmed. Wait for Backend READY before assigning.'.format(
+                checkpoint, next_checkpoint, direction)
+        except ValueError as exc:
+            self.direction_confirmation = str(exc)
 
     def receive(self,suffix,data):
         a=self.agent
         if suffix=='connect':
             a.connected=data['rc']==0
+            if a.heading_mode != 'OFF':
+                self.io.heading_token = None
+                if a.heading_mode == 'ACTIVE':
+                    a.clear_heading_ready()
+                    if a.state == 'IDLE':
+                        a.map = None
+                        self.clock_anchor = None
+                        if a.connected:
+                            self.publish(a.topic('qr-progress'), dict(event='LOCALIZATION_LOST', eventId=str(uuid.uuid4())))
             a.ready=False
             if a.route:
                 a.fail('MQTT reconnect/restart during mission; physical recovery required')
             if a.connected:self.request_map()
         elif suffix=='disconnect':
+            if a.heading_mode != 'OFF':
+                self.io.heading_token = None
+                if a.heading_mode == 'ACTIVE':
+                    a.clear_heading_ready()
             a.ready=False
             self.map_request=None
             if a.route:a.fail('MQTT disconnected; retain mission/load/traffic locks')
@@ -331,7 +533,14 @@ class PhysicalRuntime:
                 return
             # Conservative clock bound; never modify Jetson system time.
             self.clock_anchor=(utc(data['serverTimeUtc'])+elapsed,time.monotonic())
+            if a.heading_mode != 'OFF' and (not a.map or a.map['mapRevision'] != data['map']['mapRevision']):
+                self.io.heading_token = None
+                if a.heading_mode == 'ACTIVE':
+                    a.clear_heading_ready(announce=True)
             a.map=data['map']
+            if a.line_demo:
+                self.io.marker_map = (a.map['mapRevision'], frozenset(
+                    marker['arucoId'] for marker in a.map['markers'] if 0 <= marker['arucoId'] < 50))
             self.map_request=None
         elif suffix=='nav-control':
             # Navigation traffic may arrive before LOCALIZATION_CONFIG.
@@ -341,6 +550,8 @@ class PhysicalRuntime:
                 return
             a.nav(data)
         elif suffix=='command':
+            if a.heading_mode == 'ACTIVE' and data.get('command') == 'EXECUTE_TASK' and a.state == 'IDLE':
+                a.sample = self.io.sample()
             try:a.on_command(data)
             except ValueError as exc:
                 self.io.drive(0,0)
@@ -348,10 +559,16 @@ class PhysicalRuntime:
                     self.publish(a.topic('status'),dict(event='MISSION_FAILED',eventId=str(uuid.uuid4()),
                         taskId=data['taskId'],assignmentId=data['assignmentId'],missionId=data['missionId'],reason='Physical route rejected: '+str(exc)))
                 print('[REJECTED]',str(exc))
-        else:a.ack(suffix,data)
+            if a.heading_mode != 'OFF' and a.state != 'IDLE':
+                self.io.heading_token = None
+        else:
+            if a.heading_mode == 'ACTIVE' and suffix == 'qr-progress-ack' and a.state == 'IDLE':
+                a.sample = self.io.sample()
+            a.ack(suffix,data)
 
     def loop(self):
         telemetry_at=pose_at=map_at=0
+        last_heading_status = last_heading_reason = None
         log=(self.folder/'events.jsonl').open('a',buffering=1)
         try:
             while self.running:
@@ -361,23 +578,58 @@ class PhysicalRuntime:
                     log.write(json.dumps(dict(t=time.monotonic(),topic=suffix,data=data))+'\n')
                     self.receive(suffix,data)
                 sample=self.io.sample()
-                if self.agent.ready and (not sample.get('healthy') or (not is_line_demo(self.p) and not sample.get('poseValid'))):
+                if self.agent.ready and not is_line_demo(self.p) and (not sample.get('healthy') or not sample.get('poseValid')):
                     self.agent.ready=False
                     if self.agent.pending and self.agent.pending['kind']=='READY':self.agent.pending=None
                     if self.agent.connected:
                         self.publish(self.agent.topic('qr-progress'),dict(event='LOCALIZATION_LOST',eventId=str(uuid.uuid4())))
                 if self.io.fault and self.agent.route and self.agent.state!='FAILED':self.agent.fail(self.io.fault)
                 self.agent.tick(sample)
-                try:direction_request=self.direction_requests.get_nowait()
-                except queue.Empty:direction_request=None
-                if direction_request is not None:
-                    checkpoint,next_checkpoint=direction_request
+                tracker = self.odometry_tracking
+                if tracker is not None:
+                    record = self.io.latest
+                    odom_fresh = (0 <= time.monotonic()-record.get('t', -1e9) < .3
+                                  and 0 <= record.get('ages', {}).get('odom', 999) < .35)
                     try:
-                        direction=self.agent.confirm_direction(checkpoint,next_checkpoint)
-                        self.direction_confirmation='QR{} → QR{} ({}) confirmed. Wait for Backend READY before assigning.'.format(
-                            checkpoint,next_checkpoint,direction)
-                    except ValueError as exc:
-                        self.direction_confirmation=str(exc)
+                        tracker.observe(self.agent, record.get('data', {}).get('odom') if odom_fresh else None)
+                    except Exception as exc:
+                        self.odometry_tracking = tracker = None
+                        log.write(json.dumps(dict(t=sample['t'], topic='odometry-tracking', error=type(exc).__name__))+'\n')
+                if self.agent.heading_mode != 'OFF':
+                    info = sample.get('headingDiagnostics', {'reason': 'waiting_for_heading_context'})
+                    display = sample.get('autoHeadingDisplay', {})
+                    status = (bool(sample.get('autoHeading')), display.get('direction') if display.get('confirmed') else None)
+                    if status != last_heading_status or (info.get('reason') in
+                            ('marker_conflict', 'checkpoint_changed', 'direction_changed', 'heading_error',
+                             'context_changed', 'camera_restarted', 'sensors_or_camera_stale', 'motion')
+                            and info.get('reason') != last_heading_reason):
+                        log.write(json.dumps(dict(t=sample['t'], topic='auto-heading', data=dict(
+                            info, eligible=status[0], displayed=status[1])))+'\n')
+                    last_heading_status, last_heading_reason = status, info.get('reason')
+                if self.agent.heading_mode != 'OFF':
+                    if (self.agent.state == 'IDLE' and self.agent.connected and self.agent.map
+                            and self.agent.sensor_safe(False) and sample['stationary']):
+                        if self.io.heading_token is None:
+                            self.io.heading_token = time.monotonic()
+                    else:
+                        self.io.heading_token = None
+                if getattr(self.io, 'diagnostics', None) is not None:
+                    agent = self.agent
+                    desired = self.io.desired
+                    self.io.waiting_for_task = agent.state in ('IDLE', 'VERIFY')
+                    self.io.scan_urgent = agent.state in ('IDLE', 'VERIFY', 'MOVING')
+                    reason = agent.error or self.io.fault or ('Confirming checkpoint' if
+                        agent.checkpoint_scan and agent.state == 'MOVING' else None)
+                    if not reason and not desired[0]:
+                        reason = ('No fresh line' if agent.state == 'MOVING' and
+                            (not sample['line'].get('visible') or sample['t']-sample['line'].get('t', -1e9) >= .30) else
+                            agent.communication_warning or self.io.latest.get('reason') or agent.state)
+                    self.io.diagnostics.submit_state(dict(t=sample['t'], mission=agent.route.get('missionId')
+                        if agent.route else None, state=agent.state, checkpoint=agent.current,
+                        mqtt=agent.connected, speedCommand=desired[0], steeringCommand=desired[1],
+                        speedMeasured=sample.get('linearVelocity'), batteryPercent=sample.get('batteryPercent'),
+                        reason=reason))
+                self.process_direction_confirmation()
                 now=time.monotonic()
                 if self.agent.connected and now>=map_at:
                     self.request_map()
@@ -386,6 +638,9 @@ class PhysicalRuntime:
                     telemetry={k:sample[k] for k in ('batteryPercent','batteryVoltage','linearVelocity','angularVelocity','encoderDistanceM') if sample.get(k) is not None}
                     if sample.get('poseValid'):
                         telemetry.update(positionX=sample['x'],positionY=sample['y'],heading=sample['headingDeg'])
+                    if tracker is not None and self.clock_anchor:
+                        captured = datetime.datetime.utcfromtimestamp(self.server_now()).isoformat()+'Z'
+                        telemetry['odometryTracking'] = tracker.packet(self.agent.session, captured)
                     self.publish(self.agent.topic('telemetry'),telemetry)
                     self.publish(self.agent.topic('lidar'),sample['lidar'] if sample['healthy'] else dict(status='NO_SCAN_DATA',distanceCm=None))
                     telemetry_at=now+1

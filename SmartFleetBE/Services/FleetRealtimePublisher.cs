@@ -62,13 +62,13 @@ public sealed class FleetRealtimePublisher(
 
     public Task TelemetryUpdatedAsync(string robotCode,
         RobotTelemetryEvent telemetry, DateTime receivedAt,
-        CancellationToken ct = default)
+        CancellationToken ct = default, PhysicalOdometryTracking? odometryTracking = null)
         => hub.Clients.All.SendAsync("RobotTelemetryUpdated",
             new { robotCode, receivedAt,
                   telemetry.BatteryPercent, telemetry.BatteryVoltage,
                   telemetry.PositionX, telemetry.PositionY, telemetry.Heading,
                   telemetry.LinearVelocity, telemetry.AngularVelocity, telemetry.EncoderDistanceM,
-                  telemetry.CpuTemperature, telemetry.WifiSignalDbm }, ct);
+                  telemetry.CpuTemperature, telemetry.WifiSignalDbm, odometryTracking }, ct);
 
     public async Task TaskUpdatedAsync(long taskId, CancellationToken ct = default)
     {

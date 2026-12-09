@@ -3,6 +3,7 @@ import datetime
 import math
 import re
 from line_vision import is_line_demo
+from auto_heading import HEADING_MODES
 
 
 def wrap(angle):
@@ -34,7 +35,11 @@ HEADINGS = {'N':0, 'W':90, 'S':-180, 'E':-90}
 
 
 def validate_profile(p):
-    if is_line_demo(p):
+    line_demo = is_line_demo(p)
+    mode = p.get('autoHeadingMode', 'SHADOW' if line_demo else 'OFF')
+    if mode not in HEADING_MODES or (mode != 'OFF' and not line_demo):
+        raise ValueError('autoHeadingMode must be OFF, SHADOW, or ACTIVE (line demo only)')
+    if line_demo:
         if p.get('demoEnabled') is not True:
             raise ValueError('Enable the explicit supervised marker/line demo profile')
         if type(p.get('maxSpeedMps')) not in (int,float) or not 0<p['maxSpeedMps']<=.18:

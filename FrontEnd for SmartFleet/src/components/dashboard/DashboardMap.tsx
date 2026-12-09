@@ -107,8 +107,11 @@ export default memo(function DashboardMap({ grid, links, directed, showDirection
                     const { x, y } = pixels(m);
                     const badgeWidth = Math.max(28, m.id.length * 5.7 + 15);
                     const choose = () => { setInspected(null); onSelect(selected === m.id ? "" : m.id); };
-                    return <g key={m.id} className="ops-robot" data-state={state} data-online={online} data-position={m.positionKind} data-robot-code={m.id}
-                        transform={`translate(${x},${y})`} role="button" tabIndex={0} aria-pressed={selected === m.id}
+                    return <g key={m.odometryKey ? m.id + m.odometryKey : m.id}
+                        className={m.odometryAnimate ? "ops-robot odometry-interpolate" : "ops-robot"}
+                        data-state={state} data-online={online} data-position={m.positionKind} data-robot-code={m.id}
+                        style={m.odometryKey ? { transform: `translate(${x}px, ${y}px)` } : undefined}
+                        transform={m.odometryKey ? undefined : `translate(${x},${y})`} role="button" tabIndex={0} aria-pressed={selected === m.id}
                         aria-label={`${m.id} · ${fleetFresh ? robot?.connectionStatus ?? "Unknown" : "Fleet status unavailable"} · ${m.positionLabel}`} onClick={choose}
                         onKeyDown={event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); choose(); } }}>
                         <title>{m.id} · {robot?.operationalStatus} · {m.positionLabel}{mission ? ` · Mission #${mission.missionId}` : ""}</title>

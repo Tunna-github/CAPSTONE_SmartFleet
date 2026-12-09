@@ -3,8 +3,10 @@ import { apiClient } from "../api/client";
 import { useWarehouseMap } from "../context/WarehouseMapContext";
 import { getTrafficSnapshot, type TrafficSnapshot } from "../api/modules/navigation";
 import type { RobotInfo } from "../api/modules/robots";
+import type { RobotPos } from "../data/mockData";
 import { WarehouseGrid } from "./WarehouseGrid";
 import useRobotPoses from "../hooks/useRobotPoses";
+import { estimateOdometry } from "../hooks/physicalOdometry";
 import { useTheme } from "../context/ThemeContext";
 import useCharging from "../hooks/useCharging";
 import DashboardMap, { type DashboardMapOptions } from "./dashboard/DashboardMap";
@@ -12,7 +14,8 @@ import "./dashboard/dashboard.css";
 
 interface Mission {
     robotCode: string; missionId: number; taskId: number; mapRevision: number;
-    lastReachedArUcoId: number | null; missionStatus: string; assignmentStatus: string;
+    lastReachedArUcoId: number | null; missionStatus: string; assignmentStatus: string; nextWaypointIndex: number;
+    held?: boolean;
     waypoints: { arucoId: number; row: number; col: number }[];
 }
 const darkColors = ["#22d3ee", "#a78bfa", "#fb923c", "#34d399", "#f472b6", "#facc15"];
@@ -24,7 +27,7 @@ export default function LiveFleetMap({ robots, selectedRobot, onSelectRobot, sho
     const mapPresentation = dashboard ?? tracking;
     const charging = useCharging();
     const colors = theme === "light" ? lightColors : darkColors;
-    const { poses, checkpoints, syncVersion, telemetry, connected, serverNow } = useRobotPoses(mapRevision);
+    const { poses, checkpoints, syncVersion, telemetry, odometry: trackingPoses, connected, serverNow } = useRobotPoses(mapRevision);
     const [snapshotRevision, setSnapshotRevision] = useState<number | null>(null);
     const [positions, setPositions] = useState<Record<string, number>>({});
     const [localizations, setLocalizations] = useState<Record<string, { arucoId: number; receivedAtUtc: string }>>({});
@@ -120,7 +123,7 @@ export default function LiveFleetMap({ robots, selectedRobot, onSelectRobot, sho
     const crossings = (liveTraffic?.intersections ?? []).filter(crossing =>
         crossing.activeRobotCode || crossing.waitingRobotCodes.length || crossing.blockedPendingPhysicalClearance);
     const active = missions.filter(m => m.mapRevision === mapRevision && m.assignmentStatus === "ACTIVE");
-    const markers = robots.flatMap((robot, index) => {
+    const markers = robots.flatMap<RobotPos & {checkpoint: number | null; positionKind: "live" | "stale" | "checkpoint"}>((robot, index) => {
         const matchingSnapshot = snapshotRevision === mapRevision;
         if (robot.isActive === false || matchingSnapshot && mapRobots && !mapRobots.includes(robot.robotCode)) return [];
         const mission = active.find(m => m.robotCode === robot.robotCode);
@@ -140,6 +143,16 @@ export default function LiveFleetMap({ robots, selectedRobot, onSelectRobot, sho
         const fresh = pose?.mapRevision === mapRevision && serverNow - poseAt < 3000;
         const hasPose = pose?.mapRevision === mapRevision &&
             (!point || liveQr == null || (fresh && poseAt >= (useEvent ? liveAt : snapshotAt)));
+        const estimate = !hasPose && estimateOdometry(trackingPoses[robot.robotCode], mission, points, liveQr,
+            connected && robot.connectionStatus === "ONLINE" && robot.operationalStatus !== "ERROR" &&
+            (mapPresentation?.fleetFresh ?? true), serverNow);
+        if (estimate) return [{ id: robot.robotCode, x: estimate.x, y: estimate.y, tx: estimate.x, ty: estimate.y,
+            heading: undefined, battery: robot.batteryPercent ?? 0, missionId: null,
+            mqtt: estimate.fresh ? "ONLINE" as const : "OFFLINE" as const,
+            color: estimate.fresh ? colors[index % colors.length] : "#94a3b8",
+            positionLabel: estimate.label, checkpoint: estimate.checkpoint,
+            positionKind: estimate.fresh ? "live" as const : "stale" as const,
+            odometryKey: estimate.key, odometryAnimate: estimate.animate }];
         if (!hasPose && !point) return [];
         const color = fresh && hasPose ? colors[index % colors.length] : hasPose ? "#94a3b8" : "#eab308";
         return [{ id: robot.robotCode, x: hasPose ? pose.x : point!.x, y: hasPose ? pose.y : point!.y,
@@ -147,7 +160,8 @@ export default function LiveFleetMap({ robots, selectedRobot, onSelectRobot, sho
             heading: hasPose ? pose.yaw : undefined, battery: robot.batteryPercent ?? 0,
             mqtt: (robot.connectionStatus === "ONLINE" && (hasPose ? fresh : liveQr != null) ? "ONLINE" : "OFFLINE") as "ONLINE" | "OFFLINE",
             missionId: null, color, positionLabel: hasPose ? `${fresh ? "Live" : "Stale"} ${pose.source === "ARUCO_IMU_ODOMETRY" ? "physical pose estimate" : "simulation pose"} · ${new Date(pose.capturedAtUtc).toLocaleTimeString("en-GB")}` : liveQr != null ? "Last camera-confirmed QR" : "Last recorded checkpoint · awaiting fresh camera localization",
-            checkpoint: point?.id ?? null, positionKind: hasPose ? (fresh ? "live" as const : "stale" as const) : "checkpoint" as const }];
+            checkpoint: point?.id ?? null, positionKind: hasPose ? (fresh ? "live" as const : "stale" as const) : "checkpoint" as const,
+            odometryKey: undefined, odometryAnimate: false }];
     });
     const onLocations = dashboard?.onLocations;
     const locations = onLocations ? JSON.stringify(Object.fromEntries(markers.map(m =>
@@ -165,6 +179,7 @@ export default function LiveFleetMap({ robots, selectedRobot, onSelectRobot, sho
         }catch {/* A corrupt route cannot invent a position. */}
     }
     const chosen = robots.find(r => r.robotCode === selected);
+    const chosenMarker = markers.find(m => m.id === selected);
     const chosenMission = active.find(m => m.robotCode === selected);
     const heading = poses[selected]?.yaw;
     const odometry = telemetry[selected] && serverNow - Date.parse(telemetry[selected].receivedAt) < 5000
@@ -248,12 +263,14 @@ export default function LiveFleetMap({ robots, selectedRobot, onSelectRobot, sho
                 </button>;
             })}
         </div>}
-        {chosen && (!compact || heading != null || odometry != null) && <p className="px-3 py-2 text-xs border-t border-[var(--border-subtle)]">
+        {chosen && (!compact || heading != null || odometry != null || chosenMarker?.odometryKey && !mapPresentation) &&
+            <p className="px-3 py-2 text-xs border-t border-[var(--border-subtle)]">
             {chosen.robotCode}
             {!compact && <> · {chosen.operationalStatus} · {chosen.connectionStatus} · Battery {chosen.batteryPercent ?? "?"}%
                 {chosenMission ? ` · Task #${chosenMission.taskId} · ${chosenMission.missionStatus}` : " · No active mission"}</>}
             {heading != null && ` · Heading ${heading.toFixed(1)}°`}
-            {odometry != null && ` · Odometry ${odometry.toFixed(2)} m (session)`}</p>}
+            {odometry != null && ` · Odometry ${odometry.toFixed(2)} m (session)`}
+            {!mapPresentation && chosenMarker?.odometryKey && <> · {chosenMarker.positionLabel}</>}</p>}
         {compact && !mapPresentation && <details className="admin-tracking-legend"><summary>Map legend</summary>{legend}</details>}
     </div>;
 }

@@ -22,6 +22,7 @@ public sealed class MqttRobotTelemetryWorker(
     // row at most once per configured interval, reducing contention with the
     // SERIALIZABLE mission and assignment transactions.
     private readonly ConcurrentDictionary<string, DateTime> _robotSnapshotAt = new();
+    private readonly ConcurrentDictionary<string, PhysicalOdometryTracking> _trackingHeads = new();
 
     private static bool IsPgConflict(Exception error)
     {
@@ -205,7 +206,10 @@ public sealed class MqttRobotTelemetryWorker(
                                 rechargeTargetPercent=state.RechargeTargetPercent },new JsonSerializerOptions(JsonSerializerDefaults.Web)),ct);
                     }
                 }
-                await realtime.TelemetryUpdatedAsync(robot.RobotCode, message, now, ct);
+                var tracking = robot.RobotType == "PHYSICAL" && !args.ApplicationMessage.Retain
+                    ? PhysicalOdometryTracking.Read(message.OdometryTracking, now) : null;
+                if (tracking is not null && !AcceptTracking(robot.RobotCode, tracking)) tracking = null;
+                await realtime.TelemetryUpdatedAsync(robot.RobotCode, message, now, ct, tracking);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -302,6 +306,20 @@ public sealed class MqttRobotTelemetryWorker(
 
     private static bool Range(decimal? v, decimal min, decimal max)
         => !v.HasValue || (v.Value >= min && v.Value <= max);
+
+    private bool AcceptTracking(string robotCode, PhysicalOdometryTracking next)
+    {
+        while (true)
+        {
+            if (!_trackingHeads.TryGetValue(robotCode, out var previous))
+            {
+                if (_trackingHeads.TryAdd(robotCode, next)) return true;
+                continue;
+            }
+            if (!next.IsAfter(previous)) return false;
+            if (_trackingHeads.TryUpdate(robotCode, next, previous)) return true;
+        }
+    }
 
     public static bool Valid(RobotTelemetryEvent x)
         => (x.BatteryPercent.HasValue || x.BatteryVoltage.HasValue || x.PositionX.HasValue ||

@@ -16,6 +16,7 @@ async function setup(page: Page, role = "Warehouse Operator", beforeNavigate?: (
     const state = { inbox, failRead: false, failScene: false, failFleet: false, loseResponse: false, sessionRequests: 0, posts: [] as any[] };
     const robots = ["R01", "R02"].map((robotCode, i) => ({ robotId: i + 1, robotCode, model: i ? "JetRacer" : "TurtleBot3",
         batteryPercent: 85, operationalStatus: i ? "AVAILABLE" : "BUSY", connectionStatus: "ONLINE", openIncidents: [] }));
+    const missions = [mission];
     await page.route("https://localhost:7166/**", async route => {
         const req = route.request(), path = new URL(req.url()).pathname;
         if (path.endsWith("/users/me")) return route.fulfill({ json: user });
@@ -23,7 +24,7 @@ async function setup(page: Page, role = "Warehouse Operator", beforeNavigate?: (
         if (path === "/api/v1/simulation") return route.fulfill({ status: state.failScene ? 503 : 200, json: { enabled: true, mapCompatible: true, streamReady: true } });
         if (path.endsWith("/simulation/session")) { state.sessionRequests++; return route.fulfill({ json: { viewerPath: "/simulation-viewer.html" } }); }
         if (path === "/api/v1/missions/101") return route.fulfill({ json: mission });
-        if (path === "/api/v1/missions") return route.fulfill({ status: state.failRead ? 503 : 200, json: state.failRead ? { message: "Mission state unavailable" } : [mission] });
+        if (path === "/api/v1/missions") return route.fulfill({ status: state.failRead ? 503 : 200, json: state.failRead ? { message: "Mission state unavailable" } : missions });
         if (path.endsWith("/verifications")) {
             const body = req.postDataJSON(); state.posts.push(body);
             if (state.loseResponse) return route.abort("failed");
@@ -49,8 +50,81 @@ async function setup(page: Page, role = "Warehouse Operator", beforeNavigate?: (
     await page.route("**/simulation-viewer.html?*", route => route.fulfill({ contentType: "text/html", body: '<body style="background:#142b3b;color:white">Test world<canvas width="600" height="400"></canvas><script>parent.postMessage({type:"smartfleet-simulation-ready"},location.origin)</script>' }));
     await beforeNavigate?.();
     await page.goto("/simulation");
-    return { mission, state, robots };
+    return { mission, state, robots, missions };
 }
+
+test("Physical odometry animates each robot independently and returns to the camera checkpoint", async ({ page }) => {
+    const sockets = new Set<WebSocketRoute>();
+    let connections = 0;
+    const { mission, missions } = await setup(page, "Warehouse Operator", async () => {
+        await page.route("**/hubs/robots/negotiate?*", route => route.fulfill({ json: {
+            negotiateVersion: 1, connectionId: "distance", connectionToken: "distance",
+            availableTransports: [{ transport: "WebSockets", transferFormats: ["Text"] }],
+        } }));
+        await page.routeWebSocket(/wss:\/\/localhost:7166\/hubs\/robots\?/, socket => {
+            socket.onClose(() => sockets.delete(socket));
+            socket.onMessage(message => {
+                if (typeof message === "string" && message.includes('"protocol"')) {
+                    socket.send("{}\x1e"); sockets.add(socket); connections++;
+                }
+            });
+        });
+    });
+    mission.missionStatus = "NAVIGATING_TO_DELIVERY";
+    const second = { ...mission, missionId: 102, robotCode: "R02", nextWaypointIndex: 1, lastReachedArUcoId: 0 };
+    missions.push(second);
+    await page.getByRole("button", { name: "Fleet map 2D", exact: true }).click();
+    await expect.poll(() => sockets.size).toBeGreaterThanOrEqual(2);
+    const r1 = page.locator('g[data-robot-code="R01"]');
+    const r2 = page.locator('g[data-robot-code="R02"]');
+    const send = (code: string, missionId: number, sequence: number, distanceM: number, opts: {
+        clear?: boolean; sessionId?: string; phase?: string; age?: number
+    } = {}) => {
+        const secondRobot = code === "R02";
+        const segment = opts.clear ? null : { missionId, mapRevision: 5, waypointIndex: secondRobot ? 1 : 2,
+            fromArUcoId: secondRobot ? 0 : 2, toArUcoId: secondRobot ? 2 : 7,
+            distanceM, lengthM: .85, phase: opts.phase ?? "MOVING" };
+        const stamp = new Date(Date.now() - (opts.age ?? 0)).toISOString();
+        for (const socket of sockets) socket.send(JSON.stringify({ type: 1, target: "RobotTelemetryUpdated", arguments: [{
+            robotCode: code, encoderDistanceM: 12, receivedAt: stamp,
+            odometryTracking: { sessionId: opts.sessionId ?? code, sequence, capturedAtUtc: stamp, segment },
+        }] }) + "\x1e");
+    };
+    await expect(async () => {
+        send("R01", 101, 3, .425);
+        send("R02", 102, 3, .17);
+        await expect(r1.locator("title")).toContainText("Estimated progress 50%", { timeout: 600 });
+        await expect(r2.locator("title")).toContainText("Estimated progress 20%", { timeout: 600 });
+    }).toPass({ timeout: 6000 });
+    await expect(r1).toHaveCSS("transition-duration", "0.85s");
+    send("R01", 101, 4, .45, { phase: "HOLD" });
+    await expect(r1).toHaveCSS("transition-duration", "0s");
+    send("R01", 101, 2, .8);
+    await expect(r1.locator("title")).toContainText("Estimated progress 53%");
+    await expect(r2.locator("title")).toContainText("Estimated progress 20%");
+    send("R01", 101, 5, .95);
+    await expect(r1.locator("title")).toContainText("Awaiting checkpoint confirmation");
+    await expect(r1.locator("title")).toContainText("Last confirmed QR2");
+    const previousConnections = connections;
+    await page.reload();
+    await page.getByRole("button", { name: "Fleet map 2D", exact: true }).click();
+    await expect.poll(() => connections).toBeGreaterThan(previousConnections + 1);
+    let sequence = 5;
+    await expect(async () => {
+        send("R01", 101, ++sequence, .60);
+        await expect(r1.locator("title")).toContainText("Estimated progress 71%", { timeout: 500 });
+    }).toPass({ timeout: 6500 });
+    const beforeReconnect = connections;
+    for (const socket of [...sockets]) socket.close({ code: 1012, reason: "Reconnect test" });
+    await expect.poll(() => connections).toBeGreaterThan(beforeReconnect);
+    await expect(async () => {
+        send("R01", 101, ++sequence, .62);
+        await expect(r1.locator("title")).toContainText("Estimated progress 73%", { timeout: 500 });
+    }).toPass({ timeout: 6500 });
+    send("R01", 101, ++sequence, 0, { clear: true });
+    await expect(r1.locator("title")).toContainText(/camera-confirmed|checkpoint/i);
+    await expect(r1.locator("title")).not.toContainText("Odometry estimate");
+});
 
 test("3D iframe and unfinished handover survive view switches and internal navigation", async ({ page }) => {
     const { state } = await setup(page);
