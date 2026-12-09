@@ -3,6 +3,7 @@ import EnergyEstimateView from "../components/EnergyEstimateView";
 import { useFleetRealtime } from "../hooks/useFleetRealtime";
 import { useState, useEffect, useId, useRef } from "react";
 import { TaskCreateForm } from "./TaskCreationPage";
+import { useCatalog } from "../api/modules/catalog";
 import { getAvailableRobotsForTask, assignRobotToTask, cancelDeferredAssignment, getTransportTaskDetailsById, updateTransportTask, priorityToLevel,
     requeueCancelledTask, type TransportTaskDetails, type AvailableRobot, type ManualAssignTaskResponse } from "../api/modules/tasks";
 import { useData } from "../context/DataContext";
@@ -14,7 +15,22 @@ import { PageHeader, PrimaryBtn, PriorityBadge, StatusBadge } from "../component
 // Tasks Page — Full lifecycle management (list + create + edit + cancel + delete)
 // ═══════════════════════════════════════════════════════════════════════════════
 
-interface EditState { delivery: string; priority: Priority; packageCode: string; }
+interface EditState {
+    pickup: string;
+    delivery: string;
+    priority: Priority;
+    packageCode: string;
+    description: string;
+    weight: string;
+    schedule: string;
+}
+
+function localSchedule(iso?: string | null) {
+    if (!iso) return "";
+    const date = new Date(iso);
+    if (!Number.isFinite(date.getTime())) return "";
+    return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+}
 
 const PRIORITY_ORDER: Record<Priority, number> = { HIGH: 0, MEDIUM: 1, LOW: 2 };
 const TASKS_PER_PAGE = 10;
@@ -40,7 +56,10 @@ export function TasksPage() {
     const [packageLabel, setPackageLabel] = useState<{ taskCode: string; packageCode: string } | null>(null);
     const packageQrCanvas = useRef<HTMLCanvasElement>(null);
     const [editTarget, setEditTarget] = useState<Task | null>(null);
-    const [editState, setEditState] = useState<EditState>({ delivery: "", priority: "MEDIUM", packageCode: "" });
+    const [editState, setEditState] = useState<EditState>({
+        pickup: "", delivery: "", priority: "MEDIUM", packageCode: "", description: "", weight: "", schedule: "",
+    });
+    const { catalog: editCatalog, error: editCatalogError, reload: reloadEditCatalog } = useCatalog(!!editTarget);
     const [editDetails, setEditDetails] = useState<TransportTaskDetails | null>(null);
     const [editError, setEditError] = useState("");
     const [editBusy, setEditBusy] = useState(false);
@@ -221,16 +240,56 @@ export function TasksPage() {
             if (!task.taskId) throw new Error("Reload this task before editing.");
             const details = await getTransportTaskDetailsById(task.taskId);
             setEditDetails(details);
-            setEditState({ delivery: String(details.deliveryStationId ?? ""), priority: task.priority, packageCode: details.packageCode ?? "" });
+            const priority = Number(details.priorityLevel);
+            setEditState({
+                pickup: String(details.pickupStationId ?? ""), delivery: String(details.deliveryStationId ?? ""),
+                priority: priority === 3 ? "HIGH" : priority === 2 ? "MEDIUM" : priority === 1 ? "LOW" : task.priority,
+                packageCode: details.packageCode ?? "", description: details.itemDescription ?? "",
+                weight: details.payloadWeightKg == null ? "" : String(details.payloadWeightKg),
+                schedule: localSchedule(details.scheduledTime),
+            });
         } catch (error) { setEditError((error as Error).message); }
         finally { setEditBusy(false); }
     };
 
+    const editWarehouse = editDetails?.warehouseId;
+    const editStations = editCatalog?.stations.filter(station => station.warehouseId === editWarehouse &&
+        ["PICKUP", "DELIVERY", "TRANSFER"].includes(station.type)) ?? [];
+    const editPoints = (editCatalog?.transportPoints ?? editStations.map(station => ({
+        warehouseId: station.warehouseId, stationId: station.stationId, arucoId: station.arucoId,
+        stationName: station.name, unavailableReason: station.unavailableReason,
+        pickupEligible: station.usable && station.isActive && station.arucoId != null && station.type !== "DELIVERY",
+        deliveryEligible: station.usable && station.isActive && station.arucoId != null && station.type !== "PICKUP",
+    }))).filter(point => point.warehouseId === editWarehouse)
+        .sort((a, b) => (a.arucoId ?? Infinity) - (b.arucoId ?? Infinity));
+    const editEligible = editDetails && (!editDetails.taskStatus ||
+        ["PENDING", "QUEUED"].includes(editDetails.taskStatus)) && !editDetails.assignedRobotId && !editDetails.robotId;
+
     const confirmEdit = async () => {
-        if (!editTarget?.taskId || !editDetails || editInFlight.current) return;
+        if (!editTarget?.taskId || !editEligible || !editWarehouse || editCatalogError || editInFlight.current) return;
+        const pickupId = Number(editState.pickup);
         const deliveryId = Number(editState.delivery);
-        if (!Number.isInteger(deliveryId) || deliveryId <= 0) {
-            setEditError("Delivery station ID must be a positive integer."); return;
+        if (!pickupId || !deliveryId || pickupId === deliveryId ||
+            !editPoints.some(point => point.stationId === pickupId && point.pickupEligible) ||
+            !editPoints.some(point => point.stationId === deliveryId && point.deliveryEligible)) {
+            setEditError("Choose two different eligible pickup and delivery stations in this warehouse.");
+            return;
+        }
+        const weight = Number(editState.weight);
+        if (!Number.isFinite(weight) || weight < .01 || weight > 999999.99) {
+            setEditError("Payload weight must be between 0.01 and 999999.99 kg.");
+            return;
+        }
+        const changedSchedule = editState.schedule !== localSchedule(editDetails.scheduledTime);
+        const schedule = editState.schedule ? new Date(editState.schedule) : null;
+        if (schedule && !Number.isFinite(schedule.getTime())) {
+            setEditError("Enter a valid local scheduled date and time.");
+            return;
+        }
+        const description = editState.description;
+        if (description.length > 500) {
+            setEditError("Item description must not exceed 500 characters.");
+            return;
         }
         const packageCode = editState.packageCode.trim();
         if (!packageCode || packageCode.length > 80) {
@@ -242,16 +301,19 @@ export function TasksPage() {
         setEditError("");
         try {
             await updateTransportTask(editTarget.taskId, {
-                warehouseId: editDetails.warehouseId!, pickupStationId: editDetails.pickupStationId!,
+                warehouseId: editWarehouse, pickupStationId: pickupId,
                 deliveryStationId: deliveryId, priorityLevel: priorityToLevel(editState.priority),
-                packageCode, itemDescription: editDetails.itemDescription ?? null,
-                payloadWeightKg: editDetails.payloadWeightKg ?? null, scheduledTime: editDetails.scheduledTime ?? null,
+                packageCode, itemDescription: description === (editDetails.itemDescription ?? "")
+                    ? editDetails.itemDescription ?? null : description.trim() || null,
+                payloadWeightKg: weight, scheduledTime: changedSchedule ? schedule?.toISOString() ?? null : editDetails.scheduledTime ?? null,
             });
             setEditTarget(null);
             await refreshTasks();
             setToast({ msg: "Task updated in the database.", type: "success" });
-        } catch (error) { setEditError((error as Error).message); }
-        finally { setEditBusy(false); editInFlight.current = false; }
+        } catch (error) {
+            const failure = error as { message: string; errors?: Record<string, string[]> };
+            setEditError([failure.message, ...Object.values(failure.errors ?? {}).flat()].join(" "));
+        } finally { setEditBusy(false); editInFlight.current = false; }
     };
 
     const handleCancel = (task: Task) => {
@@ -686,76 +748,97 @@ export function TasksPage() {
                 }} />
             </ModalShell>
 
-            {/* ══ Edit Task Modal ══ */}
             {editTarget && (
-                <ModalShell title="Edit Transport Task" sub={`Modifying ${editTarget.id}`} busy={editBusy} onClose={() => setEditTarget(null)} width={500}>
-                    <form onSubmit={(event) => { event.preventDefault(); void confirmEdit(); }}>
-                        {editError && <p role="alert" className="px-6 pt-4 text-red-400">{editError}</p>}
-                        <div
-                            className="px-6 py-3 flex gap-6"
-                            style={{ background: "rgba(99,102,241,0.06)", borderBottom: "1px solid rgba(99,102,241,0.15)" }}
-                        >
-                            {[
-                                ["Task ID", editTarget.id, "#22d3ee"],
-                                ["Status", editTarget.status, "#c084fc"],
-                                ["Robot", editTarget.robotId || "Unassigned", "#94a3b8"],
-                            ].map(([l, v, c]) => (
-                                <div key={l}>
-                                    <div className="font-mono text-[9px] font-bold uppercase tracking-wider" style={{ color: "var(--text-faint)" }}>{l}</div>
-                                    <div className="font-mono text-[12px] font-bold mt-0.5" style={{ color: c }}>{v}</div>
-                                </div>
-                            ))}
+                <ModalShell title="Edit Transport Task" sub={editTarget.id} busy={editBusy}
+                    onClose={() => setEditTarget(null)} width={720} bounded>
+                    <form className="flex min-h-0 flex-col" onSubmit={event => { event.preventDefault(); void confirmEdit(); }}>
+                        <div className="overflow-y-auto px-5 py-4 space-y-4">
+                            {editError && <p role="alert" className="sf-notice sf-notice-danger">{editError}</p>}
+                            {editCatalogError && <div role="alert" className="sf-notice sf-notice-danger">{editCatalogError}
+                                <button type="button" className="sf-button ml-2" onClick={() => void reloadEditCatalog()}>Reload stations</button>
+                            </div>}
+                            {editBusy && !editDetails && <p role="status">Loading task details…</p>}
+                            {editDetails && <>
+                                <fieldset className="border rounded-lg p-3">
+                                    <legend className="px-1 font-semibold">Task overview</legend>
+                                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                                        <ReadOnlyField label="Tracking code" value={editDetails.taskTrackingCode || editTarget.id} />
+                                        <ReadOnlyField label="Status" value={editDetails.taskStatus || editTarget.status} />
+                                        <ReadOnlyField label="Assigned robot" value={editDetails.assignedRobotId || editDetails.robotId || editTarget.robotId || "Unassigned"} />
+                                        <ReadOnlyField label="Warehouse" value={editDetails.warehouseName ||
+                                            editCatalog?.warehouses.find(w => w.warehouseId === editWarehouse)?.name || editTarget.warehouseName || "Unavailable"} />
+                                        <ReadOnlyField label="Dispatch mode" value={editDetails.dispatchMode || editTarget.dispatchMode || "Unavailable"} />
+                                    </div>
+                                </fieldset>
+                                {!editEligible && <p role="alert" className="sf-notice">Only an unassigned pending or queued task can be edited.</p>}
+                                <fieldset disabled={editBusy || !editEligible} className="border rounded-lg p-3">
+                                    <legend className="px-1 font-semibold">Transportation route</legend>
+                                    <div className="grid sm:grid-cols-2 gap-3">
+                                        {(["pickup", "delivery"] as const).map(stage => {
+                                            const eligible = stage === "pickup" ? "pickupEligible" : "deliveryEligible";
+                                            const other = stage === "pickup" ? editState.delivery : editState.pickup;
+                                            const selected = editState[stage];
+                                            const originalName = stage === "pickup" ? editDetails.pickupStationName : editDetails.deliveryStationName;
+                                            return <label key={stage} className="block text-sm">
+                                                {stage === "pickup" ? "Pickup station" : "Delivery station"}
+                                                <select aria-label={stage === "pickup" ? "Pickup station" : "Delivery station"}
+                                                    className="sf-input mt-1 block w-full" disabled={!editCatalog || !!editCatalogError}
+                                                    required value={selected} onChange={event => setEditState(state => ({ ...state, [stage]: event.target.value }))}>
+                                                    <option value="">Select a station</option>
+                                                    {selected && !editPoints.some(point => String(point.stationId) === selected) &&
+                                                        <option value={selected} disabled>{originalName || "Saved station"} · unavailable</option>}
+                                                    {editPoints.map(point => <option key={point.stationId ?? 'QR' + point.arucoId}
+                                                        disabled={!point.stationId || !point[eligible] || String(point.stationId) === other}
+                                                        value={point.stationId ?? 'blocked-' + point.arucoId}>
+                                                        {point.stationName || "Navigation checkpoint"}{point.arucoId != null ? " · QR" + point.arucoId : ""}
+                                                        {!point[eligible] && " — " + (point.unavailableReason || "Unavailable for this stage")}
+                                                    </option>)}
+                                                </select>
+                                            </label>;
+                                        })}
+                                    </div>
+                                </fieldset>
+                                <fieldset disabled={editBusy || !editEligible} className="border rounded-lg p-3">
+                                    <legend className="px-1 font-semibold">Package information</legend>
+                                    <div className="grid sm:grid-cols-2 gap-3">
+                                        <label className="text-sm">Package code
+                                            <input className="sf-input mt-1 block w-full" required maxLength={80} value={editState.packageCode}
+                                                onChange={event => setEditState(state => ({ ...state, packageCode: event.target.value }))} />
+                                        </label>
+                                        <label className="text-sm">Payload weight (kg)
+                                            <input className="sf-input mt-1 block w-full" type="number" required min=".01" max="999999.99"
+                                                step=".01" value={editState.weight}
+                                                onChange={event => setEditState(state => ({ ...state, weight: event.target.value }))} />
+                                        </label>
+                                        <label className="text-sm sm:col-span-2">Item description (optional)
+                                            <textarea className="sf-input mt-1 block w-full" rows={2} maxLength={500} value={editState.description}
+                                                onChange={event => setEditState(state => ({ ...state, description: event.target.value }))} />
+                                        </label>
+                                    </div>
+                                </fieldset>
+                                <fieldset disabled={editBusy || !editEligible} className="border rounded-lg p-3">
+                                    <legend className="px-1 font-semibold">Scheduling</legend>
+                                    <div className="grid sm:grid-cols-2 gap-3">
+                                        <PriorityPicker label="Priority" value={editState.priority}
+                                            onChange={priority => setEditState(state => ({ ...state, priority }))} />
+                                        <label className="text-sm">Scheduled time (local)
+                                            <input className="sf-input mt-1 block w-full" type="datetime-local" value={editState.schedule}
+                                                onChange={event => setEditState(state => ({ ...state, schedule: event.target.value }))} />
+                                        </label>
+                                    </div>
+                                </fieldset>
+                                {(editDetails.dispatchMode ?? editTarget.dispatchMode) === "MANUAL" && <p className="sf-muted text-xs">
+                                    Saving clears any pending Assign when clear request. Select a robot again after editing.
+                                </p>}
+                            </>}
                         </div>
-                        <div className="p-6 space-y-5">
-                            <div className="grid grid-cols-2 gap-4">
-                                <ReadOnlyField label="Pickup Location" value={editTarget.pickup} />
-                                <label className="block text-sm">Package code *
-                                    <input className="sf-input mt-1 block w-full" required maxLength={80} value={editState.packageCode}
-                                        onChange={event => setEditState(state => ({ ...state, packageCode: event.target.value }))} />
-                                </label>
-                            </div>
-                            <InputField
-                                autoFocus
-                                label="Delivery Station ID"
-                                value={editState.delivery}
-                                onChange={(v) => setEditState((s) => ({ ...s, delivery: v }))}
-                                placeholder="Enter the database delivery station ID"
-                            />
-                            <PriorityPicker
-                                value={editState.priority}
-                                onChange={(p) => setEditState((s) => ({ ...s, priority: p }))}
-                                label="Priority Level ✎"
-                            />
-                        </div>
-                        <div
-                            className="flex gap-3 px-6 py-4"
-                            style={{ borderTop: "1px solid var(--border-subtle)" }}
-                        >
-                            <button
-                                type="button"
-                                onClick={() => setEditTarget(null)}
-                                className="flex-1 py-2.5 rounded-lg text-[13px] font-semibold transition-all hover:-translate-y-0.5 hover:shadow-md hover:brightness-110 active:scale-95 active:translate-y-0 duration-200"
-                                style={{
-                                    background: "var(--surface-3)",
-                                    color: "var(--text-muted)",
-                                    border: "1px solid var(--border-medium)",
-                                }}
-                            >
-                                Cancel
+                        <footer className="flex justify-end flex-wrap gap-2 px-5 py-3 border-t border-[var(--border-subtle)]">
+                            <button type="button" className="sf-button" disabled={editBusy} onClick={() => setEditTarget(null)}>Cancel</button>
+                            <button type="submit" className="sf-button sf-button-primary"
+                                disabled={editBusy || !editEligible || !editCatalog || !!editCatalogError}>
+                                {editBusy && editDetails ? "Saving…" : "Save changes"}
                             </button>
-                            <button
-                                type="submit"
-                                disabled={editBusy || !editDetails}
-                                className="flex-[2] py-2.5 rounded-lg text-[13px] font-bold transition-all hover:-translate-y-0.5 hover:shadow-lg hover:brightness-110 active:scale-95 active:translate-y-0 duration-200"
-                                style={{
-                                    background: "linear-gradient(135deg,#22d3ee,#3b82f6)",
-                                    color: "#ffffff",
-                                    boxShadow: "0 4px 16px rgba(34,211,238,0.3)",
-                                }}
-                            >
-                                ✓ Confirm Update
-                            </button>
-                        </div>
+                        </footer>
                     </form>
                 </ModalShell>
             )}

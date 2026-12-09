@@ -234,14 +234,45 @@ public sealed class AutoDispatchService(
                 if (routes != null && await TaskLocationPolicy.SynchronizeRouteAsync(db, taskId, routes, cancellationToken) != null) return false;
                 var reservations = routes != null ? await DispatchStationAvailability.Reservations(db, task, cancellationToken) : [];
                 var energy=new EnergyPlanningService(db,configuration,routes);
-                Robot? robot=null; TaskEnergyEstimate? energyEstimate=null;
-                foreach(var candidate in candidates) {
-                    if(configuration.GetValue<bool>("DemoRoute:Enabled") &&
-                        (routes==null || DispatchStationAvailability.BlockReason(routes, task, candidate.RobotCode, reservations) != null ||
-                         !routes.CanDispatchTask(taskId,candidate.RobotCode,out _,task.WarehouseId)))continue;
-                    var estimate=await energy.Estimate(task,candidate,cancellationToken);
-                    if(energy.Blocks(candidate,estimate)) { await energy.Alert(task,candidate,estimate,cancellationToken);continue; }
-                    robot=candidate;energyEstimate=estimate;break;
+                Robot? robot = null;
+                TaskEnergyEstimate? energyEstimate = null;
+                QrDemoRouteService.MissionView? scoredRoute = null;
+                var assignmentReason = "";
+                decimal? dispatchScore = null, candidateDistance = null;
+                var enabled = bool.TryParse(configuration["AutoDispatch:WeightedSelection:Enabled"], out var weighted) && weighted;
+                var validWeights = RobotSelectionScoring.TryWeights(configuration, out var fullWeights, out var fallbackWeights);
+                if (enabled && validWeights)
+                {
+                    var choice = await SelectWeighted(task, candidates, db, routes, reservations, energy,
+                        fullWeights, fallbackWeights, cancellationToken);
+                    if (choice != null)
+                    {
+                        robot = choice.Robot;
+                        energyEstimate = choice.Estimate;
+                        scoredRoute = choice.Score.HasValue ? choice.Route : null;
+                        dispatchScore = (decimal?)choice.Score;
+                        candidateDistance = (decimal?)choice.PickupMeters;
+                        assignmentReason = choice.Reason;
+                    }
+                }
+                else
+                {
+                    if (enabled) logger.LogWarning("Invalid AutoDispatch:WeightedSelection weights. Using legacy battery-first for task {TaskId}.", taskId);
+                    foreach (var candidate in candidates)
+                    {
+                        if (configuration.GetValue<bool>("DemoRoute:Enabled") &&
+                            (routes == null || DispatchStationAvailability.BlockReason(routes, task, candidate.RobotCode, reservations) != null ||
+                             !routes.CanDispatchTask(taskId, candidate.RobotCode, out _, task.WarehouseId))) continue;
+                        var estimate = await energy.Estimate(task, candidate, cancellationToken);
+                        if (energy.Blocks(candidate, estimate))
+                        {
+                            await energy.Alert(task, candidate, estimate, cancellationToken);
+                            continue;
+                        }
+                        robot = candidate;
+                        energyEstimate = estimate;
+                        break;
+                    }
                 }
 
                 if (robot is null)
@@ -275,11 +306,11 @@ public sealed class AutoDispatchService(
 
                     WorkloadAtAssignment = 0,
 
-                    AssignmentReason =
-                        $"Automatically assigned " +
-                        $"{task.TaskTrackingCode} to " +
-                        $"{robot.RobotCode} " +
-                        $"(highest eligible battery).",
+                    DispatchScore = dispatchScore,
+                    CandidateDistanceMeters = candidateDistance,
+                    AssignmentReason = assignmentReason.Length > 0 ? assignmentReason :
+                        $"Automatically assigned {task.TaskTrackingCode} to {robot.RobotCode} (highest eligible battery)." +
+                        (enabled ? " LEGACY_BATTERY_FIRST: invalid weights." : ""),
 
                     AssignedAt = now
                 };
@@ -419,7 +450,17 @@ public sealed class AutoDispatchService(
 
                 if (routes != null)
                 {
-                    try { payload = await MissionExecutionService.PrepareAsync(db, routes, assignment, cancellationToken); }
+                    try
+                    {
+                        if (scoredRoute != null && DispatchStationAvailability.BlockReason(routes, task, robot.RobotCode, reservations) != null)
+                            return false;
+                        payload = await MissionExecutionService.PrepareAsync(db, routes, assignment, cancellationToken);
+                        if (scoredRoute != null && !MatchesPreview(payload, scoredRoute))
+                        {
+                            logger.LogInformation("Task {TaskId}: route changed during AUTO scoring; waiting for the next dispatch pass.", taskId);
+                            return false;
+                        }
+                    }
                     catch (InvalidOperationException ex) when (!IsRetryablePostgresConflict(ex))
                     { logger.LogWarning("Task {TaskId} route/verification setup is not ready: {Reason}", taskId, ex.Message); return false; }
                 }
@@ -489,6 +530,97 @@ public sealed class AutoDispatchService(
         }
 
         return false;
+    }
+
+    private sealed record Selection(Robot Robot, TaskEnergyEstimate? Estimate,
+        QrDemoRouteService.MissionView? Route, double? Score, double? PickupMeters, string Reason);
+
+    private async Task<Selection?> SelectWeighted(TransportTask task, IReadOnlyList<Robot> robots, SmartFleetDbContext db,
+        QrDemoRouteService? routes, IReadOnlyDictionary<int, string> reservations, EnergyPlanningService energy,
+        RobotSelectionScoring.Weights full, RobotSelectionScoring.Weights fallback, CancellationToken ct)
+    {
+        if (robots.Count == 0) return null;
+        var ids = robots.Select(r => r.RobotId).ToArray();
+        var states = await db.RobotEnergyStates.AsNoTracking().Where(s => ids.Contains(s.RobotId))
+            .ToDictionaryAsync(s => s.RobotId, ct);
+        var snapshot = new Dictionary<int, (Robot Robot, TaskEnergyEstimate? Energy, QrDemoRouteService.MissionView? Route)>();
+        var candidates = new List<RobotSelectionScoring.Candidate>();
+        var revision = routes?.CurrentMapRevision;
+        var scale = configuration.GetValue("DemoRoute:MetersPerGridCell", 0.35);
+        var now = DateTime.UtcNow;
+        var staleSeconds = Math.Clamp(configuration.GetValue("Battery:StaleAfterSeconds", 45), 10, 3600);
+        foreach (var robot in robots)
+        {
+            QrDemoRouteService.MissionView? preview = null;
+            if (configuration.GetValue<bool>("DemoRoute:Enabled"))
+            {
+                if (routes == null || DispatchStationAvailability.BlockReason(routes, task, robot.RobotCode, reservations) != null)
+                {
+                    logger.LogDebug("AUTO task {TaskId} excludes {RobotCode}: station or route unavailable.", task.TaskId, robot.RobotCode);
+                    continue;
+                }
+                try { preview = routes.PreviewTask(task.TaskId, robot.RobotCode, task.WarehouseId); }
+                catch (InvalidOperationException ex)
+                {
+                    logger.LogDebug("AUTO task {TaskId} excludes {RobotCode}: {Reason}", task.TaskId, robot.RobotCode, ex.Message);
+                    continue;
+                }
+                if (preview.MapRevision != revision) return null;
+            }
+            var state = states.GetValueOrDefault(robot.RobotId);
+            var estimate = energy.EstimateWithState(task, robot, state, preview);
+            if (energy.Blocks(robot, estimate))
+            {
+                await energy.Alert(task, robot, estimate, ct);
+                logger.LogDebug("AUTO task {TaskId} excludes {RobotCode}: {EnergyDecision}", task.TaskId, robot.RobotCode, estimate?.Decision);
+                continue;
+            }
+            var freshBattery = EnergyPlanningService.BatteryFresh(robot, state, now, staleSeconds);
+            var trustedEstimate = estimate is { Calibrated: true, Decision: "SUFFICIENT", BatteryTelemetryFresh: true };
+            double? pickupMeters = null;
+            if (preview != null && double.IsFinite(scale) && scale is > 0 and <= 100)
+            {
+                var distance = 0d;
+                for (var i = 1; i <= preview.PickupWaypointIndex; i++)
+                {
+                    var from = preview.Waypoints[i - 1];
+                    var to = preview.Waypoints[i];
+                    distance += Math.Abs(to.Row - from.Row) + Math.Abs(to.Col - from.Col);
+                }
+                pickupMeters = distance * scale;
+            }
+            candidates.Add(new(robot.RobotId, freshBattery ? state!.BatteryPercent!.Value : robot.BatteryPercent!.Value,
+                pickupMeters, freshBattery, trustedEstimate ? estimate!.ArrivalBatteryPercent : null,
+                trustedEstimate ? estimate!.TotalSecondsMax : null, trustedEstimate ? estimate!.TimeBasis : null, robot.BatteryPercent));
+            snapshot.Add(robot.RobotId, (robot, estimate, preview));
+        }
+
+        var ranking = RobotSelectionScoring.Rank(candidates, full, fallback);
+        var ranked = ranking.Candidates;
+        foreach (var entry in ranked)
+            logger.LogDebug("AUTO task {TaskId} candidate {RobotId}: mode {Mode}, score {Score}, components distance={Distance}, battery={Battery}, time={Time}",
+                task.TaskId, entry.Candidate.RobotId, ranking.Mode, entry.Score, entry.DistanceScore, entry.BatteryScore, entry.TimeScore);
+        if (ranked.FirstOrDefault() is not { } selected) return null;
+        var winner = snapshot[selected.Candidate.RobotId];
+        var metrics = ranking.Mode switch
+        {
+            RobotSelectionScoring.Full => FormattableString.Invariant(
+                $"Pickup {selected.Candidate.PickupMeters:0.##} m; predicted remaining {selected.Candidate.PredictedBattery:0.##}%; ETA {selected.Candidate.EtaSeconds:0} {selected.Candidate.TimeBasis}; score {selected.Score:0.0000}."),
+            RobotSelectionScoring.Fallback => FormattableString.Invariant(
+                $"Pickup {selected.Candidate.PickupMeters:0.##} m; current battery {selected.Candidate.CurrentBattery:0.##}%; score {selected.Score:0.0000}."),
+            _ => "Selected by battery percentage then robot ID."
+        };
+        return new(winner.Robot, winner.Energy, winner.Route, selected.Score,
+            selected.Score.HasValue ? selected.Candidate.PickupMeters : null,
+            $"AUTO {ranking.Mode} selected {winner.Robot.RobotCode}. {ranking.Reason} {metrics}");
+    }
+
+    private static bool MatchesPreview(string payload, QrDemoRouteService.MissionView preview)
+    {
+        var route = JsonSerializer.Deserialize<QrDemoRouteService.MissionView>(payload, EnergyPlanningService.Json)!;
+        return route.MapRevision == preview.MapRevision && route.PickupWaypointIndex == preview.PickupWaypointIndex &&
+            route.Waypoints.Select(w => (w.ArucoId, w.Row, w.Col, w.TravelDirection, w.IsIntersection, w.Stage))
+                .SequenceEqual(preview.Waypoints.Select(w => (w.ArucoId, w.Row, w.Col, w.TravelDirection, w.IsIntersection, w.Stage)));
     }
 
     private static bool IsRetryablePostgresConflict(

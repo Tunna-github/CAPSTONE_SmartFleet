@@ -66,7 +66,7 @@ export interface IntersectionTraffic {
   blockedPendingPhysicalClearance: boolean;
   clearanceToken?: string | null;
   heldRobotCode?: string | null;
-  recovery?: { requestId: string; robotCode: string; taskId: number | null; reason: string } | null;
+  recovery?: { requestId: string; robotCode: string; taskId: number | null; assignmentId?: number | null; reason: string } | null;
   lastServedRobotId: number;
   history?: IntersectionPassage[];
   approachingCount: number;

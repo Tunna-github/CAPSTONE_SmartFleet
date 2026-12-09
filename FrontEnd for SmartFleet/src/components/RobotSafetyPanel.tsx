@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useAuth } from "../context/AuthContext";
 import { getInterventions, intervene, type InterventionRow } from "../api/modules/interventions";
+import RobotRecoveryDialog from "./RobotRecoveryDialog";
 import ChargingPanel from "./ChargingPanel";
 
 const stages: Record<string, { title: string; detail: string }> = {
@@ -13,6 +14,7 @@ const stages: Record<string, { title: string; detail: string }> = {
 
 export default function RobotSafetyPanel({ isCollapsed = false }: { isCollapsed?: boolean }) {
   const { role } = useAuth();
+  const [recovering, setRecovering] = useState<InterventionRow | null>(null);
   const [open, setOpen] = useState(false);
   const [rows, setRows] = useState<InterventionRow[]>([]);
   const [reason, setReason] = useState("");
@@ -33,6 +35,7 @@ export default function RobotSafetyPanel({ isCollapsed = false }: { isCollapsed?
     void refresh(); const timer = window.setInterval(() => void refresh(), 3000);
     const overflow = document.body.style.overflow; document.body.style.overflow = "hidden"; close.current?.focus();
     const key = (e: KeyboardEvent) => {
+      if (document.querySelector('dialog[open][aria-label^="Recovery for"]')) return;
       if (e.key === "Escape") setOpen(false);
       if (e.key !== "Tab") return;
       const controls = Array.from(panel.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), summary, select:not(:disabled), a[href]') ?? []).filter(el => el.getClientRects().length > 0);
@@ -92,6 +95,8 @@ export default function RobotSafetyPanel({ isCollapsed = false }: { isCollapsed?
               {!cancelled && <div className="safety-action"><div><strong>{row.manualChargingOnly ? "Cancel & await Maintenance" : "Cancel & return to charging"}</strong><p>{canDirect ? row.manualChargingOnly ? "Stop safely at a QR, then request Maintenance recovery; no automatic return." : "Finish the current empty leg at a safe QR, then reserve a charging bay." : "Unavailable while paused, loaded, offline or awaiting another intervention. Use Maintenance recovery."}</p></div><button className="sf-button sf-button-primary" disabled={busy || !!readError || !reason.trim() || !canDirect} onClick={() => void act(row, "cancel")}>{row.manualChargingOnly ? "Cancel task (manual recovery)" : "Cancel task & return"}</button></div>}
               {(!pending || paused) && state !== "CANCEL_REQUESTED" && <div className="safety-action"><div><strong>Ask Maintenance</strong><p>Use for a load, device fault or a cancelled robot without a safe QR.</p></div><button className="sf-button" disabled={busy || !!readError || !reason.trim()} onClick={() => void act(row, "request-cancel")}>Request Maintenance cancel</button></div>}
             </>}
+            {role === "maintenance" && <button className="sf-button mt-3" disabled={busy}
+              onClick={() => setRecovering(row)}>Open recovery · {row.robotCode}</button>}
             {role === "maintenance" && !pending && <div className="safety-maintenance"><h4>Physical recovery checklist</h4>
               {state === "NORMAL" && !cancelled && !recovered && <p className="sf-notice text-sm">
                 To end this task, ask a Warehouse Operator to open Robot safety and select <strong>Request Maintenance cancel</strong>.
@@ -102,7 +107,6 @@ export default function RobotSafetyPanel({ isCollapsed = false }: { isCollapsed?
               {!cancelled && !recovered && <label><input type="checkbox" checked={!!checked?.returned} onChange={e => confirm(row.assignmentId, "returned", e.target.checked)} /> I confirmed the load is back at this task's original pickup station.</label>}
               {state === "CANCEL_REQUESTED" && <button className="sf-button" disabled={!physical} onClick={() => void act(row, "force-cancel")}>Force cancel (keep Maintenance hold)</button>}
               {!row.manualChargingOnly && (cancelled && state === "CANCELLED_HOLD" || recovered) && <button className="sf-button sf-button-primary" disabled={!physical || !row.intervention?.commandAcknowledged} onClick={() => void act(row, "return-to-charge")}>Return empty robot to charging</button>}
-              {!cancelled && !recovered && (row.taskStatus === "FAILED" || row.missionStatus === "FAILED" || row.operationalStatus === "ERROR" || state === "CANCEL_REQUESTED") && <button className="sf-button" disabled={!physical || !checked?.returned} onClick={() => void act(row, "recover-requeue")}>Recover &amp; Requeue (wait 30s)</button>}
             </div>}
             {row.manualChargingOnly && <p className="sf-notice text-xs mt-3">Manual charging policy: Maintenance must account for the load and complete safety recovery before moving or charging a robot. Charging does not clear Pause or recovery locks.</p>}
             <details className="text-xs sf-muted mt-3"><summary>Technical details</summary><p className="break-all mt-2">{row.taskTrackingCode}</p><p>{row.taskStatus} · {row.missionStatus} · {state}</p></details>
@@ -117,5 +121,7 @@ export default function RobotSafetyPanel({ isCollapsed = false }: { isCollapsed?
       <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1" /><rect x="14" y="4" width="4" height="16" rx="1" /></svg>{!isCollapsed && <span>Robot safety / Pause</span>}
     </button>
     {drawer && createPortal(drawer, document.body)}
+    {open && recovering && <RobotRecoveryDialog robot={{ id: recovering.robotId, code: recovering.robotCode }}
+        onClose={() => setRecovering(null)} onChange={refresh} />}
   </>;
 }

@@ -26,4 +26,7 @@
     <!-- Historical SQL Server migrations are retained for reference only. -->
     <Compile Remove="Database/LegacySqlServerMigrations/**/*.cs" />
   </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="SmartFleetBE.Tests" />
+  </ItemGroup>
 </Project>

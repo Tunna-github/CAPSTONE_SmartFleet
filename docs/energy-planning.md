@@ -165,3 +165,68 @@ PostgreSQL tạm kiểm tra migration áp dụng hai lần, chặn giao tay/tự
 Trong Docker/PostgreSQL/MQTT/Webots riêng: R01 ở khoảng 21%, task cần khoảng 21,881% gồm reserve nên API trả 409, task vẫn QUEUED và Maintenance nhận một cảnh báo. Sau ACK sạc lên khoảng 80%, robot đủ điều kiện; giao task, quan sát xe ảo di chuyển khoảng 4 cm rồi Pause có ACK. Cùng task được giữ, dự báo không đặt giờ hoàn thành khi Pause. Không chờ robot hoàn thành cả tuyến và không chạy động cơ JetRacer thật.
 
 Chi tiết kết quả: [energy-validation-2026-11-29.json](energy-validation-2026-11-29.json). Dữ liệu Aiven và backend điều phối thực tế không bị dùng cho các test này.
+
+## Xếp hạng robot cho Auto Dispatch
+
+Auto Dispatch trước đây lấy robot có phần trăm pin hiện tại cao nhất trong số
+các robot vượt qua kiểm tra. Nếu pin bằng nhau, RobotId nhỏ hơn được chọn.
+Bộ lập lịch vẫn chọn task theo CRITICAL, PriorityLevel, ScheduledTime, CreatedAt,
+TaskId. Sau khi đã chọn một task và lọc robot theo các điều kiện hiện hành,
+bộ xếp hạng mới chọn một trong ba chế độ cho toàn bộ tập ứng viên.
+
+| Chế độ | Dữ liệu dùng để xếp hạng | Trọng số mặc định |
+| --- | --- | --- |
+| FULL_WEIGHTED | Tuyến tới pickup, pin dự kiến khi hoàn thành, ETA cùng cơ sở thời gian | 0,40 / 0,35 / 0,25 |
+| DISTANCE_BATTERY_FALLBACK | Tuyến tới pickup và mẫu pin hiện tại còn mới đúng nguồn | 0,60 / 0,40 |
+| LEGACY_BATTERY_FIRST | Pin hiện tại, sau đó RobotId | Không tính điểm |
+
+Khoảng cách dùng tổng chiều dài các đoạn trên tuyến khả thi từ QR mà camera
+đã xác nhận đến pickup, nhân với thang ô dùng trong lệnh tuyến
+(`DemoRoute:MetersPerGridCell`). Đây là khoảng cách trên bản đồ, có thể khác
+quãng đường đo thực. Energy Planning cung cấp pin dự kiến và ETA cận trên
+gồm di chuyển, rẽ, thời gian dự trù chờ giao lộ và hai bước bàn giao.
+ETA của Webots và xe thật chỉ được so sánh nếu cùng cơ sở thời gian.
+Xe thật chưa hiệu chuẩn chỉ có thể dùng fallback nếu chính sách cho phép
+điều phối, và mẫu pin thực còn mới. Kiểm tra năng lượng vẫn chạy cả khi
+tắt tính năng xếp hạng.
+
+Với giá trị nhỏ là tốt, điểm thành phần `s = (max − x) / (max − min)`.
+Với giá trị lớn là tốt, `s = (x − min) / (max − min)`.
+Min và max lấy từ các ứng viên đủ điều kiện của task đó. Khi max = min,
+cả nhóm nhận 0,5 cho thành phần đó. Điểm tổng
+`Σ(w × s) / Σ(w)`. Điểm bằng nhau được phân hạng theo pin hiện tại trên
+hồ sơ robot, rồi RobotId. Dữ liệu thiếu hoặc không thể so sánh khiến cả
+nhóm dùng chế độ dự phòng. Trọng số không hữu hạn, âm hoặc tổng bằng 0
+ghi cảnh báo và dùng cách xếp hạng cũ.
+
+| Trường hợp kiểm thử | Dữ liệu hoặc điều kiện | Kết quả |
+| --- | --- | --- |
+| Gần pickup với pin thấp hơn nhẹ | R01 2 m, pin dự kiến 85%, ETA 160 s; R02 0,8 m, 82%, 100 s | Legacy chọn R01 nếu pin hiện tại 90% so với 85%. Weighted chọn R02, 0,65 so với 0,35 |
+| Thiếu dự trữ | Pin 20%, dự trữ 20%, tuyến vẫn tiêu thụ năng lượng | Ứng viên bị loại trước khi xếp hạng và task giữ QUEUED nếu không có xe khác |
+| Tuyến/ETA | Ứng viên xa hơn nhưng có ETA tốt hơn và pin dự kiến cao hơn | Điểm 0,60 so với 0,40 trong kiểm thử điểm; ETA thực lấy từ Energy Planning, bao gồm dự trù giao lộ |
+| Xe thật thiếu calibration | Tuyến có thể so sánh và pin đo đủ mới | Fallback dùng pin hiện tại; cấu hình bắt buộc calibration vẫn loại xe |
+| Các chỉ số bằng nhau | Khoảng cách 0, dự báo pin và ETA bằng nhau | Điểm 0,50; pin hiện tại cao hơn thắng, sau đó RobotId thấp hơn |
+
+`TaskAssignments.DispatchScore`, `CandidateDistanceMeters` và
+`AssignmentReason` lưu điểm, đoạn tới pickup và lý do thực tế của lần chọn.
+Điểm chuẩn hóa có ý nghĩa trong cùng nhóm ứng viên. Khoảng cách và ETA
+tương quan, đặc biệt trên các tuyến có tốc độ gần nhau. Các trọng số này
+dùng cho đánh giá prototype, chưa có hiệu chuẩn thời gian thực nghiệm
+hoặc bằng chứng rằng chúng tối ưu cho mọi kho.
+
+Mặc định tắt. Trong môi trường thử nghiệm riêng, đặt
+`AUTO_DISPATCH_WEIGHTED_SELECTION=true` trong `.env` của Compose; đặt
+`false` để quay về chế độ cũ. Tùy chọn tinh chỉnh
+`AUTO_DISPATCH_DISTANCE_WEIGHT`, `AUTO_DISPATCH_BATTERY_WEIGHT`,
+`AUTO_DISPATCH_TIME_WEIGHT`, `AUTO_DISPATCH_FALLBACK_DISTANCE_WEIGHT`
+và `AUTO_DISPATCH_FALLBACK_BATTERY_WEIGHT`. Áp dụng bằng cách tạo lại
+service backend ở cửa sổ bảo trì. Chạy backend trực tiếp dùng cấu hình
+`AutoDispatch:WeightedSelection` trong appsettings hoặc các biến
+`AutoDispatch__WeightedSelection__...` tương ứng.
+
+Mã liên quan nằm trong `AutoDispatchService.cs`, `RobotSelectionScoring.cs`,
+`EnergyPlanningService.cs`, `appsettings.json` và `compose.yaml`. Bài kiểm thử
+chấm điểm và điều phối nằm trong `RobotSelectionScoringTests.cs` và
+`EnergyPlanningTests.cs`. Khi tuyến hoặc map đổi giữa chấm điểm và chuẩn bị
+mission, lần gán bị hủy và worker đánh giá ở lượt tiếp theo. Các điểm, nhiệm
+vụ và outbox chỉ được lưu cùng giao dịch gán thành công.

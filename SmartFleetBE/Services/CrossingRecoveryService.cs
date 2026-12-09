@@ -49,11 +49,13 @@ public sealed class CrossingRecoveryService(SmartFleetDbContext db, NavigationCo
             throw new ArgumentException("Confirm that the recovered robot is isolated off the route and the crossing and exits are empty.");
         if (navigation.GetIntersection(arucoId)?.Recovery is not { } recovery || recovery.RequestId != request.RequestId)
             throw new InvalidOperationException("Crossing recovery changed. Refresh and inspect again.");
-        if (recovery.AssignmentId.HasValue && !request.LoadReturnedToPickup)
-            throw new ArgumentException("Confirm the load was returned to pickup or that there was no load.");
-
         var robotId = await ResolveRobotId(recovery.RobotCode, ct);
         var assignment = await ReadAssignment(robotId, ct);
+        if (recovery.AssignmentId is long expected && !request.LoadReturnedToPickup &&
+            (assignment != null || !await db.TaskAssignments.AnyAsync(a => a.AssignmentId == expected &&
+                a.RobotId == robotId && a.AssignmentStatus == "FAILED" && a.EndedAt != null &&
+                a.ReassignmentReason != null, ct)))
+            throw new ArgumentException("Confirm the load was returned to pickup or that there was no load.");
         if (assignment != null)
         {
             if (assignment.AssignmentId != recovery.AssignmentId)
@@ -66,7 +68,10 @@ public sealed class CrossingRecoveryService(SmartFleetDbContext db, NavigationCo
         {
             if (await ReadAssignment(robotId, ct) != null)
                 throw new InvalidOperationException("The recovered robot still has an active assignment.");
-            if (await db.ChargingJobs.AnyAsync(j => j.RobotId == robotId && j.State != "COMPLETED", ct))
+            // An interrupted departure has no active assignment here. Keep its berth reserved
+            // while allowing camera localization outside the crossing for the separate berth release.
+            if (await db.ChargingJobs.AnyAsync(j => j.RobotId == robotId && j.State != "COMPLETED" &&
+                j.State != "DEPARTING", ct))
                 throw new InvalidOperationException("Finish Maintenance recovery of the robot's charging job before reopening the crossing.");
             var robot = await db.Robots.SingleAsync(r => r.RobotId == robotId, ct);
             if (robot.OperationalStatus != "MAINTENANCE")
@@ -84,7 +89,8 @@ public sealed class CrossingRecoveryService(SmartFleetDbContext db, NavigationCo
         }
         routes.RequireFreshLocalization(recovery.RobotCode);
         var result = navigation.CompleteRecovery(arucoId, request.RequestId);
-        if (!result.Success) throw new InvalidOperationException(result.Error);
+        if (!result.Success)
+            throw new InvalidOperationException($"Crossing clearance did not complete. Task recovery already recorded, if applicable. {result.Error}");
         logger.LogInformation("Maintenance user {UserId} confirmed {RobotCode} recovered from QR{ArucoId}. Reason: {Reason}",
             maintenanceId, recovery.RobotCode, arucoId, reason);
         return await PublishAsync(result, ct)

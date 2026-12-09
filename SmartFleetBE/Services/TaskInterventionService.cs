@@ -36,20 +36,34 @@ public sealed class TaskInterventionService(SmartFleetDbContext db,
             a.AssignmentId == assignmentId && a.TaskId == taskId && a.EndedAt != null &&
             a.Mission != null && a.Mission.MissionId == missionId &&
             a.Robot.RobotCode == robotCode && a.Robot.RobotType == "PHYSICAL" &&
-            a.Robot.IsActive && a.Robot.OperationalStatus == "AVAILABLE" &&
+            a.Robot.IsActive && (a.Robot.OperationalStatus == "AVAILABLE" || a.Robot.OperationalStatus == "MAINTENANCE") &&
             !db.TaskAssignments.Any(other => other.RobotId == a.RobotId && other.AssignmentStatus == "ACTIVE"))
-            .Select(a => new { a.AssignmentStatus, a.Mission!.MissionStatus, a.EndedAt }).SingleOrDefaultAsync(ct);
+            .Select(a => new { a.AssignmentStatus, a.Mission!.MissionStatus, a.EndedAt, a.RobotId }).SingleOrDefaultAsync(ct);
         var action = (assignment?.AssignmentStatus, assignment?.MissionStatus) switch
         {
             ("CANCELLED", "ABORTED") => "force-cancel",
             ("FAILED", "FAILED") => "recover-requeue",
             _ => null
         };
-        if (action == null) return false;
+        if (action == null || !await HasConfirmedPhysicalRecoveryAsync(taskId, assignmentId,
+            assignment!.EndedAt!.Value, action, ct)) return false;
 
+        if (await db.ChargingJobs.AnyAsync(j => j.RobotId == assignment.RobotId && j.State != "COMPLETED" &&
+            j.State != "DEPARTING", ct)) return false;
+
+        // Releasing the stopped journal lets the controller report READY from IDLE.
+        // Maintenance status continues to exclude the robot from all dispatch paths.
+        return navigation == null ? !configuration.GetValue<bool>("Navigation:Enabled") :
+            !navigation.GetIntersections().Any(i => i.Recovery?.RobotCode == robotCode ||
+                i.HeldRobotCode == robotCode || i.ActiveRobotCode == robotCode);
+    }
+
+    internal async Task<bool> HasConfirmedPhysicalRecoveryAsync(long taskId, long assignmentId, DateTime endedAt,
+        string action, CancellationToken ct)
+    {
         var audits = await db.SystemAuditLogs.AsNoTracking().Where(a =>
             a.ActionCategory == "TASK_SAFETY" && a.EntityType == "TransportTask" && a.EntityId == taskId.ToString() &&
-            (a.ActionName == action && a.CreatedAt == assignment!.EndedAt || a.ActionName == "CONTROL_STOPPED"))
+            (a.ActionName == action && a.CreatedAt == endedAt || a.ActionName == "CONTROL_STOPPED"))
             .Select(a => new { a.ActionName, a.CreatedAt, a.Description }).ToListAsync(ct);
         var acknowledgements = new List<(DateTime At, string? CommandId)>();
         var confirmed = false;
@@ -68,7 +82,6 @@ public sealed class TaskInterventionService(SmartFleetDbContext db,
         if (!confirmed || acknowledgements.Count == 0) return false;
 
         // Legacy audits and assignment timestamps were stored at millisecond precision; outbox timestamps were not.
-        var endedAt = assignment!.EndedAt!.Value;
         var earliest = endedAt.AddMilliseconds(-1);
         var latest = endedAt.AddMilliseconds(1);
         var stops = await db.RobotCommandOutbox.AsNoTracking().Where(o => o.AssignmentId == assignmentId &&
@@ -83,9 +96,6 @@ public sealed class TaskInterventionService(SmartFleetDbContext db,
                 Math.Abs((ack.At - stop.DeliveredAt!.Value).TotalMilliseconds) <= 0.5);
         })) return false;
 
-        if (configuration.GetValue<bool>("Navigation:Enabled") && (navigation == null ||
-            navigation.GetIntersections().Any(i => i.Recovery?.RobotCode == robotCode ||
-                i.HeldRobotCode == robotCode || i.ActiveRobotCode == robotCode && i.ActiveRobotEntered))) return false;
         return true;
 
         static bool IsConfirmed(JsonElement data, string name) =>

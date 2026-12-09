@@ -60,6 +60,7 @@ interface TransportTaskApiModel {
 }
 
 export interface TransportTaskDetails {
+    dispatchMode?: DispatchMode;
     taskId?: number | string;
     taskTrackingCode?: string;
     warehouseId?: number;

@@ -71,12 +71,33 @@ public sealed class RobotsController : ControllerBase
         return Ok(result);
     }
 
+    [HttpGet("{robotId:int}/recovery"), Authorize(Roles = AppRoles.MaintenanceTechnician)]
+    public async Task<IActionResult> Recovery(int robotId, [FromServices] RobotRecoveryService recovery, CancellationToken ct)
+    {
+        try { return Ok(await recovery.ReadAsync(robotId, ct)); }
+        catch (KeyNotFoundException ex) { return NotFound(new { message = ex.Message }); }
+    }
+
+    [HttpPost("{robotId:int}/recovery"), Authorize(Roles = AppRoles.MaintenanceTechnician)]
+    public async Task<IActionResult> CompleteRecovery(int robotId, RecoverRobotRequest request,
+        [FromServices] RobotRecoveryService recovery, CancellationToken ct)
+    {
+        if (!TryGetUserId(out var userId)) return Unauthorized();
+        try { return Ok(new { message = await recovery.CompleteAsync(robotId, request, userId, ct) }); }
+        catch (KeyNotFoundException ex) { return NotFound(new { message = ex.Message }); }
+        catch (ArgumentException ex) { return BadRequest(new { message = ex.Message }); }
+        catch (InvalidOperationException ex) { return Conflict(new { message = ex.Message }); }
+        catch (Exception ex) when (IsDbConflict(ex))
+        { return Conflict(new { message = "Robot state changed. Refresh to see which recovery steps are still required." }); }
+    }
+
     // PATCH /api/v1/robots/{robotId}/operational-status
     [HttpPatch("{robotId:int}/operational-status")]
     [Authorize(Roles = AppRoles.AdminOrMaintenanceTechnician)]
     public async Task<IActionResult> ChangeOperationalStatus(
         int robotId,
         [FromBody] ChangeRobotStatusRequest request,
+        [FromServices] RobotRecoveryService recovery,
         CancellationToken ct)
     {
         if (!TryGetUserId(out int userId))
@@ -117,6 +138,12 @@ public sealed class RobotsController : ControllerBase
                 {
                     message = "Inactive robot cannot be released."
                 });
+
+            if (target == "AVAILABLE")
+            {
+                var blockers = await recovery.ReturnBlockers(robot, ct);
+                if (blockers.Count > 0) return Conflict(new { message = string.Join(" ", blockers), blockers });
+            }
 
             if (robot.OperationalStatus == target)
                 return Ok(new
@@ -215,40 +242,6 @@ public sealed class RobotsController : ControllerBase
             // ---------------------------------------------
             if (target == "AVAILABLE")
             {
-                if (robot.ConnectionStatus != "ONLINE" || !RobotPresencePolicy.IsFresh(robot, now, _configuration))
-                {
-                    return Conflict(new
-                    {
-                        message =
-                            "Robot must be ONLINE with fresh heartbeat/telemetry before becoming AVAILABLE."
-                    });
-                }
-
-                if (robot.BatteryPercent is null ||
-                    robot.BatteryPercent < 20m)
-                {
-                    return Conflict(new
-                    {
-                        message =
-                            "Robot must have at least 20% battery."
-                    });
-                }
-
-                bool unresolvedIncident =
-                    await _db.RobotIncidents.AnyAsync(
-                        i => i.RobotId == robotId &&
-                             !i.IsResolved, ct);
-
-                if (unresolvedIncident)
-                {
-                    return Conflict(new
-                    {
-                        message =
-                            "Resolve all open incidents before " +
-                            "returning the robot to AVAILABLE."
-                    });
-                }
-
                 var maintenanceRecords =
                     await _db.RobotMaintenanceRecords
                         .Where(m => m.RobotId == robotId &&
@@ -292,6 +285,11 @@ public sealed class RobotsController : ControllerBase
                 });
 
             await _db.SaveChangesAsync(ct);
+            if (target == "AVAILABLE")
+            {
+                var blockers = recovery.NavigationBlockers(robot);
+                if (blockers.Count > 0) return Conflict(new { message = string.Join(" ", blockers), blockers });
+            }
             await tx.CommitAsync(ct);
 
             return Ok(new

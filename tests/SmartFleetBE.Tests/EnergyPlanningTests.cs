@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using SmartFleetBE.Controllers;
 using SmartFleetBE.DTOs;
 using SmartFleetBE.Model;
@@ -136,7 +137,8 @@ public sealed class EnergyPlanningTests
     [Fact]
     public async Task InsufficientAutoAssignmentLeavesQueuedAndCreatesNoOutboxCommand()
     {
-        using var f=new Fixture(20);f.F.Db.TransportTasks.Single().DispatchMode="AUTO";await f.F.Db.SaveChangesAsync();
+        using var f=new Fixture(20);f.F.Config["AutoDispatch:WeightedSelection:Enabled"]="true";
+        f.F.Db.TransportTasks.Single().DispatchMode="AUTO";await f.F.Db.SaveChangesAsync();
         var services=new Microsoft.Extensions.DependencyInjection.ServiceCollection();
         Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions.AddScoped(services,_=>f.F.OpenDb());
         Microsoft.Extensions.DependencyInjection.ServiceCollectionServiceExtensions.AddSingleton(services,f.F.Routes);
@@ -147,6 +149,128 @@ public sealed class EnergyPlanningTests
         using var db=f.F.OpenDb();Assert.Empty(db.RobotCommandOutbox);Assert.Equal("QUEUED",db.TransportTasks.Single().TaskStatus);
         Assert.Single(db.RobotIncidents.Where(i=>i.IncidentType=="TASK_ENERGY_INSUFFICIENT"));
     }
+    private sealed class ChangeBeforeMission(Action change) : SaveChangesInterceptor
+    {
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData,
+            InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            change();
+            return ValueTask.FromResult(result);
+        }
+    }
+
+    [Theory]
+    [InlineData("FULL_WEIGHTED", false, true, "")]
+    [InlineData("DISTANCE_BATTERY_FALLBACK", false, false, "")]
+    [InlineData("LEGACY_BATTERY_FIRST", false, true, "DISABLED")]
+    [InlineData("FULL_WEIGHTED", true, false, "UNCALIBRATED")]
+    [InlineData("FULL_WEIGHTED", false, true, "OFFLINE")]
+    [InlineData("FULL_WEIGHTED", false, true, "PAYLOAD")]
+    [InlineData("FULL_WEIGHTED", false, true, "MAINTENANCE")]
+    [InlineData("FULL_WEIGHTED", false, true, "NO_ROUTE")]
+    [InlineData("FULL_WEIGHTED", false, true, "NO_LOCALIZATION")]
+    [InlineData("FULL_WEIGHTED", false, true, "STALE")]
+    [InlineData("FULL_WEIGHTED", false, true, "INCIDENT")]
+    [InlineData("FULL_WEIGHTED", false, true, "RACE")]
+    [InlineData("FULL_WEIGHTED", false, true, "ROUTE_CHANGE")]
+    public async Task AutoRankingUsesFeasibleRobotsAndKeepsTransactionalMission(string mode, bool strict, bool calibrated, string fault)
+    {
+        using var f = new Fixture(90);
+        f.F.Config["AutoDispatch:WeightedSelection:Enabled"] = (fault != "DISABLED").ToString();
+        f.F.Config["EnergyPlanning:RequirePhysicalCalibration"] = strict.ToString();
+        var far = f.F.Db.Robots.Single();
+        f.F.Db.TransportTasks.Single().DispatchMode = "AUTO";
+        var now = DateTime.UtcNow;
+        var map = f.F.Nav.GetMap();
+        map.Cells = Enumerable.Range(0, 18).Select(_ => Enumerable.Range(0, 28).Select(_ => new SmartFleetBE.Navigation.WarehouseMapCell { Type = "floor" }).ToList()).ToList();
+        foreach (var (id, row, col) in new[] { (0, 5, 2), (1, 5, 6), (2, 5, 8), (3, 6, 6), (4, 7, 6) })
+            map.Cells[row][col] = new() { Type = "qr", Label = $"QR{id}", ArucoId = id, MarkerYawDeg = 0, MarkerSizeM = .04 };
+        map.Links = [["QR0", "QR1"], ["QR1", "QR2"], ["QR3", "QR1"], ["QR4", "QR3"]];
+        Assert.True(f.F.Nav.ReplaceMap(map).Success);
+        var revision = f.F.Routes.CurrentMapRevision;
+        bool Ready(string code, int marker) => f.F.Routes.ReceiveProgress(code, new()
+        {
+            Event = "READY", ArucoId = marker, MapRevision = revision, HeadingDeg = 0, RobotStopped = true,
+            LocalizationSource = "ARUCO_IMU", ReprojectionErrorPx = .1, StableFrames = 5
+        }).Accepted;
+        Assert.True(Ready(far.RobotCode, 0));
+        var near = new Robot
+        {
+            RobotId = 2, WarehouseId = 1, RobotCode = "NEAR", RobotType = "PHYSICAL", Model = "Test",
+            ControlSoftware = "Test", MqttClientIdentifier = "test-near", IsActive = true,
+            OperationalStatus = fault == "MAINTENANCE" ? "MAINTENANCE" : "AVAILABLE",
+            ConnectionStatus = fault == "OFFLINE" ? "OFFLINE" : "ONLINE",
+            BatteryPercent = 85, MaxPayloadWeightKg = fault == "PAYLOAD" ? .5m : 10m,
+            LastHeartbeatTime = now, LastTelemetryTime = now, CreatedAt = now
+        };
+        f.F.Db.Robots.Add(near);
+        if (fault == "INCIDENT") f.F.Db.RobotIncidents.Add(new() { RobotId = 2, IncidentType = "OTHER",
+            Severity = "ERROR", Description = "Unresolved test incident", CreatedAt = now });
+        if (fault is "RACE" or "ROUTE_CHANGE") far.ConnectionStatus = "OFFLINE";
+        if (fault == "NO_ROUTE")
+        {
+            Assert.True(Ready(near.RobotCode, 4));
+            f.F.Nav.RecordCameraCheckpoint("FIXTURE-OBSTRUCTION", 3);
+            Assert.False(f.F.Routes.CanDispatchTask(1, near.RobotCode, out var reason, 1));
+            Assert.Contains("No free QR route", reason);
+        }
+        else if (fault != "NO_LOCALIZATION") Assert.True(Ready(near.RobotCode, 3));
+        var farState = f.F.Db.RobotEnergyStates.Single();
+        var nearState = State(85, "MEASURED");
+        nearState.RobotId = 2;
+        if (fault == "STALE") nearState.BatteryObservedAt = now.AddMinutes(-5);
+        string Profile(Robot robot, bool enabled) => JsonSerializer.Serialize(
+            EnergyPlanningService.DefaultProfile(robot, revision) with { Calibrated = enabled, PercentPerMeter = enabled ? .35 : null },
+            EnergyPlanningService.Json);
+        farState.ProfileJson = Profile(far, calibrated || strict);
+        nearState.ProfileJson = Profile(near, calibrated);
+        f.F.Db.RobotEnergyStates.Add(nearState);
+        if (fault == "RACE" && f.F.Db.Database.IsNpgsql())
+            f.F.Db.TransportTasks.Add(new() { TaskId = 2, TaskTrackingCode = "T2", WarehouseId = 1,
+                PickupStationId = 1, DeliveryStationId = 2, CreatedBy = 1, PackageCode = "BOX-2", PriorityLevel = 2,
+                PayloadWeightKg = 1, TaskStatus = "QUEUED", DispatchMode = "AUTO", CreatedAt = now });
+        // Ensure generated IDs follow the fixture's explicit PostgreSQL seed keys.
+        if (f.F.Db.Database.IsNpgsql())
+            foreach (var sql in new[] { """SELECT setval(pg_get_serial_sequence('"TaskAssignments"', 'AssignmentID'), 1)""",
+                """SELECT setval(pg_get_serial_sequence('"Missions"', 'MissionID'), 1)""" })
+                await f.F.Db.Database.ExecuteSqlRawAsync(sql);
+        await f.F.Db.SaveChangesAsync();
+
+        if (fault == "RACE" && !f.F.Db.Database.IsNpgsql()) return; // InMemory has no database transaction isolation.
+        var interceptor = fault == "ROUTE_CHANGE" ? new ChangeBeforeMission(() => Assert.True(Ready(near.RobotCode, 4))) : null;
+        using var provider = new ServiceCollection().AddScoped(_ => f.F.OpenDb(interceptor)).AddSingleton(f.F.Routes).BuildServiceProvider();
+        var scopes = provider.GetRequiredService<IServiceScopeFactory>();
+        var auto = new AutoDispatchService(scopes, f.F.Config, new FleetRealtimePublisher(null!, scopes), NullLogger<AutoDispatchService>.Instance);
+        if (fault == "RACE")
+            Assert.Single(await Task.WhenAll(auto.TryAssignAsync(1), auto.TryAssignAsync(2)), ok => ok);
+        else
+            Assert.Equal(fault != "ROUTE_CHANGE", await auto.TryAssignAsync(1));
+        using var db = f.F.OpenDb();
+        if (fault == "ROUTE_CHANGE")
+        {
+            Assert.Empty(db.RobotCommandOutbox);
+            Assert.Empty(db.TaskAssignments.Where(a => a.AssignmentStatus == "ACTIVE"));
+            Assert.Equal("QUEUED", db.TransportTasks.Single().TaskStatus);
+            return;
+        }
+        var selected = db.TaskAssignments.Single(a => a.AssignmentStatus == "ACTIVE");
+        Assert.Equal(fault.Length == 0 || fault == "RACE" ? 2 : 1, selected.RobotId);
+        if (fault == "DISABLED")
+        {
+            Assert.Null(selected.DispatchScore);
+            Assert.Contains("highest eligible battery", selected.AssignmentReason);
+        }
+        else
+        {
+            Assert.Contains(mode, selected.AssignmentReason);
+            Assert.NotNull(selected.DispatchScore);
+            Assert.NotNull(selected.CandidateDistanceMeters);
+        }
+        Assert.Single(db.RobotCommandOutbox);
+        Assert.Single(db.MissionEnergyEstimates);
+        Assert.Single(db.TransportTasks.Where(t => t.TaskStatus == "ASSIGNED"));
+    }
+
     [Fact]
     public async Task PhysicalRechargeEndpointCannotWriteBatteryOrCreateARequest()
     {

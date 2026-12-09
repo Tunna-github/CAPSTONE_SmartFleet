@@ -312,15 +312,16 @@ public sealed class NavigationCoordinator
         }
     }
 
+    public IReadOnlyList<CorridorHold> GetCorridorHolds()
+    {
+        lock (_gate) return _stored.RobotOccupancies.Where(p => p.Value.NextArUcoId.HasValue)
+            .Select(p => new CorridorHold(p.Key, p.Value.CurrentArUcoId, p.Value.NextArUcoId!.Value))
+            .OrderBy(p => p.RobotCode).ToArray();
+    }
+
     public object GetTrafficSnapshot()
     {
-        lock (_gate)
-        {
-            var corridors = _stored.RobotOccupancies.Where(p => p.Value.NextArUcoId.HasValue)
-                .Select(p => new CorridorHold(p.Key, p.Value.CurrentArUcoId, p.Value.NextArUcoId!.Value))
-                .OrderBy(p => p.RobotCode).ToArray();
-            return new { MapRevision = _stored.Map!.Revision, Corridors = corridors, Intersections = GetIntersections() };
-        }
+        lock (_gate) return new { MapRevision = _stored.Map!.Revision, Corridors = GetCorridorHolds(), Intersections = GetIntersections() };
     }
 
     public MotionPermission? GetMotionPermission(string code, DateTime now)
@@ -646,12 +647,16 @@ public sealed class NavigationCoordinator
                 return NavigationOperation.Fail("Crossing recovery changed. Refresh traffic and inspect it again.", true);
 
             var robot = _robots.GetValueOrDefault(recovery.RobotCode) ?? new RobotState { RobotId = 0, RobotCode = recovery.RobotCode };
+            var oldRobot = (robot.IntersectionId, robot.CurrentArUcoId, robot.NextArUcoId, robot.RequiresFreshRouteReport);
+            var oldOwner = (traffic.ActiveRobotCode, traffic.ActiveRobotEntered, traffic.RetainedRobotCode, traffic.Blocked, traffic.ClearanceId);
+            var oldLocks = _stored.IntersectionLocks;
+            var alreadyRemoved = _stored.RobotsRemovedFromTrack.Contains(recovery.RobotCode);
             robot.IntersectionId = null;
             robot.CurrentArUcoId = null;
             robot.NextArUcoId = null;
             robot.RequiresFreshRouteReport = true;
-            traffic.Waiting.Remove(recovery.RobotCode);
-            _stored.RobotOccupancies.Remove(recovery.RobotCode);
+            var wasWaiting = traffic.Waiting.Remove(recovery.RobotCode, out var queueId);
+            _stored.RobotOccupancies.Remove(recovery.RobotCode, out var occupancy);
             _stored.RobotsRemovedFromTrack.Add(recovery.RobotCode);
             traffic.ActiveRobotCode = null;
             traffic.ActiveRobotEntered = false;
@@ -659,7 +664,19 @@ public sealed class NavigationCoordinator
             traffic.Blocked = false;
             traffic.Recovery = null;
             traffic.ClearanceId = Guid.NewGuid();
-            SaveLocked();
+            try { SaveLocked(); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                (robot.IntersectionId, robot.CurrentArUcoId, robot.NextArUcoId, robot.RequiresFreshRouteReport) = oldRobot;
+                (traffic.ActiveRobotCode, traffic.ActiveRobotEntered, traffic.RetainedRobotCode, traffic.Blocked, traffic.ClearanceId) = oldOwner;
+                traffic.Recovery = recovery;
+                if (wasWaiting) traffic.Waiting.Add(recovery.RobotCode, queueId);
+                if (occupancy != null) _stored.RobotOccupancies.Add(recovery.RobotCode, occupancy);
+                if (!alreadyRemoved) _stored.RobotsRemovedFromTrack.Remove(recovery.RobotCode);
+                _stored.IntersectionLocks = oldLocks;
+                _logger.LogError(ex, "Could not save crossing recovery for QR{ArucoId}; the hold remains active.", arucoId);
+                return NavigationOperation.Fail("Crossing clearance could not be saved. The crossing is still held. Retry clearance.", unavailable: true);
+            }
 
             PruneStaleApproachesLocked(DateTime.UtcNow);
             var directives = new List<NavigationDirective> { StopDirective(robot, "CROSSING_RECOVERY_COMPLETED") };

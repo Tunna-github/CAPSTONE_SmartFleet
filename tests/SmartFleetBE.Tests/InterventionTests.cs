@@ -254,8 +254,7 @@ public sealed class InterventionTests
             AssignmentId = 1, MissionId = 1, CommandId = control.CommandId };
         Assert.Equal(MissionEventResult.Applied, await service.HandleEvent("R1", stopped, default));
         await service.Act(1, action, new("Inspected and unloaded", true, true, true, 1), 43, default);
-        db.Robots.Single().OperationalStatus = "AVAILABLE";
-        await db.SaveChangesAsync();
+        Assert.Equal("MAINTENANCE", db.Robots.Single().OperationalStatus);
         Assert.False(await service.CanReleasePhysicalJournalAsync("R1", 1, 1, 1, default));
 
         stopped.CommandId = control.CommandId;
@@ -274,6 +273,7 @@ public sealed class InterventionTests
         Assert.False(await service.CanReleasePhysicalJournalAsync("R2", 1, 1, 1, default));
         Assert.False(await service.CanReleasePhysicalJournalAsync("R1", 1, 1, 2, default));
         Assert.True(await service.CanReleasePhysicalJournalAsync("R1", 1, 1, 1, default));
+        Assert.Equal("MAINTENANCE", db.Robots.Single().OperationalStatus);
 
         db.TaskAssignments.Add(new TaskAssignment { AssignmentId = 2, TaskId = 1,
             RobotId = 1, AssignmentStatus = "ACTIVE" });

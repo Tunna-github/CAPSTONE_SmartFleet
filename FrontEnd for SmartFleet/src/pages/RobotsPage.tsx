@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAuth } from "../context/AuthContext";
 import AdminFleetStatus, { statusChangeBlock, type EditableStatus } from "../components/AdminFleetStatus";
+import RobotRecoveryDialog from "../components/RobotRecoveryDialog";
 import EnergyPlanningPanel from "../components/EnergyPlanningPanel";
 import { useFleetRealtime, type RobotBatteryUpdated, type RobotUpdated, type RobotLidarUpdated } from "../hooks/useFleetRealtime";
 import {
@@ -39,6 +40,7 @@ export function RobotsPage() {
     const { role } = useAuth();
     const canManage = role === "maintenance" || role === "admin";
 
+    const [recovering, setRecovering] = useState<RobotInfo | null>(null);
     const [robots, setRobots] = useState<RobotInfo[]>([]);
     const [lidarByRobot, setLidarByRobot] = useState<Record<number, RobotLidarUpdated>>({});
     const [nowMs, setNowMs] = useState(Date.now());
@@ -209,6 +211,8 @@ export function RobotsPage() {
             className="flex flex-col h-full overflow-hidden transition-colors"
             style={{ background: "var(--background)", color: "var(--text-primary)" }}
         >
+            {recovering && <RobotRecoveryDialog robot={{ id: recovering.robotId, code: recovering.robotCode }}
+                onClose={() => setRecovering(null)} onChange={loadRobots} />}
             {/* Header Area */}
             <div className="shrink-0 px-6 py-5" style={{ borderBottom: "1px solid var(--border-subtle)", background: "var(--surface-1)" }}>
                 <div className="flex items-center justify-between gap-4">
@@ -333,6 +337,8 @@ export function RobotsPage() {
                                     {/* Action Controls */}
                                     {canManage && (
                                         <div className="space-y-3">
+                                            {role === "maintenance" && <button type="button" className="sf-button self-start"
+                                                onClick={() => setRecovering(robot)}>Open recovery · {robot.robotCode}</button>}
                                             <h3 className="text-[11px] font-mono font-bold tracking-wider" style={{ color: "var(--text-faint)" }}>OPERATIONAL CONTROLS</h3>
                                             <div className="flex gap-3">
                                                 <select

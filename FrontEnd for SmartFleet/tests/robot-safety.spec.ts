@@ -30,10 +30,19 @@ test("Operator stops a crossing and Maintenance reopens it for the waiting missi
         approachingRobots: [{ robotCode: "R03", currentArUcoId: 0, nextArUcoId: 1,
           phase: reopened ? "GRANTED" : "WAITING", lastReportedAtUtc: new Date().toISOString() }],
       }] });
-      if (path.endsWith("/recovery/complete")) {
+      if (path === "/api/v1/robots") return route.fulfill({ json: [{ robotId: 6, robotCode: "R06" }] });
+      if (path === "/api/v1/robots/6/recovery" && req.method() === "GET") return route.fulfill({ json: {
+        robotId: 6, robotCode: "R06", mapRevision: 6, operationalStatus: reopened ? "MAINTENANCE" : "ERROR",
+        connectionStatus: "ONLINE", assignment: { assignmentId: 35, taskTrackingCode: "T035",
+          taskStatus: reopened ? "QUEUED" : "FAILED", assignmentStatus: reopened ? "FAILED" : "ACTIVE" },
+        crossings: reopened ? [] : [{ intersectionArUcoId: 1, activeRobotEntered: true, recovery }],
+        blockers: reopened ? ["Waiting for fresh camera localization."] : ["QR1 still holds the crossing reservation."],
+        corridors: [], incidents: [], charging: [], berths: [], taskRecoveryCompleted: reopened, canRecoverTask: !reopened,
+      } });
+      if (path === "/api/v1/robots/6/recovery") {
         expect(role).toBe("Maintenance Technician");
-        expect(req.postDataJSON()).toMatchObject({ requestId, robotIsolatedOffRoute: true,
-          crossingAndExitsClear: true, loadReturnedToPickup: true });
+        expect(req.postDataJSON()).toMatchObject({ crossingRequestId: requestId, robotStoppedAndIsolated: true,
+          crossingArucoId: 1, crossingAndExitsClear: true, loadReturnedToPickup: true });
         writes.push("complete");
         recovery = null;
         reopened = true;
@@ -63,14 +72,18 @@ test("Operator stops a crossing and Maintenance reopens it for the waiting missi
     await expect(operator.getByRole("button", { name: "Complete recovery" })).toHaveCount(0);
 
     await setup(maintenance, "Maintenance Technician");
-    await maintenance.getByRole("button", { name: "Complete recovery" }).click();
-    const reopen = maintenance.getByRole("button", { name: "Confirm recovery & reopen" });
+    await maintenance.getByRole("button", { name: "Open recovery · R06" }).click();
+    const reopen = maintenance.getByRole("button", { name: "Complete recovery" });
     await maintenance.getByLabel("Recovery notes").fill("Removed R06 and inspected the crossing.");
     await maintenance.getByLabel(/I isolated the faulty robot/).check();
     await maintenance.getByLabel(/I checked that the crossing/).check();
+    await maintenance.getByLabel(/I confirmed the load is removed/).check();
     await expect(reopen).toBeDisabled();
     await maintenance.getByLabel(/I returned the load/).check();
     await reopen.click();
+    await expect(maintenance.getByRole("dialog", { name: "Recovery for R06" }).getByRole("status")).toContainText("Crossing reopened.");
+    await expect(maintenance.getByRole("button", { name: "Return to service" })).toBeDisabled();
+    await maintenance.getByRole("button", { name: "Close recovery" }).click();
     await expect(maintenance.getByText("R03 may enter", { exact: true })).toBeVisible();
     expect(writes).toEqual(["request", "complete"]);
   } finally {

@@ -112,13 +112,14 @@ public sealed class EnergyPlanningService(SmartFleetDbContext db, IConfiguration
         var state=await db.RobotEnergyStates.AsNoTracking().SingleOrDefaultAsync(s=>s.RobotId==robot.RobotId,ct);
         return EstimateWithState(task,robot,state);
     }
-    public TaskEnergyEstimate? EstimateWithState(TransportTask task,Robot robot,RobotEnergyState? state)
+    public TaskEnergyEstimate? EstimateWithState(TransportTask task,Robot robot,RobotEnergyState? state,
+        QrDemoRouteService.MissionView? preview = null)
     {
         if(!Enabled)return null;
         var revision=routes?.CurrentMapRevision??0;
         try {
             if(routes==null || robot.WarehouseId!=task.WarehouseId)throw new InvalidOperationException("Route/warehouse is not available.");
-            var route=routes.PreviewTask(task.TaskId,robot.RobotCode,task.WarehouseId);
+            var route=preview ?? routes.PreviewTask(task.TaskId,robot.RobotCode,task.WarehouseId);
             return Calculate(robot,state,Profile(robot,state,revision),route,DateTime.UtcNow,
                 Math.Clamp(config.GetValue("Battery:StaleAfterSeconds",45),10,3600));
         } catch(Exception ex) when(ex is InvalidOperationException or ArgumentException) {

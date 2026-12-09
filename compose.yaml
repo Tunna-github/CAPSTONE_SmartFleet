@@ -53,6 +53,12 @@ services:
       Mqtt__EnableWorkers: 'true'
       AutoDispatch__EnableOnCreate: 'true'
       AutoDispatch__VerifiedPayloadLimitKg: 10
+      AutoDispatch__WeightedSelection__Enabled: '${AUTO_DISPATCH_WEIGHTED_SELECTION:-false}'
+      AutoDispatch__WeightedSelection__DistanceWeight: '${AUTO_DISPATCH_DISTANCE_WEIGHT:-0.40}'
+      AutoDispatch__WeightedSelection__BatteryWeight: '${AUTO_DISPATCH_BATTERY_WEIGHT:-0.35}'
+      AutoDispatch__WeightedSelection__TimeWeight: '${AUTO_DISPATCH_TIME_WEIGHT:-0.25}'
+      AutoDispatch__WeightedSelection__FallbackDistanceWeight: '${AUTO_DISPATCH_FALLBACK_DISTANCE_WEIGHT:-0.60}'
+      AutoDispatch__WeightedSelection__FallbackBatteryWeight: '${AUTO_DISPATCH_FALLBACK_BATTERY_WEIGHT:-0.40}'
       Navigation__Enabled: 'true'
       Navigation__WarehouseId: 1
       DemoRoute__Enabled: 'true'
