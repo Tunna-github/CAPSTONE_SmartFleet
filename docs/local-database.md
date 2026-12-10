@@ -4,24 +4,32 @@ Each Docker host runs its own PostgreSQL database. Open the same host's web addr
 
 ## Set up another computer
 
-Use Docker Desktop with Compose, Python 3, and GnuPG or Git for Windows. Obtain the existing team snapshot key through the team's private channel. Set its path for the current shell.
+Start Docker Desktop and copy the full SmartFleet `.sql` file to Downloads. Open PowerShell in the repository and use Python 3 to import the SQL file directly without a key.
 
 ```powershell
-$env:SMARTFLEET_SNAPSHOT_KEY_FILE = 'C:\private\smartfleet-team-key'
 git pull --ff-only
-python tools/setup_demo.py
-docker compose stop backend webots
-python tools/local_database.py import
-docker compose up -d --build database mqtt backend web
+python tools/local_database.py import "$env:USERPROFILE\Downloads\smartfleet-local-2026-12-10-full.sql" --start
 ```
 
-If Compose has no containers yet, skip the stop command. Browse to http://localhost:8080 and sign in with an account from the imported snapshot. For host-side map change commands that sign in as Admin, Operator or Maintenance, set the corresponding `DEMO_*_PASSWORD` values privately in `.env` to the credentials already in the imported database.
+Replace the filename if your export has a different name. The command starts PostgreSQL, the backend and the web app and checks [http://localhost:8080](http://localhost:8080). Sign in with an account from the SQL file.
 
-Import restores schema, data and sequences into a new volume and verifies row counts for every table. Previous database volumes are retained. Import keeps the copied active map selection and preserves this machine's existing map runtime volumes. Live navigation reservations and JetRacer journals reside in per-host or per-device storage and require local commissioning before robot use. MQTT workers and AUTO dispatch start disabled after import. Confirm local robot state and configure the host MQTT interface before enabling movement. To enable the local map manager, run `python tools/map_switch_worker.py` on this Docker host.
+Import verifies the restored tables in a new volume and retains the previous database. It can restart an idle local backend with MQTT workers and AUTO dispatch already disabled. If Webots or a backend with robot control is running, finish or recover the work and stop those services safely before importing. MQTT workers and AUTO dispatch start disabled after import.
 
-## Export and push
+The imported copy keeps the selected map. Navigation reservations and robot journals are stored per host or device. For local map management, run `python tools/map_switch_worker.py` on the Docker host. If a host command needs to log in, set its `DEMO_*_PASSWORD` in the private `.env` to the corresponding account password from the imported database.
 
-Choose one host as the source for each release. Finish or recover active work before exporting. The private SQL file contains live account and warehouse data. Keep it outside Git and share the team key separately from the repository.
+## Export a SQL file for another computer
+
+Finish or recover active work before exporting, then run:
+
+```powershell
+python tools/local_database.py export
+```
+
+Copy the file from the path printed by the command. Send it privately because it contains live account and warehouse data.
+
+## Optional encrypted snapshots in Git
+
+Choose one host as the source for each release. Share the snapshot key separately from the repository. This is optional when transferring a SQL file directly.
 
 ```powershell
 # Write a private, restorable SQL file and update the encrypted Git file.

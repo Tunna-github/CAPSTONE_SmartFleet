@@ -9,10 +9,13 @@ import shutil
 import subprocess
 import time
 import uuid
+from urllib.error import URLError
+from urllib.request import urlopen
 
 from aiven_support import ROOT, pg_command, private_dir, read_env, update_env
 
 IMAGE = "postgres:18.6-alpine"
+WEB_PORT = "8080"
 TRACKED = ROOT / "Database/snapshots/smartfleet.sql.gpg"
 DUMP_ARGS = ["--format=plain", "--no-owner", "--no-privileges", "--no-tablespaces"]
 IDLE_SQL = r"""SELECT NOT EXISTS (SELECT 1 FROM "TaskAssignments" WHERE "AssignmentStatus"='ACTIVE')
@@ -164,7 +167,7 @@ def restore_into_volume(path, volume, cfg):
     return profile
 
 
-def activate_local(volume, profile, cfg):
+def activate_local(volume, profile, cfg, *, start=False):
     key = profile["key"]
     if key not in ("map1", "map2"):
         raise RuntimeError("Snapshot must contain a selected Map 1 or Map 2 profile.")
@@ -177,7 +180,7 @@ def activate_local(volume, profile, cfg):
         if name:
             run("docker", "volume", "inspect", name)
         else:
-            name = f"smartfleet-local-{key}-{kind.lower()}-state"
+            name = f"{volume}-{key}-{kind.lower()}-state"
             run("docker", "volume", "create", name)
         values.update({retained: name, current: name})
     split = cfg.get("COMPOSE_PATH_SEPARATOR", os.pathsep)
@@ -188,6 +191,8 @@ def activate_local(volume, profile, cfg):
             if file not in overlays:
                 overlays.append(file)
     overlays.append("compose.local.yaml")
+    if start:
+        values["WEB_PORT"] = WEB_PORT
     update_env(dict(values, COMPOSE_FILE=os.pathsep.join(overlays), COMPOSE_PATH_SEPARATOR=os.pathsep,
         LOCAL_DATABASE_VOLUME=volume, MAP_SWITCH_HOST_ID=cfg.get("MAP_SWITCH_HOST_ID") or str(uuid.uuid4()),
         LOCAL_MQTT_WORKERS="false", LOCAL_AUTO_DISPATCH="false", AIVEN_MAP_KEY=key,
@@ -198,11 +203,52 @@ def activate_local(volume, profile, cfg):
                 "AIVEN_CA_FILE", "AIVEN_CONNECTION_STRING"))
 
 
+def backend_to_stop(start):
+    active = ("--status", "running", "--status", "paused", "--status", "restarting")
+    if run("docker", "compose", "ps", *active, "-q", "webots"):
+        raise RuntimeError("Stop Webots after its current work finishes before importing a database.")
+    backend = run("docker", "compose", "ps", *active, "-q", "backend")
+    if not backend:
+        return False
+    if not start:
+        raise RuntimeError("Stop the backend before importing, or use --start for an idle local backend with MQTT workers disabled.")
+    # Import can automatically restart a viewing-only local backend. A host
+    # connected to physical controllers needs an explicit safe shutdown.
+    config = read_env()
+    files = config.get("COMPOSE_FILE", "").split(config.get("COMPOSE_PATH_SEPARATOR", os.pathsep))
+    if "compose.local.yaml" in files and "compose.aiven.yaml" not in files and (
+        run("docker", "inspect", "--format", "{{.State.Status}}", backend) == "running"
+    ):
+        env = json.loads(run("docker", "inspect", "--format", "{{json .Config.Env}}", backend))
+        if "Mqtt__EnableWorkers=false" in env and "AutoDispatch__EnableOnCreate=false" in env:
+            idle = pg_command("psql", ["-XAt", "-v", "ON_ERROR_STOP=1"], IDLE_SQL.encode(), source="local")
+            if idle == "t":
+                return True
+    raise RuntimeError("Finish or recover existing work and safely stop the current backend before importing.")
+
+
+def start_local():
+    env = {**os.environ, "WEB_PORT": WEB_PORT}
+    print(f"Starting SmartFleet on http://localhost:{WEB_PORT} ...", flush=True)
+    run("docker", "compose", "up", "-d", "--build", "--wait", "--wait-timeout", "90",
+        "database", "mqtt", "backend", "web", env=env)
+    for _ in range(10):
+        try:
+            with urlopen(f"http://127.0.0.1:{WEB_PORT}/healthz", timeout=3) as reply:
+                if reply.status == 200:
+                    print(f"SmartFleet is ready at http://localhost:{WEB_PORT}. Sign in with an account from the SQL snapshot.")
+                    return
+        except (URLError, TimeoutError):
+            time.sleep(1)
+    raise RuntimeError(f"The database was imported, but the web health check failed on port {WEB_PORT}. Check docker compose ps and logs.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
     imp = sub.add_parser("import", help="Restore into a new volume and select local Compose")
     imp.add_argument("snapshot", nargs="?", type=Path, default=TRACKED)
+    imp.add_argument("--start", action="store_true", help=f"Start SmartFleet on port {WEB_PORT} after restore")
     exp = sub.add_parser("export", help="Export the current local database privately")
     export_mode = exp.add_mutually_exclusive_group()
     export_mode.add_argument("--git", action="store_true", help="Also update the encrypted file for Git")
@@ -237,14 +283,14 @@ def main():
             run("git", "push", remote, f"HEAD:{upstream_ref}")
             print("Pushed the current branch and its encrypted database snapshot.")
         return
+    path = args.snapshot.resolve()
+    if not path.is_file():
+        raise RuntimeError(f"Snapshot file not found: {path}")
     if not (ROOT / ".env").exists():
         run(os.sys.executable, str(ROOT / "tools/setup_demo.py"))
     cfg = read_env()
-    for name in ("backend", "webots"):
-        if run("docker", "compose", "ps", "-q", name):
-            raise RuntimeError("Stop the backend and Webots gracefully before selecting a different database.")
+    backend_to_stop(args.start)
     target = f"smartfleet-local-db-{uuid.uuid4().hex[:12]}"
-    path = args.snapshot.resolve()
     private = path.suffix == ".gpg"
     if private:
         plain = snapshot_folder() / (target + ".sql.partial")
@@ -252,11 +298,15 @@ def main():
         path = plain
     try:
         profile = restore_into_volume(path, target, cfg)
-        activate_local(target, profile, cfg)
+        if backend_to_stop(args.start):
+            run("docker", "compose", "stop", "backend")
+        activate_local(target, profile, cfg, start=args.start)
     finally:
         if private:
             path.unlink(missing_ok=True)
     print(f"Selected local Docker PostgreSQL volume {target}. Previous volumes retained.")
+    if args.start:
+        start_local()
 
 
 if __name__ == "__main__":
