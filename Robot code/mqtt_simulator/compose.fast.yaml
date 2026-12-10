@@ -1,0 +1,21 @@
+services:
+  mqtt:
+    ports: !override
+      - "127.0.0.1:18888:1883"
+  backend:
+    environment:
+      Simulation__ManifestPath: /simulation/fast-scene/warehouse.json
+      RobotPresence__StaleAfterSeconds: "45"
+    volumes:
+      - type: bind
+        source: ${FAST_SCENE_DIR:?}
+        target: /simulation/fast-scene
+        read_only: true
+  web:
+    ports: !override
+      - "127.0.0.1:8097:80"
+volumes:
+  database:
+    name: ${FAST_VOLUME_PREFIX:?}-database
+  backend-state:
+    name: ${FAST_VOLUME_PREFIX:?}-backend-state

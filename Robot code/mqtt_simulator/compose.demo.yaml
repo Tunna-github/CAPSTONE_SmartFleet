@@ -1,0 +1,40 @@
+services:
+  database:
+    profiles: !reset []
+  db-init:
+    profiles: !reset []
+  mqtt:
+    ports:
+      - "127.0.0.1:18886:1883"
+  backend:
+    image: smartfleet-backend
+    dns: !reset []
+    environment:
+      ConnectionStrings__DefaultConnection: Host=database;Database=smartfleet;Username=smartfleet;Password=${POSTGRES_PASSWORD:?}
+      SharedDatabase__Enabled: "false"
+      OperatorStations__MapNumbers__2: !reset null
+      OperatorStations__MapNumbers__1: !reset null
+      Deployment__MapKey: ""
+      MapSwitch__HostId: ""
+      Navigation__WarehouseId: 1
+      Charging__Enabled: "false"
+      EnergyPlanning__Enabled: "true"
+      EnergyPlanning__ManualChargingOnly: "true"
+      Simulation__ManifestPath: /simulation/config/scene-manifest.json
+    volumes: !override
+      - backend-state:/app/App_Data
+    depends_on:
+      db-init: {condition: service_completed_successfully}
+  web:
+    image: smartfleet-web
+    ports: !override
+      - "127.0.0.1:8096:80"
+  webots:
+    profiles: [excluded-webots]
+    volumes: !override
+      - simulator-state:/state
+volumes:
+  shared-backend-state: !reset null
+  shared-simulator-state: !reset null
+  backend-state:
+  simulator-state:

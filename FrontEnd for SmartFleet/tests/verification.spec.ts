@@ -26,7 +26,8 @@ async function setup(page: Page, role = "Warehouse Operator", open = true, packa
             if (mission.packageRequired && body.scannedPackageCode !== "BOX-1") {
                 mission.pickupQrAttempts++; return route.fulfill({ status: 422, json: { accepted: false, result: "PACKAGE_CODE_MISMATCH" } });
             }
-            mission.pickupVerified = true; mission.missionStatus = "NAVIGATING_TO_DELIVERY";
+            if (body.stage === "DELIVERY") mission.deliveryVerified = true;
+            else { mission.pickupVerified = true; mission.missionStatus = "NAVIGATING_TO_DELIVERY"; }
             return route.fulfill({ json: { accepted: true, result: "VERIFIED" } });
         }
         return route.fulfill({ json: path.endsWith("/positions") || path.endsWith("/localizations") ? {} : [] });
@@ -105,7 +106,7 @@ test("Marker line demo with unknown heading keeps the mission and verification s
     await expect(page.getByText("Heading 0.0°",{exact:false})).toHaveCount(0);
 });
 
-test("A generated package label scans back into verification and still requires physical confirmation", async ({ page }) => {
+test("A generated package label confirms pickup immediately when scanned", async ({ page }) => {
     const { posts } = await setup(page, "Warehouse Operator", false);
     await page.goto("/dashboard/tasks");
     await page.getByRole("button", { name: "Show package QR for T103" }).click();
@@ -120,13 +121,9 @@ test("A generated package label scans back into verification and still requires 
     await openMission(page);
     const form = page.getByRole("form", { name: "PICKUP verification" });
     await form.getByLabel("Scan package QR photo").setInputFiles(file);
-    await expect(form.getByLabel("Package code")).toHaveValue("BOX-1");
-    await expect(form.getByRole("button", { name: "Confirm pickup" })).toBeDisabled();
-    expect(posts).toHaveLength(0);
-    await form.getByRole("checkbox").check();
-    await form.getByRole("button", { name: "Confirm pickup" }).click();
     await expect.poll(() => posts.length).toBe(1);
-    expect(posts[0]).toMatchObject({ scannedQr: null, scannedPackageCode: "BOX-1" });
+    expect(posts[0]).toMatchObject({ stage: "PICKUP", scannedQr: null, scannedPackageCode: "BOX-1", physicalTransferConfirmed: true });
+    await expect(page.getByRole("dialog").getByText("Navigating to delivery", { exact: true })).toBeVisible();
 });
 
 test("Live QR camera reads a frame and releases the camera after a successful scan", async ({ page }) => {
@@ -153,10 +150,30 @@ test("Live QR camera reads a frame and releases the camera after a successful sc
     const { posts } = await setup(page);
     const form = page.getByRole("form", { name: "PICKUP verification" });
     await form.getByRole("button", { name: "Scan package QR with camera" }).click();
-    await expect(form.getByLabel("Package code")).toHaveValue("BOX-1");
     await expect(form.getByLabel("package QR camera preview")).toHaveCount(0);
     await expect.poll(() => page.evaluate(() => (window as Window & { stationCamera?: MediaStreamTrack }).stationCamera?.readyState)).toBe("ended");
+    await expect.poll(() => posts.length).toBe(1);
+    expect(posts[0]).toMatchObject({ scannedPackageCode: "BOX-1", physicalTransferConfirmed: true });
+});
+
+test("Delivery scan waits for a safe station stop, then confirms without a button", async ({ page }) => {
+    const { mission, posts } = await setup(page, "Warehouse Operator", false);
+    mission.missionStatus = "AT_DELIVERY";
+    mission.pickupVerified = true;
+    mission.stationPresenceFresh = false;
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await openMission(page);
+    const form = page.getByRole("form", { name: "DELIVERY verification" });
+    const photo = form.getByLabel("Scan package QR photo");
+    await expect(photo).toBeDisabled();
     expect(posts).toHaveLength(0);
+    mission.stationPresenceFresh = true;
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await openMission(page);
+    await photo.setInputFiles({ name: "label.png", mimeType: "image/png", buffer: Buffer.from(packageQrPng, "base64") });
+    await expect.poll(() => posts.length).toBe(1);
+    expect(posts[0]).toMatchObject({ stage: "DELIVERY", scannedPackageCode: "BOX-1", physicalTransferConfirmed: true });
+    await expect(form).toHaveCount(0);
 });
 
 test("LAN HTTP without crypto.randomUUID can submit an idempotent UUID v4 verification", async ({ page }) => {

@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type WebSocketRoute } from "@playwright/test";
 
 test("Traffic displays the real ID cycle, entry, safety lock and recorded audit", async ({ page }, info) => {
     const user = { userId: 7, fullName: "Traffic Operator", roles: ["Warehouse Operator"] };
@@ -21,6 +21,16 @@ test("Traffic displays the real ID cycle, entry, safety lock and recorded audit"
     let signal = empty;
     let unavailable = false;
     let revision = 6;
+    const hubs = new Set<WebSocketRoute>();
+    await page.routeWebSocket(/wss:\/\/localhost:7166\/hubs\/robots/, socket => {
+        socket.onMessage(message => {
+            if (String(message).includes('"protocol":"json"')) {
+                socket.send("{}\x1e");
+                hubs.add(socket);
+            }
+        });
+        socket.onClose(() => hubs.delete(socket));
+    });
     const mutations: string[] = [];
     const layout = () => {
         const points = [{ row: 3, col: 4, arucoId: 10 }, { row: 5, col: 4, arucoId: 11, isIntersection: true },
@@ -40,9 +50,16 @@ test("Traffic displays the real ID cycle, entry, safety lock and recorded audit"
         if (path === "/api/v1/navigation/map") return route.fulfill({ json: layout() });
         if (path === "/api/v1/navigation/intersections") return route.fulfill(unavailable
             ? { status: 503, json: { message: "Traffic offline" } } : { json: [signal, { ...empty, intersectionArUcoId: 40 }] });
+        if (path === "/api/v1/robots") return route.fulfill({ json: [
+            { robotCode: "R02", robotId: 19, isActive: true }, { robotCode: "R90", robotId: 7, isActive: true },
+            { robotCode: "R01", robotId: 52, isActive: true }, { robotCode: "R98", robotId: 30, isActive: false },
+        ] });
         if (path.endsWith("/warehouse-catalog")) return route.fulfill({ json: { warehouses: [], zones: [], stations: [] } });
         if (path.endsWith("/notifications/inbox")) return route.fulfill({ json: { items: [], unreadCount: 0 } });
-        if (path.startsWith("/hubs/")) return route.fulfill({ status: 503 });
+        if (path.endsWith("/hubs/robots/negotiate")) return route.fulfill({ json: {
+            negotiateVersion: 1, connectionId: "traffic-test", connectionToken: "traffic-test",
+            availableTransports: [{ transport: "WebSockets", transferFormats: ["Text"] }],
+        } });
         return route.fulfill({ json: [] });
     });
     await page.setViewportSize({ width: 1366, height: 768 });
@@ -55,9 +72,32 @@ test("Traffic displays the real ID cycle, entry, safety lock and recorded audit"
     const refresh = page.getByRole("button", { name: "Refresh traffic" });
     await expect(pane.getByText("Clear", { exact: true })).toBeVisible();
     await expect(rotation).toContainText("No robots currently approaching");
+    const cycle = rotation.getByRole("listitem");
+    await expect(cycle).toHaveCount(3);
+    await expect(cycle.nth(0)).toContainText("ID 52");
+    await expect(cycle.nth(1)).toContainText("ID 7");
+    await expect(cycle.nth(2)).toContainText("Last granted");
+    await expect(rotation.locator('[data-holder="true"]')).toHaveCount(0);
+    await expect(queue).toContainText("No robots in this crossing’s traffic queue");
     await expect(map.locator("[data-traffic-lane]")).toHaveCount(4);
     await expect(map.locator('[data-traffic-direction="QR34 → QR11"]')).toHaveCount(0);
     await expect(map.locator('[data-approach="true"]')).toHaveCount(2);
+    await expect.poll(() => hubs.size).toBeGreaterThan(0);
+    function publishPose(mapRevision: number, y: number, sequence: number) {
+        const frame = JSON.stringify({ type: 1, target: "RobotPoseUpdated", arguments: [{
+            robotCode: "FAST004", runId: "warehouse-test", sequence, mapRevision, x: 4, y, yaw: 180,
+            source: "SIMULATION_GROUND_TRUTH", frame: "GRID_COL_ROW", capturedAtUtc: new Date().toISOString(),
+        }] }) + "\x1e";
+        for (const hub of hubs) hub.send(frame);
+    }
+    const moving = map.locator('[data-traffic-robot="FAST004"]');
+    publishPose(6, 6, 1);
+    await expect(moving).toHaveAttribute("data-position", "live");
+    await expect(moving).toHaveAttribute("style", /240px, 360px/);
+    publishPose(6, 6.5, 2);
+    await expect(moving).toHaveAttribute("style", /240px, 390px/);
+    publishPose(5, 4, 3);
+    await expect(moving).toHaveAttribute("style", /240px, 390px/);
     await map.getByRole("button", { name: "Select crossing QR40" }).click();
     await expect(page.getByRole("region", { name: "Crossing QR40" })).toBeVisible();
     await map.getByRole("button", { name: "Select crossing QR11" }).click();
@@ -69,12 +109,13 @@ test("Traffic displays the real ID cycle, entry, safety lock and recorded audit"
     await refresh.click();
     await expect(pane.getByText("Reserved", { exact: true })).toBeVisible();
     await expect(pane).toContainText("entry not reported");
-    const cycle = rotation.getByRole("listitem");
     await expect(cycle).toHaveCount(3);
     await expect(cycle.nth(0)).toContainText("ID 19");
     await expect(cycle.nth(1)).toContainText("ID 52");
     await expect(cycle.nth(2)).toContainText("ID 7");
     await expect(rotation.getByText(/next robot/i)).toHaveCount(0);
+    await expect(rotation.locator('[data-grant-robot="R02"]')).toBeVisible();
+    await expect(map.locator('[data-traffic-robot="R02"]')).toHaveAttribute("data-position", "checkpoint");
     await expect(queue.getByRole("row").filter({ hasText: "R90" })).toContainText("Not granted");
     await page.screenshot({ path: info.outputPath("intersection-1366-light.png"), animations: "disabled" });
     signal = { ...signal, activeRobotEntered: true, insideCount: 1 };
@@ -86,6 +127,7 @@ test("Traffic displays the real ID cycle, entry, safety lock and recorded audit"
     await expect(pane.getByText("Blocked", { exact: true })).toBeVisible();
     await expect(pane).toContainText("Physical clearance required");
     await expect(rotation.locator('[data-holder="true"]')).toHaveCount(0);
+    await expect(rotation.locator("[data-grant-robot]")).toHaveCount(0);
     await history.getByRole("combobox", { name: "History event" }).selectOption("EXIT");
     await expect(history).toContainText("No passages match these filters.");
     await history.getByRole("combobox", { name: "History event" }).selectOption("GRANT");

@@ -1,5 +1,6 @@
-import { useMemo, useState, type ReactNode } from "react";
-import type { IntersectionTraffic } from "../../api/modules/navigation";
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import type { IntersectionPassage, IntersectionTraffic } from "../../api/modules/navigation";
+import type { RobotInfo } from "../../api/modules/robots";
 import { qr, trafficState } from "./TrafficMap";
 
 const stamp = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "medium", timeZone: "Asia/Ho_Chi_Minh" });
@@ -59,27 +60,63 @@ export function CrossingDetail({ crossing, ids, selected, onSelect, incomingIds,
     </section>;
 }
 
-export function Rotation({ crossing }: { crossing?: IntersectionTraffic }) {
-    const robots = crossing ? participants(crossing) : [];
+export function Rotation({ crossing, fleet }: { crossing?: IntersectionTraffic; fleet: RobotInfo[] }) {
+    const live = crossing ? participants(crossing) : [];
+    const robots = new Map(live.map(robot => [robot.code, { ...robot, live: true }]));
+    if (crossing) for (const robot of fleet) {
+        if (!robot.isActive) continue;
+        const report = robots.get(robot.robotCode);
+        robots.set(robot.robotCode, { code: robot.robotCode, from: null, current: false, waiting: false, inside: false,
+            live: false, ...report, id: report?.id ?? numericId(robot.robotId) });
+    }
     const last = numericId(crossing?.lastServedRobotId);
     const position = (id: number | null) => id == null ? 2 : last != null && id <= last ? 1 : 0;
-    const ordered = robots.sort((a, b) => Number(b.current) - Number(a.current) ||
+    const ordered = [...robots.values()].sort((a, b) => Number(b.current) - Number(a.current) ||
         position(a.id) - position(b.id) || (a.id ?? Infinity) - (b.id ?? Infinity) || a.code.localeCompare(b.code));
+    const order = ordered.map(robot => robot.code).join("|");
+    const cycle = useRef<HTMLOListElement>(null);
+    const positions = useRef(new Map<string, { x: number; y: number }>());
+    const locked = crossing?.blockedPendingPhysicalClearance;
+    const latestGrant = crossing?.history?.reduce<IntersectionPassage | undefined>((latest, event) =>
+        event.event === "GRANT" && (!latest || event.recordedAtUtc > latest.recordedAtUtc) ? event : latest, undefined);
+    useLayoutEffect(() => {
+        const list = cycle.current;
+        const current = new Map<string, { x: number; y: number }>();
+        const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        if (list) for (const card of list.querySelectorAll<HTMLElement>("[data-cycle-robot]")) {
+            const code = card.dataset.cycleRobot!;
+            const next = { x: card.offsetLeft, y: card.offsetTop };
+            const previous = positions.current.get(code);
+            current.set(code, next);
+            if (!locked && !reduced && previous && (previous.x !== next.x || previous.y !== next.y)) {
+                card.getAnimations().forEach(animation => animation.cancel());
+                card.animate([
+                    { transform: `translate(${previous.x - next.x}px, ${previous.y - next.y}px)` },
+                    { transform: "translate(0, 0)" },
+                ], { duration: 320, easing: "ease-out" });
+            }
+        }
+        positions.current = current;
+    }, [order, locked]);
     return <section className="it-panel" aria-labelledby="it-rotation">
         <header><h2 id="it-rotation">Round-Robin Passage Order</h2><span className="it-muted">Last served ID {last ?? "—"}</span></header>
         <div className="it-body">
             {!crossing ? <p className="it-muted">Live rotation unavailable.</p> : crossing.blockedPendingPhysicalClearance ?
                 <p className="it-warning">Safety lock active. The rotation is paused.</p> : null}
-            {crossing && !robots.length && <p>No robots currently approaching this intersection.</p>}
-            {!!ordered.length && <><ol className="it-cycle" aria-label="Illustrative robot ID cycle">{ordered.map(robot =>
-                <li key={robot.code} data-holder={robot.current && !crossing?.blockedPendingPhysicalClearance} data-waiting={robot.waiting}>
+            {crossing && !live.length && <p>No robots currently approaching this intersection.</p>}
+            {latestGrant && !locked && <span key={latestGrant.grantId} className="it-grant" data-grant-robot={latestGrant.robotCode}>
+                Last grant · {latestGrant.robotCode}
+            </span>}
+            {!!ordered.length && <><ol ref={cycle} className="it-cycle" aria-label="Illustrative robot ID cycle">{ordered.map(robot =>
+                <li key={robot.code} data-cycle-robot={robot.code} data-holder={robot.current && !locked} data-waiting={robot.waiting}>
                     <strong>{robot.code}</strong><span>{robot.id != null ? `ID ${robot.id}` : "ID unavailable"}</span>
-                    <small>{crossing?.blockedPendingPhysicalClearance ? robot.waiting ? "Waiting" : "Safety hold" :
+                    <small>{!robot.live ? robot.id === last ? "Last granted" : "Not approaching" :
+                        crossing?.blockedPendingPhysicalClearance ? robot.waiting ? "Waiting" : "Safety hold" :
                         robot.inside ? "Inside" : robot.current ? "Current holder" : robot.waiting ? "Waiting" : "Approaching"}</small>
                 </li>)}</ol>
                 {ordered.filter(r => r.id != null).length > 1 && <p className="it-wrap"><span aria-hidden="true">↶</span> Wrap to smaller IDs</p>}
             </>}
-            <p className="it-muted">The server considers eligible waiting robots in numerical Robot ID order, starting after the last grant. An accepted exit releases the intersection. The diagram illustrates the rotation; the server confirms each grant.</p>
+            <p className="it-muted">The cycle includes active registered robots and starts after the last granted ID. Only eligible waiting robots can receive a grant. An accepted exit releases the crossing.</p>
         </div>
     </section>;
 }

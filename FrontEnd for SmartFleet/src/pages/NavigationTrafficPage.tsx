@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import { useAuth } from "../context/AuthContext";
 import { useWarehouseMap } from "../context/WarehouseMapContext";
 import { useCatalog } from "../api/modules/catalog";
+import { getRobots, type RobotInfo } from "../api/modules/robots";
 import TrafficMap, { qr, useTrafficTopology } from "../components/intersectionTraffic/TrafficMap";
 import { CrossingDetail, PassageHistory, Rotation, WaitingQueue } from "../components/intersectionTraffic/TrafficDetails";
 import "../components/intersectionTraffic/intersectionTraffic.css";
@@ -30,6 +31,7 @@ export default function NavigationTrafficPage() {
   const latestRequest = useRef(0);
   const inFlight = useRef(false);
   const [traffic, setTraffic] = useState<IntersectionTraffic[]>([]);
+  const [fleet, setFleet] = useState<RobotInfo[]>([]);
   const [trafficError, setTrafficError] = useState<string | null>(null);
   const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
   const [expired, setExpired] = useState(false);
@@ -45,6 +47,13 @@ export default function NavigationTrafficPage() {
   const [clearing, setClearing] = useState(false);
   const [clearError, setClearError] = useState<string | null>(null);
   const [clearResult, setClearResult] = useState<string | null>(null);
+
+  const refreshFleet = useCallback(() => getRobots().then(setFleet).catch(() => {}), []);
+  useEffect(() => {
+    void refreshFleet();
+    const timer = window.setInterval(() => { if (!document.hidden) void refreshFleet(); }, 10000);
+    return () => window.clearInterval(timer);
+  }, [refreshFleet]);
 
   const refreshTraffic = useCallback(async () => {
     const request = ++latestRequest.current;
@@ -67,8 +76,9 @@ export default function NavigationTrafficPage() {
 
   useEffect(() => {
     void refreshTraffic();
-    // Live Backend polling; no simulated robot animation and no fake data.
-    const timer = window.setInterval(() => { if (!inFlight.current) void refreshTraffic(); }, 3000);
+    const timer = window.setInterval(() => {
+      if (!document.hidden && !inFlight.current) void refreshTraffic();
+    }, 1000);
     return () => { latestRequest.current++; inFlight.current = false; window.clearInterval(timer); };
   }, [refreshTraffic]);
   useEffect(() => {
@@ -87,7 +97,15 @@ export default function NavigationTrafficPage() {
   const onCurrentMap = snapshotRevision === mapRevision ? traffic : [];
   const availableIds = [...new Set([...onCurrentMap.map(item => item.intersectionArUcoId),
     ...topology.points.filter(point => point.intersection).map(point => point.id)])].sort((a, b) => a - b);
-  const selected = selectedId != null && availableIds.includes(selectedId) ? selectedId : availableIds[0] ?? null;
+  const busiest = liveTraffic.reduce<IntersectionTraffic | undefined>((best, item) =>
+    item.totalRelevantCount > (best?.totalRelevantCount ?? 0) ? item : best, undefined);
+  let latestPassage: { crossingId: number; at: number } | undefined;
+  for (const crossing of onCurrentMap) for (const event of crossing.history ?? []) {
+    const at = Date.parse(event.recordedAtUtc);
+    if (at > (latestPassage?.at ?? 0)) latestPassage = { crossingId: crossing.intersectionArUcoId, at };
+  }
+  const selected = selectedId != null && availableIds.includes(selectedId) ? selectedId :
+    busiest?.intersectionArUcoId ?? latestPassage?.crossingId ?? availableIds[0] ?? null;
   const item = onCurrentMap.find(crossing => crossing.intersectionArUcoId === selected);
   const current = hasCurrent ? item : undefined;
   const sum = (key: "approachingCount" | "waitingCount" | "insideCount") => hasCurrent && liveTraffic.every(x => Number.isFinite(x[key]))
@@ -188,8 +206,8 @@ export default function NavigationTrafficPage() {
   return (
     <main className="it-page">
       <header className="it-page-header">
-        <div><h1>Intersection Traffic</h1><p>Map revision {mapRevision ?? "—"} · refreshes every 3 seconds</p></div>
-        <div><button className="sf-button" onClick={() => void refreshTraffic()}>Refresh traffic</button>
+        <div><h1>Intersection Traffic</h1><p>Map revision {mapRevision ?? "—"}</p></div>
+        <div><button className="sf-button" onClick={() => { void refreshTraffic(); void refreshFleet(); }}>Refresh traffic</button>
           <button className="sf-button" onClick={() => void reloadMap().catch(() => {})}>Refresh layout</button></div>
       </header>
       {(trafficError || mapError || expired) && <div role="alert" className="it-warning">
@@ -203,14 +221,15 @@ export default function NavigationTrafficPage() {
       <div className="it-workspace">
         <section className="it-panel" aria-labelledby="it-map">
           <header><h2 id="it-map">Warehouse Traffic Map</h2><span className="it-muted">{mapLoading ? "Loading layout" : hasCurrent ? "Live snapshot" : "Traffic unavailable"}</span></header>
-          <TrafficMap topology={topology} traffic={liveTraffic} selected={selected} onSelect={setSelectedId} mapReady={mapRevision != null && !mapError}/>
-          <div className="it-map-key"><span>Blue corridors · selected approaches</span><span>Robot labels · reported checkpoints</span></div>
+          <TrafficMap topology={topology} traffic={liveTraffic} selected={selected} onSelect={setSelectedId}
+            mapReady={mapRevision != null && !mapError} mapRevision={mapRevision}/>
+          <div className="it-map-key"><span>Blue corridors · selected approaches</span><span>Solid robot · live position</span><span>Outlined robot · reported checkpoint</span></div>
         </section>
         <div className="it-side">
           <CrossingDetail crossing={current} ids={availableIds} selected={selected} onSelect={setSelectedId}
             incomingIds={selected == null ? [] : [...(topology.incoming.get(selected) ?? [])]} updatedAt={updatedAt}
             actions={(actions || clearResult) && <>{clearResult && <p role="status">{clearResult}</p>}{actions}</>}/>
-          <Rotation crossing={current}/>
+          <Rotation key={selected} crossing={current} fleet={fleet}/>
         </div>
       </div>
       <div className="it-records"><WaitingQueue crossing={current}/><PassageHistory traffic={onCurrentMap} stale={!hasCurrent && !!updatedAt}/></div>
