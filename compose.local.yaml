@@ -1,0 +1,41 @@
+# Imported fleet snapshot. Each Docker host owns its own PostgreSQL volume.
+services:
+  database:
+    volumes: !override
+      - local-database:/var/lib/postgresql
+  db-init:
+    profiles: [legacy-demo-bootstrap]
+  backend:
+    depends_on: !override
+      database: {condition: service_healthy}
+      mqtt: {condition: service_healthy}
+    environment:
+      # The scene coordinator and its advisory lock now use the local database.
+      SharedDatabase__Enabled: "true"
+      Deployment__MapKey: ${AIVEN_MAP_KEY:?Import a local fleet snapshot first}
+      MapSwitch__HostId: ${MAP_SWITCH_HOST_ID:?Import a local fleet snapshot first}
+      Navigation__WarehouseId: ${AIVEN_WAREHOUSE_ID:?Import a local fleet snapshot first}
+      OperatorStations__MapNumbers__2: "1"
+      OperatorStations__MapNumbers__1: "2"
+      Charging__Enabled: ${AIVEN_CHARGING_ENABLED:-false}
+      Simulation__ManifestPath: /simulation/${AIVEN_MANIFEST:-config/scene-manifest.json}
+      Mqtt__EnableWorkers: ${LOCAL_MQTT_WORKERS:-false}
+      AutoDispatch__EnableOnCreate: ${LOCAL_AUTO_DISPATCH:-false}
+    volumes: !override
+      - selected-backend-state:/app/App_Data
+  webots:
+    environment:
+      SMARTFLEET_WORLD: ${AIVEN_WORLD:-worlds/smartfleet.wbt}
+      SMARTFLEET_SCENE_MANIFEST: ${AIVEN_MANIFEST:-config/scene-manifest.json}
+    volumes: !override
+      - selected-simulator-state:/state
+volumes:
+  local-database:
+    external: true
+    name: ${LOCAL_DATABASE_VOLUME:?Import a local fleet snapshot first}
+  selected-backend-state:
+    external: true
+    name: ${AIVEN_BACKEND_VOLUME:?Select a map runtime volume first}
+  selected-simulator-state:
+    external: true
+    name: ${AIVEN_SIMULATOR_VOLUME:?Select a map runtime volume first}

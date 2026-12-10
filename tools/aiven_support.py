@@ -21,9 +21,10 @@ def read_env():
     return values
 
 
-def update_env(values):
+def update_env(values, remove=()):
     path = ROOT / '.env'; lines = path.read_text(encoding='utf-8').splitlines()
-    lines = [line for line in lines if line.split('=', 1)[0] not in values]
+    excluded = set(values) | set(remove)
+    lines = [line for line in lines if line.split('=', 1)[0] not in excluded]
     for key, value in values.items():
         value = str(value)
         if any(c in value for c in '\r\n'): raise ValueError('Multiline environment values are not supported')
@@ -37,8 +38,20 @@ def private_dir():
     out = base / 'SmartFleet/aiven-migration'; out.mkdir(parents=True, exist_ok=True); return out
 
 
-def pg_command(tool, args=(), input=None, output=None):
-    config = read_env(); env = os.environ.copy()
+def pg_command(tool, args=(), input=None, output=None, *, source=None):
+    config = read_env()
+    files = config.get('COMPOSE_FILE', '').split(config.get('COMPOSE_PATH_SEPARATOR', os.pathsep))
+    if source == 'local' or source is None and 'compose.local.yaml' in files:
+        if 'compose.local.yaml' not in files or 'compose.aiven.yaml' in files or not config.get('LOCAL_DATABASE_VOLUME'):
+            raise RuntimeError('The Docker project is not configured for local PostgreSQL.')
+        connection = ['-U', 'smartfleet', '-d', 'smartfleet'] if tool in ('psql', 'pg_dump') else []
+        result = subprocess.run(['docker', 'compose', 'exec', '-T', 'database', tool,
+                                 *connection, *args], cwd=ROOT,
+                                input=input, stdout=output or subprocess.PIPE, stderr=subprocess.PIPE)
+        if result.returncode:
+            raise RuntimeError('Local PostgreSQL operation failed: ' + result.stderr.decode(errors='replace')[:900])
+        return result.stdout.decode().strip() if output is None else None
+    env = os.environ.copy()
     env.update(PGHOST=config['AIVEN_HOST'], PGPORT=config['AIVEN_PORT'], PGUSER=config['AIVEN_USER'],
         PGPASSWORD=config['AIVEN_PASSWORD'], PGDATABASE=config['AIVEN_DATABASE'], PGSSLMODE='verify-full',
         PGSSLROOTCERT='/run/secrets/aiven-ca.pem', PGOPTIONS='-c statement_timeout=30000 -c application_name=SmartFleet-map-management')

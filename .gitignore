@@ -41,3 +41,9 @@ Webots_Full_Mission_Controller/.smartfleet-battery-*.json.tmp
 Robot code/physical/physical-profile.json
 Robot code/physical/results/
 .physical-demo-export/
+
+# Exact database exports contain account and warehouse data.
+*.dump
+*.sql.partial
+/Database/snapshots/*
+!/Database/snapshots/smartfleet.sql.gpg

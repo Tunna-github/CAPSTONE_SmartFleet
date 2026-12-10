@@ -25,7 +25,9 @@ else:
     values.update(WEB_PORT=str(args.port), BIND_ADDRESS="0.0.0.0" if args.lan else "127.0.0.1")
     destination.write_text("\n".join(f"{key}={value}" for key, value in values.items()) + "\n", encoding="utf-8")
     print("Created private credentials:", destination)
-if args.charging_layout:
+if args.charging_layout and read_env().get('LOCAL_DATABASE_VOLUME'):
+    print("Preserved the imported local deployment. Use the map manager to select the charging layout.")
+elif args.charging_layout:
     lines=destination.read_text(encoding="utf-8").splitlines()
     shared = any(line.startswith("AIVEN_CONNECTION_STRING=") for line in lines)
     lines=[line for line in lines if not line.startswith("COMPOSE_FILE=")]

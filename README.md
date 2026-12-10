@@ -23,6 +23,9 @@ optional mode. Physical acceptance is still pending.
 
 ## Local setup
 
+For the full fleet database on an independent PostgreSQL instance per computer, use
+the [local Docker database and snapshot workflow](docs/local-database.md).
+
 For station-specific Operator accounts on both warehouses/maps, see
 [multi-Operator deployment and testing](docs/station-operators.md). Each transfer
 station has its own responsible account; verification is enforced by the backend
