@@ -33,7 +33,8 @@ export function Sidebar({ role, onLogout, isCollapsed, toggleCollapse }: {
         { label: "Live tracking & handover", path: "/simulation", icon: IC.maps },
         ...(!admin && !maintenance ? [{ label: "My stations", path: "/dashboard/my-stations", icon: IC.maps }] : []),
         ...(!admin && !maintenance ? [{ label: "Transport tasks", path: "/dashboard/tasks", icon: IC.tasks }] : []),
-        { label: "Fleet Status", path: "/dashboard/robots", icon: IC.robots },
+        // Maintenance already has the same fleet cards on its Maintenance page.
+        ...(!maintenance ? [{ label: "Fleet Status", path: "/dashboard/robots", icon: IC.robots }] : []),
         { label: "Intersection Traffic", path: admin ? "/admin/navigation" : "/dashboard/navigation", icon: IC.maps },
         ...(!maintenance ? [
             { label: "Mission history", path: admin ? "/admin/qr-missions" : "/dashboard/qr-missions", icon: IC.maps },

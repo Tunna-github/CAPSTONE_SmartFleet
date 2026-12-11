@@ -159,6 +159,11 @@ public sealed class QrDemoRouteService
     {
         lock(_gate) { _freshRobotPositions.Remove(code); _localizations.Remove(code); }
     }
+    // Maintenance confirmed the robot was carried off the route: forget its last checkpoint.
+    public void RemoveRobotPosition(string code)
+    {
+        lock(_gate) { _freshRobotPositions.Remove(code); _localizations.Remove(code); _store.RobotPositions.Remove(code); SaveLocked(); }
+    }
     public void RemoveStoppedSimulationPosition(string code)
     {
         if(code is not ("R01" or "R02" or "R04" or "R05")) throw new InvalidOperationException("Physical camera positions cannot be edited.");
@@ -178,6 +183,7 @@ public sealed class QrDemoRouteService
     }
     public void RecordCameraProgress(string code, int arucoId, double? heading, int revision)
     {
+        if (_navigation.IsRemovedFromTrack(code)) return; // Off-route until Maintenance places it back.
         lock (_gate)
         {
             if (heading == null && PhysicalLineDemoPolicy.Allows(_configuration,code) &&
@@ -510,6 +516,11 @@ public sealed class QrDemoRouteService
             lock (_gate) { _freshRobotPositions.Remove(robotCode); _localizations.Remove(robotCode); }
             return (true, "Localization invalidated; new camera/IMU READY required.");
         }
+        if (_navigation.IsRemovedFromTrack(robotCode))
+            return (false, "Robot was removed from the route by Maintenance. Reports are ignored until Maintenance places it back on the route.");
+        if (string.Equals(report.Event, "READY", StringComparison.OrdinalIgnoreCase) &&
+            _navigation.PendingPlacement(robotCode) is int placed && placed != report.ArucoId)
+            return (false, $"Maintenance placed this robot at QR{placed}, but its camera reports QR{report.ArucoId}. Stop and check the robot's position.");
         var qrExists = ReadNodes(map).ContainsKey(report.ArucoId);
         if (!qrExists)
         {
@@ -528,7 +539,7 @@ public sealed class QrDemoRouteService
                     { _freshRobotPositions.Remove(robotCode);_localizations.Remove(robotCode);return(false,"Invalid or disabled physical line demo checkpoint report."); }
                     _store.RobotPositions[robotCode]=report.ArucoId;_freshRobotPositions.Add(robotCode);
                     _localizations[robotCode]=new(report.ArucoId,null,map.Revision,PhysicalLineDemoPolicy.Source,DateTime.UtcNow);
-                    _navigation.RecordCameraCheckpoint(robotCode,report.ArucoId);SaveLocked();
+                    _navigation.RecordCameraCheckpoint(robotCode,report.ArucoId);_navigation.ConfirmPlacement(robotCode);SaveLocked();
                     return(true,"Camera checkpoint recorded; metric position and heading are unknown.");
                 }
                 if (report.MapRevision != map.Revision || report.LocalizationSource != "ARUCO_IMU" ||
@@ -544,6 +555,7 @@ public sealed class QrDemoRouteService
                 _freshRobotPositions.Add(robotCode);
                 _localizations[robotCode] = new(report.ArucoId, heading, map.Revision, "ARUCO_IMU", DateTime.UtcNow);
                 _navigation.RecordCameraCheckpoint(robotCode, report.ArucoId);
+                _navigation.ConfirmPlacement(robotCode);
                 SaveLocked();
                 return (true, "Webots QR and camera/IMU heading recorded");
             }

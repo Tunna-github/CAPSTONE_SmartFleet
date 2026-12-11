@@ -91,6 +91,17 @@ public sealed class RobotsController : ControllerBase
         { return Conflict(new { message = "Robot state changed. Refresh to see which recovery steps are still required." }); }
     }
 
+    [HttpPost("{robotId:int}/placement"), Authorize(Roles = AppRoles.MaintenanceTechnician)]
+    public async Task<IActionResult> PlaceOnRoute(int robotId, PlaceRobotRequest request,
+        [FromServices] RobotRecoveryService recovery, CancellationToken ct)
+    {
+        if (!TryGetUserId(out var userId)) return Unauthorized();
+        try { return Ok(new { message = await recovery.PlaceAsync(robotId, request, userId, ct) }); }
+        catch (KeyNotFoundException ex) { return NotFound(new { message = ex.Message }); }
+        catch (ArgumentException ex) { return BadRequest(new { message = ex.Message }); }
+        catch (InvalidOperationException ex) { return Conflict(new { message = ex.Message }); }
+    }
+
     // PATCH /api/v1/robots/{robotId}/operational-status
     [HttpPatch("{robotId:int}/operational-status")]
     [Authorize(Roles = AppRoles.AdminOrMaintenanceTechnician)]

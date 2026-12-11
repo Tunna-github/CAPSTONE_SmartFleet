@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>SmartFleet – Cây tìm kiếm A*</title>
+<style>
+  * { box-sizing:border-box; margin:0; padding:0; }
+  body { width:1920px; height:1080px; background:#fff; color:#16293d; overflow:hidden;
+         font-family:"Segoe UI", "Noto Sans", Arial, sans-serif; }
+  .bar { height:14px; background:#16293d; }
+  .head { padding:22px 70px 0; display:flex; justify-content:space-between; align-items:flex-end; }
+  .kicker { color:#137a63; font-weight:700; letter-spacing:1px; font-size:20px; }
+  h1 { font-size:52px; font-weight:800; margin-top:2px; }
+  .sub { font-size:22px; color:#5b6b7a; margin-top:4px; }
+  .legend { display:flex; flex-direction:column; gap:8px; font-size:18px; }
+  .legend div { display:flex; align-items:center; gap:10px; }
+  .sw { width:34px; height:20px; border-radius:5px; border:3px solid; }
+  svg { display:block; margin:6px auto 0; }
+  .foot { padding:0 70px; font-size:18px; color:#5b6b7a; }
+</style>
+</head>
+<body>
+<div class="bar"></div>
+<div class="head">
+  <div>
+    <div class="kicker">SMARTFLEET · PATH PLANNING</div>
+    <h1>Cây tìm kiếm A*: R01 từ QR4 → QR7</h1>
+    <div class="sub">Mỗi nút: g = chi phí đã đi · h = khoảng cách thẳng tới đích · <b>f = g + h</b>. A* luôn mở rộng nút có f nhỏ nhất trước.</div>
+  </div>
+  <div class="legend">
+    <div><span class="sw" style="border-color:#137a63;background:#e9f5f1"></span>Tuyến được chọn (12.5)</div>
+    <div><span class="sw" style="border-color:#2f6fa8;background:#eef4fa"></span>Đã mở rộng</div>
+    <div><span class="sw" style="border-color:#b5761f;background:#fbf3e6"></span>Tới đích, hòa chi phí</div>
+    <div><span class="sw" style="border-color:#c0392b;background:#fbeeec;border-style:dashed"></span>Không mở rộng (f &gt; 12.5)</div>
+  </div>
+</div>
+
+<svg width="1800" height="790" viewBox="0 0 1800 790" xmlns="http://www.w3.org/2000/svg" font-family="Segoe UI, Arial">
+  <style>
+    .edge { stroke:#9fb1bf; stroke-width:3; fill:none; }
+    .edge.win { stroke:#137a63; stroke-width:7; }
+    .edge.cut { stroke:#c0392b; stroke-dasharray:10 8; }
+    .lbl { font-size:16px; font-weight:700; fill:#5b6b7a; }
+    .lbl.win { fill:#137a63; } .lbl.cut { fill:#c0392b; }
+    .t { font-size:26px; font-weight:800; }
+    .m { font-size:17px; fill:#36495a; }
+    .f { font-size:21px; font-weight:800; }
+    .badge { font-size:15px; font-weight:800; fill:#fff; }
+  </style>
+
+  <!-- ===== edges (drawn first) ===== -->
+  <!-- level 0 -> 1 -->
+  <path class="edge win" d="M900,120 C900,160 400,150 400,200"/>
+  <path class="edge cut" d="M900,120 L900,200"/>
+  <path class="edge"     d="M900,120 C900,160 1400,150 1400,200"/>
+  <text class="lbl win" x="560" y="150">đi 2 + rẽ 1.5</text>
+  <text class="lbl cut" x="912" y="170">đi 2 + giao lộ (4 + 6)</text>
+  <text class="lbl"     x="1160" y="150">đi 2 + rẽ 1.5</text>
+  <!-- level 1 -> 2 -->
+  <path class="edge win" d="M400,300 L400,370"/>
+  <path class="edge"     d="M1400,300 L1400,370"/>
+  <text class="lbl win" x="412" y="342">đi 2 + rẽ 1.5</text>
+  <text class="lbl"     x="1412" y="342">đi 2 + rẽ 1.5</text>
+  <!-- level 2 -> 3 -->
+  <path class="edge win" d="M400,470 C400,505 250,505 250,540"/>
+  <path class="edge cut" d="M400,470 C400,505 620,505 620,540"/>
+  <path class="edge"     d="M1400,470 C1400,505 1250,505 1250,540"/>
+  <path class="edge cut" d="M1400,470 C1400,505 1620,505 1620,540"/>
+  <text class="lbl win" x="230" y="500">đi 2</text>
+  <text class="lbl cut" x="500" y="500">đi 2 + rẽ 1.5 + giao lộ 10</text>
+  <text class="lbl"     x="1230" y="500">đi 2</text>
+  <text class="lbl cut" x="1500" y="500">đi 2 + rẽ 1.5 + giao lộ 10</text>
+  <!-- level 3 -> 4 -->
+  <path class="edge win" d="M250,640 L250,680"/>
+  <path class="edge"     d="M1250,640 L1250,680"/>
+  <text class="lbl win" x="262" y="666">đi 2 + rẽ 1.5</text>
+  <text class="lbl"     x="1262" y="666">đi 2 + rẽ 1.5</text>
+
+  <!-- ===== node template: rect 250x100 centered on x ===== -->
+  <!-- root QR4 -->
+  <g transform="translate(775,20)">
+    <rect width="250" height="100" rx="14" fill="#2f6fa8"/>
+    <text class="t" x="125" y="36" text-anchor="middle" fill="#fff">QR4 · xuất phát</text>
+    <text class="m" x="125" y="62" text-anchor="middle" fill="#dbe8f4" style="fill:#dbe8f4">g 0 · h 4.0 · hướng Đông</text>
+    <text class="f" x="125" y="88" text-anchor="middle" fill="#fff">f = 4.0</text>
+    <circle cx="0" cy="0" r="16" fill="#16293d"/><text class="badge" x="0" y="5" text-anchor="middle">1</text>
+  </g>
+
+  <!-- L1: QR3 (win) -->
+  <g transform="translate(275,200)">
+    <rect width="250" height="100" rx="14" fill="#e9f5f1" stroke="#137a63" stroke-width="4"/>
+    <text class="t" x="125" y="36" text-anchor="middle">QR3</text>
+    <text class="m" x="125" y="62" text-anchor="middle">g 3.5 · h 4.47</text>
+    <text class="f" x="125" y="88" text-anchor="middle" fill="#137a63">f = 7.97</text>
+    <circle cx="0" cy="0" r="16" fill="#16293d"/><text class="badge" x="0" y="5" text-anchor="middle">2</text>
+  </g>
+  <!-- L1: QR1 (cut) -->
+  <g transform="translate(775,200)">
+    <rect width="250" height="100" rx="14" fill="#fbeeec" stroke="#c0392b" stroke-width="3" stroke-dasharray="9 7"/>
+    <text class="t" x="125" y="36" text-anchor="middle" fill="#c0392b">QR1 · giao lộ đông</text>
+    <text class="m" x="125" y="62" text-anchor="middle">g 12.0 · h 2.0</text>
+    <text class="f" x="125" y="88" text-anchor="middle" fill="#c0392b">f = 14.0 &gt; 12.5 → bỏ</text>
+  </g>
+  <!-- L1: QR5 -->
+  <g transform="translate(1275,200)">
+    <rect width="250" height="100" rx="14" fill="#eef4fa" stroke="#2f6fa8" stroke-width="3"/>
+    <text class="t" x="125" y="36" text-anchor="middle">QR5</text>
+    <text class="m" x="125" y="62" text-anchor="middle">g 3.5 · h 4.47</text>
+    <text class="f" x="125" y="88" text-anchor="middle" fill="#2f6fa8">f = 7.97</text>
+    <circle cx="0" cy="0" r="16" fill="#16293d"/><text class="badge" x="0" y="5" text-anchor="middle">3</text>
+  </g>
+
+  <!-- L2: QR2 (win) -->
+  <g transform="translate(275,370)">
+    <rect width="250" height="100" rx="14" fill="#e9f5f1" stroke="#137a63" stroke-width="4"/>
+    <text class="t" x="125" y="36" text-anchor="middle">QR2</text>
+    <text class="m" x="125" y="62" text-anchor="middle">g 7.0 · h 2.83</text>
+    <text class="f" x="125" y="88" text-anchor="middle" fill="#137a63">f = 9.83</text>
+    <circle cx="0" cy="0" r="16" fill="#16293d"/><text class="badge" x="0" y="5" text-anchor="middle">4</text>
+  </g>
+  <!-- L2: QR0 -->
+  <g transform="translate(1275,370)">
+    <rect width="250" height="100" rx="14" fill="#eef4fa" stroke="#2f6fa8" stroke-width="3"/>
+    <text class="t" x="125" y="36" text-anchor="middle">QR0</text>
+    <text class="m" x="125" y="62" text-anchor="middle">g 7.0 · h 2.83</text>
+    <text class="f" x="125" y="88" text-anchor="middle" fill="#2f6fa8">f = 9.83</text>
+    <circle cx="0" cy="0" r="16" fill="#16293d"/><text class="badge" x="0" y="5" text-anchor="middle">5</text>
+  </g>
+
+  <!-- L3: QR8 (win) -->
+  <g transform="translate(125,540)">
+    <rect width="250" height="100" rx="14" fill="#e9f5f1" stroke="#137a63" stroke-width="4"/>
+    <text class="t" x="125" y="36" text-anchor="middle">QR8</text>
+    <text class="m" x="125" y="62" text-anchor="middle">g 9.0 · h 2.0</text>
+    <text class="f" x="125" y="88" text-anchor="middle" fill="#137a63">f = 11.0</text>
+    <circle cx="0" cy="0" r="16" fill="#16293d"/><text class="badge" x="0" y="5" text-anchor="middle">6</text>
+  </g>
+  <!-- L3: QR1 via QR2 (cut) -->
+  <g transform="translate(495,540)">
+    <rect width="250" height="100" rx="14" fill="#fbeeec" stroke="#c0392b" stroke-width="3" stroke-dasharray="9 7"/>
+    <text class="t" x="125" y="36" text-anchor="middle" fill="#c0392b">QR1</text>
+    <text class="m" x="125" y="62" text-anchor="middle">g 20.5 · h 2.0</text>
+    <text class="f" x="125" y="88" text-anchor="middle" fill="#c0392b">f = 22.5 → bỏ</text>
+  </g>
+  <!-- L3: QR6 -->
+  <g transform="translate(1125,540)">
+    <rect width="250" height="100" rx="14" fill="#eef4fa" stroke="#2f6fa8" stroke-width="3"/>
+    <text class="t" x="125" y="36" text-anchor="middle">QR6</text>
+    <text class="m" x="125" y="62" text-anchor="middle">g 9.0 · h 2.0</text>
+    <text class="f" x="125" y="88" text-anchor="middle" fill="#2f6fa8">f = 11.0</text>
+    <circle cx="0" cy="0" r="16" fill="#16293d"/><text class="badge" x="0" y="5" text-anchor="middle">7</text>
+  </g>
+  <!-- L3: QR1 via QR0 (cut) -->
+  <g transform="translate(1495,540)">
+    <rect width="250" height="100" rx="14" fill="#fbeeec" stroke="#c0392b" stroke-width="3" stroke-dasharray="9 7"/>
+    <text class="t" x="125" y="36" text-anchor="middle" fill="#c0392b">QR1</text>
+    <text class="m" x="125" y="62" text-anchor="middle">g 20.5 · h 2.0</text>
+    <text class="f" x="125" y="88" text-anchor="middle" fill="#c0392b">f = 22.5 → bỏ</text>
+  </g>
+
+  <!-- L4: QR7 goal (chosen) -->
+  <g transform="translate(95,680)">
+    <rect width="310" height="104" rx="14" fill="#137a63"/>
+    <text class="t" x="155" y="36" text-anchor="middle" fill="#fff">QR7 · ĐÍCH ✓</text>
+    <text class="m" x="155" y="62" text-anchor="middle" style="fill:#d6efe7">g 12.5 · h 0 · tuyến 4→3→2→8→7</text>
+    <text class="f" x="155" y="90" text-anchor="middle" fill="#fff">f = 12.5 · A* CHỌN</text>
+  </g>
+  <!-- L4: QR7 goal (tie, loses) -->
+  <g transform="translate(1095,680)">
+    <rect width="310" height="104" rx="14" fill="#fbf3e6" stroke="#b5761f" stroke-width="4"/>
+    <text class="t" x="155" y="36" text-anchor="middle" fill="#b5761f">QR7 · đích</text>
+    <text class="m" x="155" y="62" text-anchor="middle">g 12.5 · tuyến 4→5→0→6→7</text>
+    <text class="f" x="155" y="90" text-anchor="middle" fill="#b5761f">f = 12.5 · hòa → thua</text>
+  </g>
+
+  <!-- explanation callouts -->
+  <g font-size="18">
+    <rect x="455" y="690" width="600" height="94" rx="12" fill="#f1f6f5"/>
+    <text x="475" y="720" font-weight="800" fill="#137a63">Vì sao dừng ở 12.5?</text>
+    <text x="475" y="746" fill="#36495a">Nút còn lại có f nhỏ nhất là QR1 (14.0) &gt; 12.5,</text>
+    <text x="475" y="770" fill="#36495a">nên không thể có tuyến rẻ hơn → kết thúc tìm kiếm.</text>
+    <rect x="1440" y="690" width="350" height="94" rx="12" fill="#fbf3e6"/>
+    <text x="1458" y="720" font-weight="800" fill="#b5761f">Hòa chi phí 12.5</text>
+    <text x="1458" y="746" fill="#36495a">Cùng 0 giao lộ → so thứ tự QR:</text>
+    <text x="1458" y="770" fill="#36495a">4→3… đứng trước 4→5… → chọn trên</text>
+  </g>
+</svg>
+<div class="foot">Số trong vòng tròn = thứ tự A* mở rộng nút. Ẩn các nhánh quay đầu về QR vừa đi (phạt +3.0, không dẫn tới tuyến rẻ hơn). Giả định: QR1 có 1 xe chờ (+4) và 1 xe bên trong (+6); mỗi đoạn giữa hai QR = 2 ô lưới.</div>
+</body>
+</html>

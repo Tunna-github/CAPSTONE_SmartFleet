@@ -153,8 +153,9 @@ public sealed class NavigationCoordinator
         lock (_gate)
         {
             if (FindQrCell(_stored.Map!, arucoId) == null) return;
-            if (restoredFromCache && _stored.RobotsRemovedFromTrack.Contains(robotCode)) return;
-            if (!restoredFromCache) _stored.RobotsRemovedFromTrack.Remove(robotCode);
+            // A robot Maintenance took off the route stays off it, whatever it reports,
+            // until Maintenance places it back through PlaceRobotOnTrack.
+            if (_stored.RobotsRemovedFromTrack.Contains(robotCode)) return;
             // A replay at the departure QR cannot release a corridor already claimed.
             if (_stored.RobotOccupancies.TryGetValue(robotCode, out var old) && old.CurrentArUcoId == arucoId) return;
             _stored.RobotOccupancies[robotCode] = new(arucoId);
@@ -193,6 +194,105 @@ public sealed class NavigationCoordinator
             }
             SaveLocked();
             return true;
+        }
+    }
+
+    public sealed record PlacementOption(int ArucoId, bool Available, string? Reason);
+    // QR where Maintenance put the robot back; its first camera report must match it.
+    private readonly Dictionary<string, int> _placements = new(StringComparer.OrdinalIgnoreCase);
+
+    public bool IsRemovedFromTrack(string code)
+    {
+        lock (_gate) return _stored.RobotsRemovedFromTrack.Contains(code);
+    }
+
+    public IReadOnlyList<PlacementOption> GetPlacementOptions(string code)
+    {
+        lock (_gate)
+        {
+            var taken = new Dictionary<int, string>();
+            foreach (var (other, occupancy) in _stored.RobotOccupancies)
+            {
+                if (string.Equals(other, code, StringComparison.OrdinalIgnoreCase)) continue;
+                taken.TryAdd(occupancy.CurrentArUcoId, $"Occupied by {other}");
+                if (occupancy.NextArUcoId is int next) taken.TryAdd(next, $"Reserved by {other}");
+            }
+            foreach (var (other, qr) in _placements)
+                if (!string.Equals(other, code, StringComparison.OrdinalIgnoreCase))
+                    taken.TryAdd(qr, $"Placement pending for {other}");
+            return _stored.Map!.Cells.SelectMany(row => row)
+                .Where(c => c.Type == "qr" && c.ArucoId is int)
+                .OrderBy(c => c.ArucoId)
+                .Select(c =>
+                {
+                    var qr = c.ArucoId!.Value;
+                    var reason = c.IsIntersection ? "Intersection: place the robot on a checkpoint outside the crossing"
+                        : taken.GetValueOrDefault(qr);
+                    return new PlacementOption(qr, reason == null, reason);
+                }).ToArray();
+        }
+    }
+
+    public void PlaceRobotOnTrack(string code, int arucoId)
+    {
+        lock (_gate)
+        {
+            if (!_stored.RobotsRemovedFromTrack.Contains(code))
+                throw new InvalidOperationException($"{code} is not off the route.");
+            var option = GetPlacementOptions(code).SingleOrDefault(o => o.ArucoId == arucoId)
+                ?? throw new InvalidOperationException($"QR{arucoId} is not on the active map.");
+            if (!option.Available) throw new InvalidOperationException($"QR{arucoId} cannot be used: {option.Reason}.");
+            _stored.RobotsRemovedFromTrack.Remove(code);
+            _stored.RobotOccupancies[code] = new(arucoId);
+            _placements[code] = arucoId;
+            SaveLocked();
+        }
+    }
+
+    public int? PendingPlacement(string code)
+    {
+        lock (_gate) return _placements.TryGetValue(code, out var qr) ? qr : null;
+    }
+
+    public void ConfirmPlacement(string code)
+    {
+        lock (_gate) _placements.Remove(code);
+    }
+
+    // Maintenance confirmed the stopped robot was physically moved off the route
+    // outside any crossing. A robot that still owns a crossing must use crossing recovery.
+    public string? OffRouteRemovalBlocker(string code)
+    {
+        lock (_gate)
+        {
+            var held = _intersections.Values.FirstOrDefault(t =>
+                string.Equals(t.ActiveRobotCode, code, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(t.HeldRobotCode, code, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(t.Recovery?.RobotCode, code, StringComparison.OrdinalIgnoreCase));
+            return held == null ? null :
+                $"{code} still holds crossing QR{held.ArucoId}. Complete crossing recovery there first.";
+        }
+    }
+
+    public void RemoveRobotFromTrack(string code)
+    {
+        lock (_gate)
+        {
+            if (OffRouteRemovalBlocker(code) is { } blocker) throw new InvalidOperationException(blocker);
+            foreach (var traffic in _intersections.Values)
+            {
+                traffic.Waiting.Remove(code);
+                if (traffic.Waiting.Count == 0) traffic.QueueOpenedAtUtc = DateTime.MinValue;
+            }
+            if (_robots.TryGetValue(code, out var robot))
+            {
+                robot.IntersectionId = null; robot.NextArUcoId = null; robot.RequiresFreshRouteReport = true;
+            }
+            // The robot returns to the map only after a fresh camera checkpoint.
+            _stored.RobotOccupancies.Remove(code);
+            _stored.RobotsRemovedFromTrack.Add(code);
+            _placements.Remove(code);
+            SaveLocked();
         }
     }
 

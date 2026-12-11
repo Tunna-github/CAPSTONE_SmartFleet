@@ -35,7 +35,7 @@ export function LoginPage() {
             const target = role === "admin"
                 ? "/admin"
                 : role === "maintenance"
-                    ? "/dashboard/robots"
+                    ? "/dashboard/maintenance"
                     : "/dashboard";
             navigate(target, { replace: true });
         }

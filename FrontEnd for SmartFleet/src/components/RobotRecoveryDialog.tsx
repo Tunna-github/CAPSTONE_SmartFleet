@@ -24,6 +24,9 @@ interface RecoveryCase {
     blockers: string[];
     canRecoverTask: boolean;
     taskRecoveryCompleted: boolean;
+    removedFromRoute?: boolean;
+    pendingPlacementArUcoId?: number | null;
+    placementOptions?: { arucoId: number; available: boolean; reason: string | null }[];
 }
 
 const inspection = { stopped: false, accounted: false, returned: false, clear: false };
@@ -47,6 +50,8 @@ export default function RobotRecoveryDialog({ robot, onClose, onChange }: {
     const [checks, setChecks] = useState(inspection);
     const [clearedBerth, setClearedBerth] = useState<number | null>(null);
     const [incidentNotes, setIncidentNotes] = useState<Record<number, string>>({});
+    const [placementQr, setPlacementQr] = useState("");
+    const [placed, setPlaced] = useState(false);
 
     const reload = useCallback(async () => {
         const ticket = ++latest.current;
@@ -167,6 +172,7 @@ export default function RobotRecoveryDialog({ robot, onClose, onChange }: {
                     {canComplete && <fieldset disabled={locked} className="space-y-2 rounded-lg border p-3">
                         <legend className="px-1 font-semibold">Physical recovery checklist</legend>
                         {confirm("stopped", "I isolated the faulty robot and confirmed it has stopped off the travel route.")}
+                        {!crossing && <p className="sf-muted text-xs">After recovery the robot leaves the route map and frees its last checkpoint. Its reports are ignored until you place it back on the route.</p>}
                         {cargoAlreadyRecorded
                             ? <p className="text-sm">Cargo recovery was confirmed for this assignment.</p>
                             : confirm("accounted", "I confirmed the load is removed and accounted for.")}
@@ -186,6 +192,36 @@ export default function RobotRecoveryDialog({ robot, onClose, onChange }: {
                                 return data.message;
                             })}>Complete recovery</button>
                     </fieldset>}
+                    {item.removedFromRoute && !canComplete && <fieldset disabled={locked} className="space-y-2 rounded-lg border p-3">
+                        <legend className="px-1 font-semibold">Place robot back on the route</legend>
+                        <p className="text-sm">The robot is off the route. Its position reports are ignored and its old checkpoint is free for other robots.
+                            After repairing it, put it on a free checkpoint and record that checkpoint here.</p>
+                        <label className="block text-sm">Checkpoint where you placed the robot
+                            <select className="sf-input mt-1 block w-full" value={placementQr} onChange={event => setPlacementQr(event.target.value)}>
+                                <option value="">Select a free checkpoint</option>
+                                {item.placementOptions?.map(option => <option key={option.arucoId} value={option.arucoId} disabled={!option.available}>
+                                    QR{option.arucoId}{option.available ? "" : " · " + option.reason}
+                                </option>)}
+                            </select>
+                        </label>
+                        <label className="flex items-start gap-2 text-sm">
+                            <input type="checkbox" checked={placed} onChange={event => setPlaced(event.target.checked)} />
+                            I placed the repaired robot back on the route at this checkpoint, facing along the lane.
+                        </label>
+                        <button type="button" className="sf-button sf-button-primary"
+                            disabled={locked || !placementQr || !placed || reason.trim().length < 10}
+                            onClick={() => void act(async () => {
+                                const { data } = await apiClient.post<{ message: string }>("/api/v1/robots/" + item.robotId + "/placement", {
+                                    mapRevision: item.mapRevision, arucoId: Number(placementQr), reason: reason.trim(), robotPlacedOnRoute: placed,
+                                });
+                                setPlacementQr(""); setPlaced(false);
+                                return data.message;
+                            })}>I placed the robot back on the route</button>
+                        {reason.trim().length < 10 && <p className="sf-muted text-xs">Enter recovery notes (at least 10 characters) first.</p>}
+                    </fieldset>}
+                    {item.pendingPlacementArUcoId != null && <p className="sf-notice text-sm">
+                        Placed at QR{item.pendingPlacementArUcoId}. Waiting for the robot to scan this checkpoint.
+                    </p>}
                     <section className="space-y-2" aria-label="Open incidents">
                         {item.incidents.map(incident => <div key={incident.incidentId} className="space-y-2 rounded-lg border p-3">
                             <p className="text-sm">{incident.severity} · {incident.description}</p>

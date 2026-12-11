@@ -67,8 +67,7 @@ public sealed class QrDemoProgressWorker(IServiceScopeFactory scopes, IConfigura
                 {
                     var localization = routes.ReceiveProgress(parts[2], report);
                     result = new(localization.Accepted, localization.Reason);
-                }
-                var ack = publisher.PublishAsync($"smartfleet/robot/{parts[2]}/qr-progress-ack", JsonSerializer.Serialize(new
+                }                var ack = publisher.PublishAsync($"smartfleet/robot/{parts[2]}/qr-progress-ack", JsonSerializer.Serialize(new
                 { eventId = report.EventId, missionId = report.MissionId, accepted = result.Accepted,
                     reason = result.Reason, action = result.Action }, Options), stoppingToken);
                 try

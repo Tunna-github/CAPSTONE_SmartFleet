@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>SmartFleet – A* chi phí tuyến đường</title>
+<style>
+  :root { --navy:#16293d; --teal:#137a63; --red:#c0392b; --amber:#b5761f; --blue:#2f6fa8;
+          --muted:#5b6b7a; --line:#d9e2e8; --soft:#f1f6f5; }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  body { width:1920px; height:1080px; background:#fff; font-family:"Segoe UI", "Noto Sans", Arial, sans-serif;
+         color:var(--navy); overflow:hidden; }
+  .bar { height:14px; background:var(--navy); }
+  .wrap { padding:26px 70px 0 70px; }
+  .kicker { color:var(--teal); font-weight:700; letter-spacing:1px; font-size:20px; }
+  h1 { font-size:58px; font-weight:800; margin-top:4px; }
+  .sub { font-size:24px; color:var(--muted); margin-top:6px; }
+  .grid { display:grid; grid-template-columns: 820px 1fr; gap:56px; margin-top:28px; }
+
+  .formula { background:var(--soft); border-left:8px solid var(--teal); border-radius:10px; padding:20px 28px; }
+  .formula .f { font-size:44px; font-weight:800; text-align:center; letter-spacing:1px; }
+  .formula .f span.g { color:var(--blue); } .formula .f span.h { color:var(--teal); }
+  .legend { display:flex; gap:26px; margin-top:12px; font-size:20px; justify-content:center; }
+  .legend b.g { color:var(--blue); } .legend b.h { color:var(--teal); }
+
+  .step { margin-top:20px; font-size:22px; font-weight:700; }
+  .eq { margin-top:8px; background:#fff; border:2px solid var(--line); border-radius:10px; padding:14px 18px;
+        font-size:23px; font-weight:700; text-align:center; }
+  .eq .c1{color:var(--blue)} .eq .c2{color:var(--amber)} .eq .c3{color:var(--red)}
+
+  table { width:100%; border-collapse:collapse; margin-top:16px; font-size:21px; }
+  th { background:var(--navy); color:#fff; text-align:left; padding:10px 16px; font-size:19px; }
+  td { padding:9px 16px; border-bottom:1px solid var(--line); }
+  td.v { text-align:right; font-weight:800; width:150px; }
+  tr:nth-child(even) td { background:#f7fafb; }
+  .tag { display:inline-block; width:14px; height:14px; border-radius:3px; margin-right:10px; vertical-align:middle; }
+  .notes { display:flex; gap:14px; margin-top:16px; }
+  .note { flex:1; background:var(--soft); border-radius:10px; padding:12px 16px; font-size:18px; line-height:1.35; }
+  .note b { color:var(--teal); }
+
+  .panel { border:2px solid var(--line); border-radius:14px; padding:18px 22px 16px; }
+  .panel h2 { font-size:26px; font-weight:800; }
+  .panel .cap { font-size:18px; color:var(--muted); margin-top:2px; }
+  .routes { display:grid; grid-template-columns:1fr 1fr; gap:16px; margin-top:6px; }
+  .route { border-radius:10px; padding:12px 16px; font-size:19px; line-height:1.45; }
+  .route.a { background:#fbeeec; border:2px solid #e8b9b2; }
+  .route.b { background:#e9f5f1; border:2px solid #9fd0c1; }
+  .route .t { font-weight:800; font-size:21px; }
+  .route .tot { font-size:30px; font-weight:800; margin-top:4px; }
+  .route.a .tot { color:var(--red); } .route.b .tot { color:var(--teal); }
+  .foot { font-size:17px; color:var(--muted); margin-top:10px; }
+</style>
+</head>
+<body>
+<div class="bar"></div>
+<div class="wrap">
+  <div class="kicker">SMARTFLEET · PATH PLANNING</div>
+  <h1>A* – Tính chi phí tuyến đường</h1>
+  <div class="sub">Mỗi bước đi cộng thêm chi phí di chuyển, phạt rẽ và độ đông của giao lộ; robot đi theo tuyến có tổng chi phí nhỏ nhất.</div>
+
+  <div class="grid">
+    <!-- LEFT: formula and cost table -->
+    <div>
+      <div class="formula">
+        <div class="f">f(n) = <span class="g">g(n)</span> + <span class="h">h(n)</span></div>
+        <div class="legend">
+          <div><b class="g">g(n)</b>: chi phí đã đi từ điểm xuất phát</div>
+          <div><b class="h">h(n)</b>: khoảng cách Euclid còn lại tới đích</div>
+        </div>
+      </div>
+
+      <div class="step">Chi phí cộng thêm khi đi sang QR kế tiếp</div>
+      <div class="eq">g(mới) = g(n) + <span class="c1">quãng đường</span> + <span class="c2">phạt đổi hướng</span> + <span class="c3">trễ tại giao lộ</span></div>
+
+      <table>
+        <tr><th>Thành phần</th><th style="text-align:right">Chi phí</th></tr>
+        <tr><td><span class="tag" style="background:var(--blue)"></span>Mỗi ô lưới di chuyển</td><td class="v">1.0</td></tr>
+        <tr><td><span class="tag" style="background:var(--amber)"></span>Rẽ trái / rẽ phải</td><td class="v">+1.5</td></tr>
+        <tr><td><span class="tag" style="background:var(--amber)"></span>Quay đầu</td><td class="v">+3.0</td></tr>
+        <tr><td><span class="tag" style="background:var(--red)"></span>Mỗi robot đang chờ ở giao lộ</td><td class="v">+4.0</td></tr>
+        <tr><td><span class="tag" style="background:var(--red)"></span>Mỗi robot đang ở trong giao lộ</td><td class="v">+6.0</td></tr>
+        <tr><td><span class="tag" style="background:var(--red)"></span>Mỗi mission sắp đi qua giao lộ</td><td class="v">+2.0</td></tr>
+        <tr><td><span class="tag" style="background:#7d8a96"></span>QR bị chặn / giao lộ chờ giải phóng</td><td class="v">Loại bỏ</td></tr>
+      </table>
+
+      <div class="notes">
+        <div class="note"><b>Hướng xe</b> là một phần trạng thái tìm kiếm, nên A* tính đúng chi phí rẽ.</div>
+        <div class="note"><b>Hòa chi phí</b> → chọn tuyến qua ít giao lộ hơn, rồi theo thứ tự QR, để kết quả luôn lặp lại.</div>
+      </div>
+    </div>
+
+    <!-- RIGHT: worked example on Map 1 -->
+    <div class="panel">
+      <h2>Ví dụ trên Map 1: R01 đi từ QR4 → QR7</h2>
+      <div class="cap">R01 đang hướng Đông · QR1 là giao lộ, đang có 1 xe bên trong và 1 xe chờ · mỗi đoạn giữa hai QR = 2 ô lưới</div>
+
+      <svg width="900" height="520" viewBox="0 0 900 520" xmlns="http://www.w3.org/2000/svg" style="display:block;margin:6px auto 0">
+        <defs>
+          <marker id="arrG" viewBox="0 0 10 10" markerUnits="userSpaceOnUse" markerWidth="26" markerHeight="26"
+                  refX="8" refY="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#137a63"/></marker>
+          <marker id="arrR" viewBox="0 0 10 10" markerUnits="userSpaceOnUse" markerWidth="24" markerHeight="24"
+                  refX="8" refY="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#c0392b"/></marker>
+        </defs>
+        <!-- roads (grid 3x3): x = 150, 450, 750 ; y = 80, 260, 440 -->
+        <g stroke="#d9e2e8" stroke-width="26" stroke-linecap="round">
+          <line x1="150" y1="80" x2="750" y2="80"/><line x1="150" y1="260" x2="750" y2="260"/>
+          <line x1="150" y1="440" x2="750" y2="440"/><line x1="150" y1="80" x2="150" y2="440"/>
+          <line x1="450" y1="80" x2="450" y2="440"/><line x1="750" y1="80" x2="750" y2="440"/>
+        </g>
+        <!-- intersection zone -->
+        <rect x="385" y="168" width="130" height="150" rx="14" fill="#fbeeec" stroke="#c0392b" stroke-width="3" stroke-dasharray="8 6"/>
+
+        <!-- Route A: straight through QR1 (rejected) -->
+        <path d="M185,250 L715,250" stroke="#c0392b" stroke-width="7" stroke-dasharray="16 10" fill="none" marker-end="url(#arrR)"/>
+        <!-- Route B: top detour (chosen) -->
+        <path d="M140,225 L140,92 L738,92 L738,225" stroke="#137a63" stroke-width="9" fill="none"
+              stroke-linejoin="round" marker-end="url(#arrG)"/>
+
+        <!-- turn markers on route B -->
+        <!-- turn penalties: at QR4 (E→N), QR3 (N→E), QR8 (E→S) -->
+        <g font-size="17" font-weight="800" fill="#fff" text-anchor="middle">
+          <g fill="#b5761f"><rect x="34" y="200" width="78" height="28" rx="14"/>
+            <rect x="34" y="20" width="78" height="28" rx="14"/><rect x="788" y="20" width="78" height="28" rx="14"/></g>
+          <text x="73" y="220">rẽ +1.5</text><text x="73" y="40">rẽ +1.5</text><text x="827" y="40">rẽ +1.5</text>
+        </g>
+
+        <!-- QR nodes -->
+        <g font-size="22" font-weight="800" text-anchor="middle">
+          <g fill="#fff" stroke="#16293d" stroke-width="3">
+            <circle cx="150" cy="80" r="30"/><circle cx="450" cy="80" r="30"/><circle cx="750" cy="80" r="30"/>
+            <circle cx="450" cy="260" r="30"/>
+            <circle cx="150" cy="440" r="30"/><circle cx="450" cy="440" r="30"/><circle cx="750" cy="440" r="30"/>
+          </g>
+          <circle cx="150" cy="260" r="34" fill="#2f6fa8"/>
+          <circle cx="750" cy="260" r="34" fill="#137a63"/>
+          <g fill="#16293d">
+            <text x="150" y="88">3</text><text x="450" y="88">2</text><text x="750" y="88">8</text>
+            <text x="450" y="268">1</text>
+            <text x="150" y="448">5</text><text x="450" y="448">0</text><text x="750" y="448">6</text>
+          </g>
+          <text x="150" y="268" fill="#fff">4</text>
+          <text x="750" y="268" fill="#fff">7</text>
+        </g>
+        <g font-size="18" font-weight="700" text-anchor="middle">
+          <text x="150" y="318" fill="#2f6fa8">Xuất phát</text>
+          <text x="750" y="318" fill="#137a63">Đích</text>
+          <text x="450" y="340" fill="#c0392b">Giao lộ QR1</text>
+        </g>
+
+        <!-- robot heading east at QR4 -->
+        <g transform="translate(206,300)">
+          <text font-size="16" font-weight="700" fill="#2f6fa8">R01 → Đông</text>
+        </g>
+
+        <!-- robots at the intersection -->
+        <g>
+          <rect x="422" y="178" width="56" height="30" rx="8" fill="#c0392b"/>
+          <text x="450" y="199" font-size="16" font-weight="800" fill="#fff" text-anchor="middle">R02</text>
+          <rect x="422" y="356" width="56" height="30" rx="8" fill="#e08a7e"/>
+          <text x="450" y="377" font-size="16" font-weight="800" fill="#fff" text-anchor="middle">R05</text>
+          <text x="528" y="190" font-size="16" font-weight="700" fill="#c0392b">R02 trong giao lộ +6.0</text>
+          <text x="488" y="377" font-size="16" font-weight="700" fill="#c0392b">R05 đang chờ +4.0</text>
+        </g>
+
+        <!-- h(n) -->
+        <line x1="150" y1="490" x2="750" y2="490" stroke="#137a63" stroke-width="2" stroke-dasharray="4 6"/>
+        <text x="450" y="512" font-size="17" font-weight="700" fill="#137a63" text-anchor="middle">h(QR4) = khoảng cách thẳng tới QR7 = 4 ô → 4.0</text>
+      </svg>
+
+      <div class="routes">
+        <div class="route a">
+          <div class="t">Tuyến A · QR4 → QR1 → QR7</div>
+          Đi 4 ô: 4.0 · không rẽ: 0<br>
+          QR1: 1 xe chờ +4.0, 1 xe bên trong +6.0
+          <div class="tot">= 14.0 ✗</div>
+        </div>
+        <div class="route b">
+          <div class="t">Tuyến B · QR4 → 3 → 2 → 8 → 7</div>
+          Đi 8 ô: 8.0 · rẽ 3 lần: 3 × 1.5 = 4.5<br>
+          Không qua giao lộ: 0
+          <div class="tot">= 12.5 ✓ A* chọn</div>
+        </div>
+      </div>
+      <div class="foot">Nếu QR1 trống, tuyến A chỉ tốn 4.0 và robot đi thẳng. Chi phí là ước tính theo tình trạng giao thông lúc lập tuyến; khi chạy, quyền qua giao lộ và LiDAR vẫn điều khiển GO/SLOW/STOP.</div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

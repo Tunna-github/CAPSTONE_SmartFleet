@@ -8,6 +8,8 @@ public sealed record RecoverRobotRequest(int MapRevision, long? ExpectedAssignme
     Guid? CrossingRequestId, string Reason, bool RobotStoppedAndIsolated, bool CargoAccountedFor,
     bool LoadReturnedToPickup, bool CrossingAndExitsClear);
 
+public sealed record PlaceRobotRequest(int MapRevision, int ArucoId, string Reason, bool RobotPlacedOnRoute);
+
 public sealed class RobotRecoveryService(SmartFleetDbContext db, IConfiguration config,
     NavigationCoordinator navigation, QrDemoRouteService routes, TaskInterventionService interventions,
     CrossingRecoveryService crossings)
@@ -72,6 +74,10 @@ public sealed class RobotRecoveryService(SmartFleetDbContext db, IConfiguration 
                 i.BlockedPendingPhysicalClearance, i.Recovery }),
             Corridors = HeldCorridors(robot), Charging = charging, Berths = berths, Blockers = blockers,
             CanRecoverTask = CanRecoverTask(robot, assignment),
+            RemovedFromRoute = SameMap(robot) && navigation.IsRemovedFromTrack(robot.RobotCode),
+            PendingPlacementArUcoId = SameMap(robot) ? navigation.PendingPlacement(robot.RobotCode) : null,
+            PlacementOptions = SameMap(robot) && navigation.IsRemovedFromTrack(robot.RobotCode)
+                ? navigation.GetPlacementOptions(robot.RobotCode) : [],
             TaskRecoveryCompleted = assignment is { AssignmentStatus: "FAILED", EndedAt: not null, ReassignmentReason: not null }
         };
     }
@@ -85,6 +91,10 @@ public sealed class RobotRecoveryService(SmartFleetDbContext db, IConfiguration 
     internal IReadOnlyList<string> NavigationBlockers(Robot robot)
     {
         var issues = new List<string>();
+        if (SameMap(robot) && navigation.IsRemovedFromTrack(robot.RobotCode))
+            issues.Add("The robot is off the route. Maintenance must place it back on a free checkpoint first.");
+        else if (SameMap(robot) && navigation.PendingPlacement(robot.RobotCode) is int placed)
+            issues.Add($"Waiting for the robot to scan QR{placed}, where Maintenance placed it.");
         issues.AddRange(HeldCrossings(robot).Select(crossing =>
             $"QR{crossing.IntersectionArUcoId} still holds this robot's crossing reservation."));
         if (HeldCorridors(robot).Count > 0) issues.Add("The previous corridor is still held. Verify its physical clearance and obtain a fresh checkpoint.");
@@ -116,6 +126,25 @@ public sealed class RobotRecoveryService(SmartFleetDbContext db, IConfiguration 
                 assignment.AssignmentStatus == "FAILED" ? "recover-requeue" : "force-cancel", ct))
             issues.Add("The controller has not acknowledged the recovery stop for the previous assignment.");
         return issues;
+    }
+
+    public async Task<string> PlaceAsync(int id, PlaceRobotRequest request, int maintenanceId, CancellationToken ct)
+    {
+        var reason = request.Reason?.Trim() ?? "";
+        if (reason.Length is < 10 or > 400 || !request.RobotPlacedOnRoute)
+            throw new ArgumentException("Enter notes of at least 10 characters and confirm that you placed the robot back on the route.");
+        var robot = await db.Robots.SingleOrDefaultAsync(r => r.RobotId == id, ct)
+            ?? throw new KeyNotFoundException("Robot not found.");
+        if (request.MapRevision != routes.CurrentMapRevision || !SameMap(robot))
+            throw new InvalidOperationException("The active warehouse map changed. Refresh the recovery workspace.");
+        if (await db.TaskAssignments.AnyAsync(a => a.RobotId == id && a.AssignmentStatus == "ACTIVE", ct))
+            throw new InvalidOperationException("Recover the robot's active assignment before placing it back on the route.");
+        navigation.PlaceRobotOnTrack(robot.RobotCode, request.ArucoId);
+        db.SystemAuditLogs.Add(new SystemAuditLog { UserId = maintenanceId, ActionCategory = "ROBOT_RECOVERY",
+            ActionName = "PLACED_ON_ROUTE", EntityType = "Robot", EntityId = id.ToString(), CreatedAt = DateTime.UtcNow,
+            Description = $"{robot.RobotCode} placed back at QR{request.ArucoId}. {reason}" });
+        await db.SaveChangesAsync(ct);
+        return $"{robot.RobotCode} is reserved at QR{request.ArucoId}. Its reports are accepted again; it must scan QR{request.ArucoId} before it can return to service.";
     }
 
     public async Task<string> CompleteAsync(int id, RecoverRobotRequest request, int maintenanceId, CancellationToken ct)
@@ -150,7 +179,10 @@ public sealed class RobotRecoveryService(SmartFleetDbContext db, IConfiguration 
         if (!CanRecoverTask(robot, assignment) || !request.CargoAccountedFor || !request.LoadReturnedToPickup)
             throw new InvalidOperationException("A failed or interrupted assignment and confirmation of cargo at the original pickup are required.");
         await interventions.Act(assignment.TaskId, "recover-requeue",
-            new(reason, true, true, true, assignment.AssignmentId), maintenanceId, ct);
-        return "Task recovered and requeued. Review the remaining return-to-service checks.";
+            new(reason, true, true, true, assignment.AssignmentId,
+                // The checklist confirmed the robot stopped OFF the travel route,
+                // so its last checkpoint no longer blocks routing or stations.
+                RobotRemovedFromRouteConfirmed: request.RobotStoppedAndIsolated), maintenanceId, ct);
+        return "Task recovered and requeued. The robot was removed from the route map until it scans a fresh QR. Review the remaining return-to-service checks.";
     }
 }

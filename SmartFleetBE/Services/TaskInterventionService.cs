@@ -9,7 +9,7 @@ namespace SmartFleetBE.Services;
 
 public sealed record InterventionRequest(string Reason, bool PhysicalSafetyConfirmed = false,
     bool LoadRemovedConfirmed = false, bool LoadReturnedToPickupConfirmed = false,
-    long? ExpectedAssignmentId = null);
+    long? ExpectedAssignmentId = null, bool RobotRemovedFromRouteConfirmed = false);
 
 public static class CancellationPolicy
 {
@@ -162,6 +162,14 @@ public sealed class TaskInterventionService(SmartFleetDbContext db,
         var robot = assignment?.Robot;
         var mission = assignment?.Mission;
         string? command = null;
+        // Off-route confirmation only applies to stopping recoveries; a robot that
+        // still owns a crossing is cleared through crossing recovery instead.
+        var removeFromRoute = request.RobotRemovedFromRouteConfirmed && robot != null &&
+            action is "recover-requeue" or "force-cancel";
+        if (request.RobotRemovedFromRouteConfirmed && !removeFromRoute)
+            throw new InvalidOperationException("Off-route confirmation applies only to Maintenance recovery or force cancel.");
+        if (removeFromRoute && navigation?.OffRouteRemovalBlocker(robot!.RobotCode) is { } blocker)
+            throw new InvalidOperationException(blocker);
         // Capture the device snapshot BEFORE force cancellation changes any status.
         Audit(action, taskId, userId, request.Reason.Trim(), assignment, control, now, request);
         switch (action)
@@ -323,6 +331,13 @@ public sealed class TaskInterventionService(SmartFleetDbContext db,
         await tx.CommitAsync(ct);
         if (command == "FORCE_CANCEL" && robot?.RobotType == "PHYSICAL")
             routes.RequireFreshLocalization(robot.RobotCode);
+        if (removeFromRoute)
+        {
+            // Committed recovery first; the map then forgets the vacated checkpoint
+            // until the robot scans a fresh QR.
+            navigation?.RemoveRobotFromTrack(robot!.RobotCode);
+            routes.RemoveRobotPosition(robot!.RobotCode);
+        }
         return new { taskId, taskStatus = task.TaskStatus, state = control.State,
             paused = control.Paused, retryAt = task.ScheduledTime,
             message = action == "recover-requeue" ?

@@ -44,7 +44,7 @@ import { AuthProvider, useAuth, type Role } from "./context/AuthContext"
 function roleHome(role: Role): string {
   if (role === "admin") return "/admin"
 
-  if (role === "maintenance") return "/dashboard/robots"
+  if (role === "maintenance") return "/dashboard/maintenance"
 
   return "/dashboard"
 }
