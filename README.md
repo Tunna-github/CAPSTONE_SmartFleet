@@ -26,6 +26,10 @@ optional mode. Physical acceptance is still pending.
 For the full fleet database on an independent PostgreSQL instance per computer, use
 the [one-command SQL import and Docker startup](docs/local-database.md).
 
+For the two-robot Python MQTT demo on port 8096 and Fast Simulation on port 8097,
+see the [MQTT simulator handoff guide](Robot%20code/mqtt_simulator/README.md).
+Each demo creates its own PostgreSQL database and runs without Webots.
+
 For station-specific Operator accounts on both warehouses/maps, see
 [multi-Operator deployment and testing](docs/station-operators.md). Each transfer
 station has its own responsible account; verification is enforced by the backend
