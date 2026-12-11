@@ -1,0 +1,14 @@
+# 8096 only: one PostgreSQL volume per demo map, chosen by demo_stack.py, plus
+# a web image whose nginx forwards /demo-map/ to the host map manager.
+# The mount names a different volume key per map: a changed mount makes Compose
+# recreate the database container (renaming one volume key would not).
+services:
+  database:
+    volumes: !override
+      - ${DEMO_DATABASE_KEY:?Use demo_stack.py to select a demo map}:/var/lib/postgresql
+  web:
+    image: smartfleet-web-demo
+    volumes:
+      - ./Robot code/mqtt_simulator/demo-nginx.conf:/etc/nginx/conf.d/default.conf:ro
+volumes:
+  database-map2:

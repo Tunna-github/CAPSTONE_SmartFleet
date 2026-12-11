@@ -34,6 +34,36 @@ Mật khẩu mặc định của các tài khoản demo `admin`, `operator` và 
 3. Để kiểm tra sự cố, chọn robot và nhấn một kịch bản như **Bỏ lỡ mã kế tiếp** khi có task. **Mất MQTT 8 s** áp dụng cho toàn bộ robot trong app vì chúng dùng chung một kết nối. Giao diện ghi các lệnh, báo cáo và ACK để đối chiếu với SmartFleet.
 4. Khi backend còn assignment hoặc khóa giao lộ, hoàn tất recovery bên SmartFleet trước. Sau đó dùng **Định vị lại** để gửi READY mới. Nếu robot vẫn ở Maintenance, kiểm tra các incident và xác nhận đưa robot về Available bằng thao tác Maintenance thông thường. **Tắt simulator** chỉ thực hiện khi tài khoản Admin còn hiệu lực và không có assignment đang chạy.
 
+## Chuyển Map 1 ↔ Map 2 trên cổng 8096
+
+| Map | Robot | Database |
+| --- | --- | --- |
+| Map 1 | R01/R02, điều khiển bằng `app.py` | volume `smartfleet-mqtt-script-demo_database` |
+| Map 2 | R01/R02/R04/R05 trong Webots 3D, làn tách riêng, bốn bay sạc CHG1–CHG4 | volume `smartfleet-mqtt-script-demo_database-map2` |
+
+Mỗi map có database riêng nên chuyển qua lại không làm mất dữ liệu của map kia. Để đổi map từ trang web, mở PowerShell và để chạy lệnh sau:
+
+```powershell
+python "Robot code/mqtt_simulator/demo_stack.py" manager
+```
+
+Manager sẽ bật stack ở map đang chọn và chờ yêu cầu đổi map. Đăng nhập `admin`, vào **Warehouse Maps**, bấm **Map 1** hoặc **Map 2**, rồi bấm **Back up & switch**. Manager sẽ:
+
+1. Kiểm tra map hiện tại. Nếu còn assignment ACTIVE, mission đang chạy hoặc robot đang về sạc thì từ chối đổi map, và map vẫn giữ nguyên.
+2. Sao lưu database hiện tại vào `%USERPROFILE%\.smartfleet\mqtt-script-demo\backups`.
+3. Dừng backend và Webots.
+4. Gắn database của map được chọn rồi khởi động lại.
+
+Trang web tự tải lại khi map mới sẵn sàng. Lần đầu dùng Map 2, manager sẽ build image `smartfleet-webots` (mất vài phút), chuyển database Map 2 sang layout làn tách riêng và thêm R04/R05.
+
+Không cần manager cũng chọn được map bằng `demo_stack.py up` (Map 1) hoặc `demo_stack.py webots` (Map 2). Hai lệnh này kiểm tra an toàn giống hệt nút trên web.
+
+- Với Map 2, mở **Live tracking & handover**, chọn **Webots 3D** rồi **Connect 3D**. Mỗi trạm giao nhận có một tài khoản operator riêng, tên `operatorQR<số>map1`. Riêng QR1 dùng tài khoản `operator`.
+- Không chạy `app.py` khi đang ở Map 2, vì Webots dùng chung định danh R01/R02.
+- Web 8096 dùng image `smartfleet-web-demo`. Lần đầu chạy, `demo_stack.py` sẽ tự build image này.
+
+Mật khẩu của stack được lưu trong `%USERPROFILE%\.smartfleet\mqtt-script-demo\demo.env`, còn map đang chọn được lưu trong file `active-map` ở cùng thư mục. Nếu bạn còn file ở chỗ cũ `%LOCALAPPDATA%\SmartFleet\mqtt-script-demo`, file đó sẽ được tự chép sang chỗ mới.
+
 ## Phạm vi demo
 
 - READY, giao task, checkpoint theo thứ tự, chờ grant giao lộ, xác minh lấy/giao và hoàn tất.

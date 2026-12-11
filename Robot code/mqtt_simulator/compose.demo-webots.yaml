@@ -1,0 +1,25 @@
+# Map 2 (separated lanes, four charging bays) with the Webots 3D world for the
+# isolated 8096 demo. Load after compose.yaml, compose.demo.yaml and
+# compose.charging.yaml. Webots drives R01/R02/R04/R05, so do not run app.py at
+# the same time: it uses the same MQTT identities.
+services:
+  backend:
+    environment:
+      # Wall-clock limit per checkpoint. Webots on a CPU renderer runs well
+      # below real time, so the 120 s default stopped R02 mid-lane. 300 is the
+      # backend's maximum.
+      Navigation__SimulationCheckpointTimeoutSeconds: 300
+    volumes: !override
+      - backend-dual-lane-state:/app/App_Data
+  webots:
+    image: smartfleet-webots
+    profiles: !reset []
+    environment:
+      # Four 626x250 cameras: one render thread holds Webots near 0.08x real
+      # time; 8 threads measured about 0.18x (16 was no faster).
+      LP_NUM_THREADS: ${SIMULATION_RENDER_THREADS:-8}
+    volumes: !override
+      - simulator-dual-lane-state:/state
+volumes:
+  backend-dual-lane-state:
+  simulator-dual-lane-state:

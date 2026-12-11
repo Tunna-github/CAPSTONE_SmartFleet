@@ -4,6 +4,7 @@ import { apiClient } from "../api/client";
 import { stationRoles, useCatalog } from "../api/modules/catalog";
 import { getMapReadiness, type CheckpointRole, type MapReadiness } from "../api/modules/navigation";
 import CheckpointStationEditor from "../components/CheckpointStationEditor";
+import DemoMapSwitch from "../components/DemoMapSwitch";
 import { PageHeader } from "../components/SharedUI";
 import { WarehouseGrid, type WarehouseCell } from "../components/WarehouseGrid";
 import { useWarehouseMap } from "../context/WarehouseMapContext";
@@ -166,6 +167,7 @@ export default function WarehouseMapsPage() {
         onClick={() => void syncMap(true)}>{mapSaving ? "Saving…" : "Save to Database"}</button>
     </PageHeader>
     <div className="flex-1 space-y-3 overflow-auto px-6 py-4">
+      <DemoMapSwitch />
       <p className="text-xs text-[var(--text-faint)]">Saved map revision: {mapRevision ?? "not loaded"}{mapDirty && " · Unsaved map edits"}</p>
       <div className="sf-card p-3 flex flex-wrap gap-4 items-center text-sm">
         <label><input type="checkbox" checked={directedLinks} disabled={busy} onChange={e=>setDirectedLinks(e.target.checked)} /> Ordered one-way lanes</label>
