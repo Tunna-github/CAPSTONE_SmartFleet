@@ -1,0 +1,92 @@
+{
+  "date": "2026-11-29",
+  "timezone": "Asia/Saigon",
+  "branch": "feat/aiven-warehouses-task-resume",
+  "scope": [
+    "Station operator accounts and authorization for both warehouse maps",
+    "Shared fleet/mission updates and LAN request IDs",
+    "Admin selection of 0/1/2 simulation robots and QR/heading",
+    "Safe handoff of the exclusive shared-database coordinator"
+  ],
+  "beforeCommitChecks": {
+    "backend": {
+      "passed": 261,
+      "failed": 0,
+      "command": "dotnet test tests/SmartFleetBE.Tests/SmartFleetBE.Tests.csproj --no-restore --verbosity quiet",
+      "operationalAivenUsed": false
+    },
+    "python": {
+      "passed": 102,
+      "failed": 0,
+      "command": "python -m unittest discover -s tests -p 'test_*.py'"
+    },
+    "typescript": "passed: tsc --noEmit",
+    "playwright": {
+      "passed": 41,
+      "failed": 0,
+      "flaky": 0,
+      "skipped": 0,
+      "api": "mocked; live operator test disabled",
+      "suites": [
+        "station-operators.spec.ts",
+        "simulation-demo.spec.ts",
+        "shared-maps.spec.ts",
+        "operations-workspace.spec.ts",
+        "verification.spec.ts",
+        "simulation.spec.ts"
+      ]
+    },
+    "diffWhitespace": "passed",
+    "secretReview": "Changed files checked against private Aiven connection/password and bridge/JWT secret values; no matches. Private environment, CA, dumps, profiles and journals excluded."
+  },
+  "earlierDevelopmentValidation": {
+    "postgresSimulationSetupTestsPassed": 8,
+    "postgresTarget": "temporary local test database, isolated schemas; not operational Aiven",
+    "dockerImagesBuilt": [
+      "backend",
+      "web",
+      "webots"
+    ],
+    "liveMap1SimulationCountsVerified": [
+      0,
+      1,
+      2
+    ],
+    "verification": "Enabled virtual bodies confirmed QR4/QR0 using actual Webots camera/IMU and measured observer poses; zero simulation mode had no simulation pose.",
+    "lanBrowsers": "Independent Admin/operator contexts saw the same setup; operator controls disabled and write API returned 403.",
+    "dataPreservationComparedToBackup": {
+      "R03Rows": 1,
+      "TransportTasksRows": 27,
+      "TaskAssignmentsRows": 22,
+      "MissionsRows": 22,
+      "DeliveryVerificationsRows": 30,
+      "allComparedRowsUnchanged": true,
+      "physicalCheckpointHoldsRetained": [
+        6,
+        7
+      ]
+    },
+    "stationFeatureReport": "station-operators-validation-2026-11-29.json"
+  },
+  "coordinatorHandoff": {
+    "observedAtLocal": "2026-11-29 14:01 Asia/Saigon",
+    "database": "smartfleet_shared",
+    "oldLocalBackend": "smartfleet-backend-1",
+    "noActiveTasksMissionsOrCharging": true,
+    "robotSafety": "User explicitly confirmed all physical robots stopped safely before stopping backend.",
+    "normalContainerStop": true,
+    "exitCode": 0,
+    "oldPostgresLeaseSessionGone": true,
+    "anotherLeaseAcquiredAtLocal": "2026-11-29 14:01:10 Asia/Saigon",
+    "userConfirmedOtherLaptopLogin": true,
+    "forcedPostgresDisconnect": false,
+    "databaseDataEditedByHandoffCommands": false,
+    "localBackendKeptStoppedDuringCommitChecks": true
+  },
+  "limits": [
+    "Runtime observations are dated snapshots, not live status.",
+    "No real JetRacer movement or physical intersection test in these checks; R03 was offline.",
+    "Two physical robots still require distinct registered/allowlisted PHYSICAL identities.",
+    "One coordinator/world at a time; station permissions are not tenant data isolation."
+  ]
+}

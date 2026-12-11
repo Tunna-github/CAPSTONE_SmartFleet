@@ -4,9 +4,12 @@ export type MQTTStatus = "ONLINE" | "OFFLINE";
 
 export interface Task {
     taskId?: number | string;
+    warehouseId?: number; warehouseName?: string;
     id: string; pickup: string; delivery: string; packageInfo: string;
+    dispatchMode?: "AUTO" | "MANUAL";
+    packageCode?: string | null;
     priority: Priority; robotId: string | null; status: TaskStatus; created: string;
-    createdAt?: string; completedAt?: string | null;
+    createdAt?: string; assignedAt?: string | null; completedAt?: string | null;
 }
 
 export interface Robot {
@@ -22,6 +25,8 @@ export interface LogEntry {
 export interface RobotPos {
     heading?: number;
     positionLabel?: string;
+    odometryKey?: string;
+    odometryAnimate?: boolean;
     id: string; x: number; y: number; tx: number; ty: number;
     battery: number; mqtt: MQTTStatus; missionId: string | null; color: string;
 }

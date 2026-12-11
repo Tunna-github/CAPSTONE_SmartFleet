@@ -10,6 +10,9 @@ public sealed class WarehouseMapDocument
     public int Columns { get; set; } = 28;
     public List<List<WarehouseMapCell>> Cells { get; set; } = [];
     public List<List<string>> Links { get; set; } = [];
+    // Old commissioned maps are bidirectional. Lane maps preserve ordered edges.
+    public bool DirectedLinks { get; set; }
+    public string MarkerDictionary { get; set; } = "DICT_4X4_50";
 }
 
 public sealed class WarehouseMapCell
@@ -54,7 +57,14 @@ public sealed class ManualClearRequest
 {
     public bool PhysicalAreaConfirmedClear { get; set; }
     public string Reason { get; set; } = "";
+    public string? ExpectedClearanceToken { get; set; }
 }
+
+public sealed record RequestCrossingRecovery(string ExpectedClearanceToken, string Reason);
+public sealed record ConfirmCrossingRecovery(Guid RequestId, string Reason,
+    bool RobotIsolatedOffRoute, bool CrossingAndExitsClear, bool LoadReturnedToPickup);
+public sealed record CrossingRecoveryView(Guid RequestId, string RobotCode, long? TaskId,
+    long? AssignmentId, int RequestedBy, string Reason, DateTime RequestedAtUtc);
 
 public sealed class RobotNavigationEvent
 {
@@ -74,6 +84,8 @@ public sealed class RobotArUcoScanReport
     // Must be present. Use explicit null only when the planned route ends.
     [JsonRequired]
     public int? NextArUcoId { get; set; }
+    // Look beyond a lane merge before entering it; never queue across a bay exit.
+    public int? FollowingArUcoId { get; set; }
 }
 
 public sealed class ApproachingRobotView
@@ -100,13 +112,24 @@ public sealed class NavigationDirective
     public DateTime ExpiresAtUtc { get; init; }
 }
 
+public sealed record IntersectionPassage(Guid GrantId, string RobotCode, string Event,
+    DateTime RecordedAtUtc, int? CheckpointArUcoId);
+
+public sealed record CorridorHold(string RobotCode, int FromArUcoId, int ToArUcoId);
+
+public sealed record MotionPermission(int FromArUcoId, int ToArUcoId, DateTime SinceUtc, DateTime ExpiresAtUtc);
+
 public sealed class IntersectionTrafficView
 {
     public int IntersectionArUcoId { get; init; }
     public string? ActiveRobotCode { get; init; }
     public bool ActiveRobotEntered { get; init; }
     public bool BlockedPendingPhysicalClearance { get; init; }
+    public string? ClearanceToken { get; init; }
+    public string? HeldRobotCode { get; init; }
+    public CrossingRecoveryView? Recovery { get; init; }
     public int LastServedRobotId { get; init; }
+    public IReadOnlyList<IntersectionPassage> History { get; init; } = [];
     // Waiting + granted but not yet entered. Inside/occupied is counted separately.
     public int ApproachingCount { get; init; }
     public int WaitingCount { get; init; }
@@ -142,6 +165,7 @@ public sealed class NavigationStoredState
     public List<StoredIntersectionLock> IntersectionLocks { get; set; } = [];
     // Last camera checkpoint and any claimed corridor remain occupied across disconnects.
     public Dictionary<string, StoredRobotOccupancy> RobotOccupancies { get; set; } = [];
+    public HashSet<string> RobotsRemovedFromTrack { get; set; } = [];
 }
 
 public sealed record StoredRobotOccupancy(int CurrentArUcoId, int? NextArUcoId = null);
@@ -151,5 +175,7 @@ public sealed class StoredIntersectionLock
     public int ArucoId { get; set; }
     public string? GrantedRobotCode { get; set; }
     public int LastServedRobotId { get; set; }
+    public List<IntersectionPassage> History { get; set; } = [];
     public bool Blocked { get; set; }
+    public CrossingRecoveryView? Recovery { get; set; }
 }

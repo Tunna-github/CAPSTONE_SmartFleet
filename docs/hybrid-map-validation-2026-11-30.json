@@ -1,0 +1,31 @@
+{
+  "date": "2026-11-30",
+  "backendTests": { "passed": 284, "failed": 0 },
+  "frontendTests": { "passed": 30, "failed": 0, "apiResponsesMocked": true },
+  "hostPythonAndSqlTests": { "passed": 27, "failed": 0, "postgresCasesInDisposableContainer": 9 },
+  "typeScript": "passed",
+  "dockerBuild": ["backend", "web", "webots"],
+  "liveWebotsWorldTransitions": [
+    { "target": "map2", "state": "SUCCEEDED", "cameraLocalizedRobots": ["R01", "R02", "R04", "R05"] },
+    { "target": "map1", "state": "SUCCEEDED", "cameraLocalizedRobots": ["R01", "R02"] }
+  ],
+  "liveMap1ModeChanges": [
+    { "mode": "PHYSICAL_ONLY", "state": "SUCCEEDED", "simulatedBodies": [] },
+    { "mode": "SIMULATION_ONLY", "state": "SUCCEEDED", "simulatedBodies": ["R01"] },
+    { "mode": "HYBRID", "state": "SUCCEEDED", "simulatedBodies": ["R01", "R02"] }
+  ],
+  "preservationVerified": {
+    "physicalDatabaseRow": true,
+    "physicalWarehouse": "map1",
+    "physicalLastCheckpoint": 6,
+    "physicalRetainedCorridor": [6, 7],
+    "physicalOccupancyUnchanged": true,
+    "unrelatedRobotRowsUnchangedInPostgresTests": true,
+    "fullAivenBackupVerifiedBeforeRegistryAddition": true
+  },
+  "finalState": { "map": "map1", "mode": "HYBRID", "simulationRobots": ["R01", "R02"] },
+  "physicalRobotConnectedDuringTests": false,
+  "physicalNotebookStarted": false,
+  "physicalMotionTested": false,
+  "newSimulatedRobotsTransportMissionExecutedDuringThisRun": false
+}

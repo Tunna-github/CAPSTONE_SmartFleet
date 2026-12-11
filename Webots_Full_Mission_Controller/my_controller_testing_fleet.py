@@ -25,6 +25,8 @@ import datetime as sf_datetime
 import paho.mqtt.client as mqtt
 from controller import Robot, Keyboard
 from aruco_localization import PoseEstimator, HeadingFusion
+from task_resume import PausedMission
+from simulation_battery import SimulatedBattery
 
 # ============================================================
 # TEST CONFIGURATION - verify before a mission
@@ -69,6 +71,9 @@ SF_TEST_HOLD_SECONDS = max(0.0, min(30.0, float(_sf_controller_arg("traffic-test
 READY_HEARTBEAT_SECONDS = 10.0
 SIMULATED_BATTERY_PERCENT = 85.0  # Webots demo telemetry, NOT a real battery measurement
 SIMULATED_BATTERY_VOLTAGE = 11.6
+simulation_battery = SimulatedBattery(os.path.join(os.environ.get("SMARTFLEET_STATE_DIR", os.path.dirname(__file__)),
+    '.smartfleet-battery-' + ROBOT_CODE + '.json'), ROBOT_CODE)
+BATTERY_CONFIG_TOPIC = "smartfleet/robot/{}/battery-config".format(ROBOT_CODE)
 MAX_SIM_SECONDS_PER_WAYPOINT = 150.0
 READY_RETRY_SECONDS = 4.0
 ACK_RETRY_SECONDS = 3.0
@@ -105,11 +110,20 @@ left_motor.setPosition(float("inf"))
 right_motor.setPosition(float("inf"))
 left_motor.setVelocity(0.0)
 right_motor.setVelocity(0.0)
+left_encoder = robot.getDevice("left wheel sensor")
+right_encoder = robot.getDevice("right wheel sensor")
+left_encoder.enable(timestep)
+right_encoder.enable(timestep)
 
 imu = robot.getDevice("inertial unit")
 imu.enable(timestep)
+SF_REAL_SIM_LIDAR = os.environ.get("SMARTFLEET_REAL_SIM_LIDAR", "false").lower() == "true"
+sim_lidar = robot.getDevice("LDS-01") if SF_REAL_SIM_LIDAR else None
+if sim_lidar is not None:
+    sim_lidar.enable(timestep)
+sf_local_obstacle = "NO_SCAN_DATA" if SF_REAL_SIM_LIDAR else "CLEAR"
 
-aruco_dict = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
+aruco_dict = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_250)
 aruco_params = cv2.aruco.DetectorParameters()
 aruco_params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
 aruco_params.cornerRefinementWinSize = 3
@@ -124,7 +138,8 @@ detector = cv2.aruco.ArucoDetector(aruco_dict, aruco_params)
 DIRECTION_YAW = {"N": 0.0, "W": 90.0, "S": 180.0, "E": -90.0}
 
 # Original working motion tuning (all wheel speeds under 6.67 rad/s)
-ROBOT_MAX_VEL = 6.0
+MOTOR_HARDWARE_LIMIT = min(left_motor.getMaxVelocity(), right_motor.getMaxVelocity())
+ROBOT_MAX_VEL = min(6.0, MOTOR_HARDWARE_LIMIT)
 MAX_SPEED = 3.5
 TURN_SPEED = 3.0
 OVERSHOOT_TIME = 0.45
@@ -141,7 +156,10 @@ KP_ALIGN_TILT = 0.03
 # These are IMAGE fractions, not meters. Tune from [APPROACH] logs.
 # With your current camera, a marker near the robot was about 0.17 wide.
 # ============================================================
-SEEK_SPEED = 2.2                 # slower than old 3.5 in blind SEEKING
+CRUISE_SCALE = float(os.environ.get("SMARTFLEET_CRUISE_SCALE", _sf_controller_arg("cruise-scale", "1.0")))
+if not math.isfinite(CRUISE_SCALE) or not .5 <= CRUISE_SCALE <= 4.0:
+    raise ValueError("Simulation cruise scale must be between 0.5 and 4.0")
+SEEK_SPEED = min(2.2 * CRUISE_SCALE, ROBOT_MAX_VEL)  # explicit limit, never claim clipped commands are full speed
 APPROACH_SPEED = 1.35            # marker visible and approaching
 FINAL_APPROACH_SPEED = 0.70     # very close to marker
 RECOVERY_CRAWL_SPEED = 0.65     # briefly reacquire a far marker
@@ -309,6 +327,7 @@ def visual_approach(data, target_id):
 
     observation = visible_marker(target_id)
     if observation is not None:
+        data.pop('qr_reacquire_at', None)
         corners, width = observation
         offset_x, tilt = get_marker_offset_tilt(corners, width)
         size = marker_size_fraction(corners, width)
@@ -369,27 +388,17 @@ def visual_approach(data, target_id):
     last_detected_id = -1
     approach_lost_frames += 1
 
-    if approach_near:
+    if approach_near or approach_seen:
         # The last view indicated the robot was close. Do not accelerate
         # into a blind, full-speed search across the actual QR location.
         stop_robot()
         if approach_lost_frames == 1:
             print('[APPROACH] Lost NEAR QR{}; holding still for reacquisition'
                   .format(target_id))
-        if approach_lost_frames >= LOST_NEAR_FRAMES:
+        lost_at = data.setdefault('qr_reacquire_at', time.monotonic())
+        if time.monotonic() - lost_at >= 8.0:
             fail_mission('Camera lost nearby QR{} before confirming arrival; '
                          'robot stopped safely'.format(target_id))
-        return
-
-    if approach_seen:
-        if approach_lost_frames == 1:
-            print('[APPROACH] QR{} temporarily lost; crawling slowly'
-                  .format(target_id))
-        if approach_lost_frames >= LOST_FAR_FRAMES:
-            fail_mission('Camera lost QR{} during approach; '
-                         'robot stopped instead of passing checkpoint'.format(target_id))
-            return
-        drive_straight_with_imu(RECOVERY_CRAWL_SPEED)
         return
 
     # The marker has not yet been observed on this straight corridor.
@@ -470,7 +479,7 @@ def visible_any_marker():
     choices = []
     for i, value in enumerate(ids.flatten().tolist()):
         marker_id = int(value)
-        if 0 <= marker_id <= 49:
+        if 0 <= marker_id <= 249:
             area = abs(cv2.contourArea(np.asarray(corners[i][0], dtype=np.float32)))
             choices.append((area, marker_id, [corners[i]]))
     if not choices:
@@ -571,7 +580,7 @@ def on_connect(cli, userdata, flags, reason_code, properties=None):
     if connected:
         cli.subscribe([(COMMAND_TOPIC, 1), (STATUS_ACK_TOPIC, 1),
                        (QR_PROGRESS_ACK_TOPIC, 1), (SF_NAV_CONTROL_TOPIC, 1),
-                       (SF_NAV_ACK_TOPIC, 1), (LOCALIZATION_MAP_TOPIC, 1)])
+                       (SF_NAV_ACK_TOPIC, 1), (LOCALIZATION_MAP_TOPIC, 1), (BATTERY_CONFIG_TOPIC, 1)])
         # A reconnect is not proof that the Backend retained an in-memory READY.
         ready_acknowledged = False
         ready_event_id = None
@@ -703,6 +712,9 @@ def poll_verification(data):
 
 
 def publish_failure(data, reason):
+    if data.get("chargingJobId"):
+        charging_fault(data, reason)
+        return
     if connected:
         publish(STATUS_TOPIC, {
             "eventId": str(uuid.uuid4()), "event": "MISSION_FAILED",
@@ -733,6 +745,9 @@ def fail_mission(reason, notify_backend=True):
 
 def start_mission(data):
     global mission, current_state, pending, path_queue, current_target
+    global charging_dock
+    if charging_saved.get("state") in ("ACTIVE", "PAUSED", "FAILED"):
+        raise ValueError("Charging recovery is held; Maintenance must safely resume it")
     if mission is not None:
         if data.get("missionId") == mission.get("missionId"):
             print("[MISSION] Duplicate command ignored")
@@ -745,6 +760,9 @@ def start_mission(data):
     if INTERSECTION_PILOT and sf_active_intersection is not None:
         raise ValueError("Previous intersection reservation still active; investigate/clear physically")
     mission = dict(data)
+    if charging_dock is not None:
+        save_charging(charging_dock, "COMPLETED")
+        charging_dock = None
     mission["phase"] = "STARTING"
     mission["next_index"] = 0
     mission["segment_started_at"] = robot.getTime()
@@ -768,6 +786,9 @@ SAFETY_FILE = os.path.join(SAFETY_DIRECTORY, ".smartfleet-safety-" + ROBOT_CODE 
 safety_hold = os.path.exists(SAFETY_FILE)
 safety_commands = {}
 safety_generation = {}
+controller_session_id = str(uuid.uuid4())
+pause_runtime = None
+resume_transition = None
 if safety_hold:
     try:
         with open(SAFETY_FILE, "r", encoding="utf-8") as handle:
@@ -784,16 +805,72 @@ def latch_safety(data):
                    "generation": data.get("generation", 0)}, handle)
 
 
-def safety_ack(data, event="CONTROL_STOPPED", marker=None):
-    publish(STATUS_TOPIC, {"eventId": str(uuid.uuid4()), "event": event,
+def safety_ack(data, event="CONTROL_STOPPED", marker=None, reason=None):
+    body = {"eventId": str(uuid.uuid4()), "event": event,
         "taskId": data["taskId"], "assignmentId": data["assignmentId"],
         "missionId": data["missionId"], "commandId": data["commandId"],
-        "currentArUcoId": marker})
+        "currentArUcoId": marker}
+    saved = globals().get('pause_runtime')
+    if event=='CONTROL_STOPPED' and saved is not None and saved.pause_command_id==data['commandId']:
+        body['resumeContext']=dict(saved.context)
+    if event=='CONTROL_RESUME_REJECTED': body['reason']=reason or ('RESUME_CONTEXT_LOST' if saved is None else 'RESUME_UNSAFE')
+    publish(STATUS_TOPIC,body)
+
+
+def capture_pause_runtime(data):
+    global pause_runtime, resume_transition
+    if not safety_hold or pause_runtime is None:
+        pause_runtime = PausedMission(mission,pending,robot.getTime(),time.monotonic(),
+            (left_encoder.getValue(),right_encoder.getValue()),get_yaw_deg(),controller_session_id,sf_nav_epoch)
+    pause_runtime.bind(data)
+    resume_transition=None
+
+
+def request_task_resume(data):
+    global pending, resume_transition
+    stop_robot()
+    if resume_transition is not None and resume_transition['commandId']==data['commandId']: return
+    context=globals().get('pause_runtime')
+    if context is None or mission is None:
+        safety_commands[data['commandId']]=('CONTROL_RESUME_REJECTED',None)
+        safety_ack(data,'CONTROL_RESUME_REJECTED',reason='RESUME_CONTEXT_LOST');return
+    safe = (safety_hold and connected and not sf_reconnected_with_mission and localization_valid and
+        context.matches(data,mission,(left_encoder.getValue(),right_encoder.getValue()),get_yaw_deg(),sf_nav_epoch) and
+        sf_local_obstacle=='CLEAR' and (mission['phase']!='MOVING' or sf_wheel_scale()>0))
+    if not safe:
+        safety_commands[data['commandId']]=('CONTROL_RESUME_REJECTED',None)
+        safety_ack(data,'CONTROL_RESUME_REJECTED',reason='RESUME_UNSAFE');return
+    pending=None
+    send_reliable('CONTROL_RESUMED',STATUS_TOPIC,dict(event='CONTROL_RESUMED',taskId=data['taskId'],
+        assignmentId=data['assignmentId'],missionId=data['missionId'],commandId=data['commandId'],
+        resumeContext=dict(context.context)),STATUS_ACK_TOPIC)
+    resume_transition=dict(data)
+
+
+def tick_task_resume():
+    global pending, resume_transition, pause_runtime, safety_hold, state_start_time, mission_camera_lost_since
+    stop_robot()
+    result=tick_pending()
+    if result is None:return
+    accepted,reason,kind,index=result
+    command=resume_transition;resume_transition=None
+    if not accepted:
+        safety_ack(command,'CONTROL_RESUME_REJECTED',reason='Backend did not authorize Resume: '+reason);return
+    saved=pause_runtime
+    if saved is None or mission is not saved.mission:return
+    pending,delta=saved.restore(robot.getTime(),time.monotonic(),sf_nav_request,ACK_TIMEOUT_SECONDS,ACK_RETRY_SECONDS)
+    state_start_time += delta
+    if mission_camera_lost_since is not None:mission_camera_lost_since += delta
+    if os.path.exists(SAFETY_FILE):os.remove(SAFETY_FILE)
+    safety_commands[command['commandId']]=('CONTROL_RESUMED',current_marker)
+    safety_hold=False;pause_runtime=None
+    print('[RESUME] Same mission and waypoint restored; load and traffic locks retained')
 
 
 def handle_safety_command(data):
     global mission, pending, current_state, safety_hold
     global sf_nav_request, sf_nav_directive
+    global pause_runtime, resume_transition
     command_id = data.get("commandId")
     if not isinstance(command_id, str) or not command_id:
         return
@@ -811,13 +888,34 @@ def handle_safety_command(data):
         safety_ack(data, event, marker)
         return
     kind = data.get("command")
+    if kind=='RESUME_TASK':
+        safety_generation[task_id]=generation
+        request_task_resume(data)
+        return
     if kind in ("PAUSE_TASK", "CANCEL_STOP", "FORCE_CANCEL"):
+        marker = current_marker if current_marker is not None and visible_marker(current_marker) is not None else None
+        if (kind == 'CANCEL_STOP' and marker is None and not safety_hold and mission is not None
+                and mission.get('phase') == 'MOVING' and mission.get('encoder_origin') is not None
+                and not mission.get('home_command_id') and not mission.get('chargingJobId')):
+            # A business cancellation may finish ONLY the already-authorized leg.
+            # Keep its original encoder travel bound, LiDAR and navigation gates.
+            # Camera arrival, never odometry, supplies the new return anchor.
+            safety_generation[task_id] = generation
+            latch_safety(data)  # restart remains stopped even during this short leg
+            mission['cancel_at_next_marker'] = dict(data)
+            safety_hold = False
+            print('[CANCEL] Finishing current leg to a camera-confirmed checkpoint before returning to charge')
+            return
         stop_robot()
+        if kind=='PAUSE_TASK' and mission is not None and all(k in mission for k in ('taskId','assignmentId','mapRevision','next_index')):
+            capture_pause_runtime(data)
+        else:
+            pause_runtime=None;resume_transition=None
         safety_generation[task_id] = generation
         latch_safety(data)
         pending = None
         # Last scanned QR is NOT a fresh position while between waypoints.
-        marker = current_marker if current_marker is not None and visible_marker(current_marker) is not None else None
+        if mission is not None: mission.pop('cancel_at_next_marker',None)
         safety_commands[command_id] = ("CONTROL_STOPPED", marker)
         safety_ack(data, marker=marker)
         return
@@ -876,6 +974,114 @@ def finish_home(data):
     current_state = STATE_IDLE
 
 
+from charging_protocol import ChargingJournal, validate_route as validate_charging_route
+from motion_safety import front_lidar_report, measured_motion
+charging_journal = ChargingJournal(os.path.join(SAFETY_DIRECTORY, '.smartfleet-charging-' + ROBOT_CODE + '.json'))
+charging_saved = charging_journal.saved
+charging_dock = None
+charging_fault_report = None
+charging_last_report = 0.0
+
+
+def save_charging(data, state):
+    global charging_saved
+    charging_journal.save(data, state)
+    charging_saved = charging_journal.saved
+
+
+def charging_body(data, index, event='CHARGE_WAYPOINT'):
+    return {'event': event, 'missionId': 0, 'chargingJobId': data['chargingJobId'],
+            'generation': data['generation'], 'arucoId': data['waypoints'][index]['arucoId'],
+            'waypointIndex': index, 'mapRevision': data['mapRevision'],
+            'robotStopped': True, 'headingDeg': heading_fusion.heading(get_yaw_deg())}
+
+
+def send_charging_progress(data, index):
+    send_reliable('CHARGE_WAYPOINT', QR_PROGRESS_TOPIC, charging_body(data,index),QR_PROGRESS_ACK_TOPIC,index=index)
+    data['phase'] = 'WAIT_CHARGE_ACK'
+
+
+def finish_charging_arrival(data):
+    global mission, pending, charging_dock, current_state, ready_acknowledged, ready_event_id, ready_last_sent
+    stop_robot()
+    save_charging(data,'DOCKED')
+    charging_dock = dict(data)
+    mission, pending = None, None
+    current_state = STATE_IDLE
+    ready_acknowledged = False
+    ready_event_id = None
+    ready_last_sent = 0.0
+    print('[CHARGING] Camera-confirmed berth QR{}; stopped. Backend checks safety and >=20% battery.'.format(current_marker))
+
+
+def charging_fault(data, reason):
+    global charging_fault_report, charging_dock
+    stop_robot()
+    save_charging(data,'FAILED')
+    charging_dock = None
+    charging_fault_report = {'event':'CHARGE_FAILED','chargingJobId':data['chargingJobId'],
+        'generation':data['generation'],'reason':str(reason)[:450], 'eventId':str(uuid.uuid4())}
+    publish(QR_PROGRESS_TOPIC,charging_fault_report)
+
+
+def handle_charging_command(data):
+    global mission, pending, charging_dock, charging_fault_report, current_state, sf_nav_request, sf_nav_directive
+    gen = data.get('generation')
+    same = data.get('chargingJobId') == charging_saved.get('chargingJobId') and gen == charging_saved.get('generation')
+    if data.get('command') == 'CHARGE_STOP':
+        if not same and (not charging_journal.accepts_new(data) or mission is not None): return
+        if same and charging_saved.get('state') == 'COMPLETED': return
+        stop_robot()
+        save_charging(data,'PAUSED')
+        mission, pending, charging_dock = None,None,None
+        charging_fault_report = None
+        sf_nav_request, sf_nav_directive = None,None
+        current_state = STATE_IDLE
+        publish(QR_PROGRESS_TOPIC,{'event':'CHARGE_STOPPED','chargingJobId':data['chargingJobId'],
+            'generation':gen,'robotStopped':True,'eventId':str(uuid.uuid4())})
+        return
+    if same:
+        if mission is not None or charging_saved.get('state') in ('DOCKED','PAUSED','FAILED','COMPLETED'): return
+        # A simulator/controller restart is not proof that a reserved road is clear.
+        charging_fault(data,'Controller restarted during charging movement; Maintenance recovery required')
+        return
+    if not charging_journal.accepts_new(data) or mission is not None or safety_hold: return
+    if not localization_valid or localization_map is None or visible_marker(current_marker) is None or not ready_acknowledged:
+        return
+    points = validate_charging_route(data,current_marker,localization_map['mapRevision'])
+    sf_validate_intersection_waypoints(points,allow_stationary=True)
+    if sf_active_intersection is not None: raise ValueError('Intersection reservation requires physical recovery')
+    mission = dict(data)
+    mission.update({'missionId':0,'mapRevision':data['route']['mapRevision'],'waypoints':points,
+                    'deliveryArUcoId':data['route']['homeArUcoId'],'next_index':0})
+    save_charging(data,'ACTIVE')
+    charging_dock,charging_fault_report = None,None
+    sf_nav_request,sf_nav_directive = None,None
+    stop_robot()
+    send_charging_progress(mission,0)
+
+
+def tick_charging():
+    global charging_last_report, SIMULATED_BATTERY_PERCENT
+    if not connected or time.monotonic()-charging_last_report < 2: return
+    charging_last_report=time.monotonic()
+    if charging_fault_report is not None:
+        publish(QR_PROGRESS_TOPIC,charging_fault_report)
+    if charging_dock is None or safety_hold or mission is not None or not localization_valid or not ready_acknowledged or current_marker is None: return
+    if current_marker != charging_dock['waypoints'][-1]['arucoId']:
+        charging_fault(charging_dock,'Robot is localized outside its reserved charging bay; physical inspection required')
+        return
+    if visible_marker(current_marker) is None: return
+    stop_robot()
+    # Explicit Webots-only model: physical charging needs a real dock/BMS handshake.
+    simulation_battery.percent=min(100.,simulation_battery.percent+.1)
+    simulation_battery.save()
+    SIMULATED_BATTERY_PERCENT=simulation_battery.percent
+    body=charging_body(charging_dock,len(charging_dock['waypoints'])-1,'CHARGE_DOCK_STATUS')
+    body['eventId']=str(uuid.uuid4())
+    publish(QR_PROGRESS_TOPIC,body)
+
+
 def handle_incoming():
     global ready_acknowledged, ready_event_id, ready_last_sent, pending
     while True:
@@ -885,10 +1091,23 @@ def handle_incoming():
             break
         if not isinstance(data, dict):
             continue
-        if topic == LOCALIZATION_MAP_TOPIC:
+        if topic == BATTERY_CONFIG_TOPIC:
+            try:
+                simulation_battery.configure(data, localization_map['mapRevision'] if localization_map else None,
+                    mission is None and charging_dock is None and not safety_hold and
+                    abs(left_motor.getVelocity()) < .001 and abs(right_motor.getVelocity()) < .001)
+            except (ValueError, KeyError, TypeError) as ex:
+                print('[BATTERY CONFIG REJECTED]', ex)
+        elif topic == LOCALIZATION_MAP_TOPIC:
             accept_localization_map(data)
         elif topic == COMMAND_TOPIC:
-            if data.get("command") in ("PAUSE_TASK", "CANCEL_STOP", "FORCE_CANCEL", "RETURN_HOME"):
+            if data.get("command") in ("CHARGE_ROUTE", "CHARGE_STOP"):
+                try:
+                    handle_charging_command(data)
+                except (ValueError, RuntimeError, KeyError) as ex:
+                    print("[CHARGING REJECTED]", ex)
+                continue
+            if data.get("command") in ("PAUSE_TASK", "CANCEL_STOP", "FORCE_CANCEL", "RETURN_HOME", "RESUME_TASK"):
                 try:
                     handle_safety_command(data)
                 except Exception as ex:
@@ -1095,11 +1314,14 @@ def sf_begin_segment(data):
         print('[TRAFFIC {}] Register corridor QR{} -> QR{}'.format(
             ROBOT_CODE, current_marker, target['arucoId']))
         sf_nav_send('SCAN', data, {'currentArUcoId': current_marker,
-                                   'nextArUcoId': target['arucoId']})
+                                   'nextArUcoId': target['arucoId'],
+                                   'followingArUcoId': data['waypoints'][i+1]['arucoId'] if i+1 < len(data['waypoints']) else None})
 
 
 def sf_move_permission(data):
     """Fresh Backend directive is mandatory for *every* moving segment."""
+    if SF_REAL_SIM_LIDAR and sf_local_obstacle in ('CRITICAL','NO_SCAN_DATA'):
+        return False
     directive = sf_nav_directive
     if not connected or directive is None:
         return False
@@ -1190,7 +1412,8 @@ def sf_tick_nav_gate(data):
                     'intersectionArUcoId': target['arucoId'], 'currentArUcoId': current_marker}, target['arucoId'])
             else:
                 sf_nav_send('SCAN', data, {'currentArUcoId': current_marker,
-                    'nextArUcoId': target['arucoId']})
+                    'nextArUcoId': target['arucoId'],
+                    'followingArUcoId': data['waypoints'][data['next_index']+1]['arucoId'] if data['next_index']+1 < len(data['waypoints']) else None})
             return
         data.setdefault('sf_route_refresh_at', now + 2.0)
         if time.monotonic() < data.get('sf_hold_until', 0):
@@ -1217,16 +1440,23 @@ def sf_tick_nav_gate(data):
 
 
 def sf_tick_lidar():
-    """Simulated traffic heartbeat, NOT a physical obstacle detector."""
-    global sf_last_lidar_at
-    if not INTERSECTION_PILOT or not SF_FAKE_CLEAR or not connected:
+    """Webots laser safety, with the legacy fake-clear pilot kept opt-in."""
+    global sf_last_lidar_at, sf_local_obstacle
+    report = {'status':'CLEAR','distanceCm':None}
+    if SF_REAL_SIM_LIDAR:
+        report = {'status':'NO_SCAN_DATA','distanceCm':None}
+        if sim_lidar is not None:
+            report=front_lidar_report(sim_lidar.getRangeImage(),sim_lidar.getFov())
+        sf_local_obstacle=report['status']
+        if sf_local_obstacle in ('CRITICAL','NO_SCAN_DATA'): stop_robot()
+    if not INTERSECTION_PILOT or not connected or (not SF_FAKE_CLEAR and not SF_REAL_SIM_LIDAR):
         return
     now = time.monotonic()
     if now - sf_last_lidar_at < SF_LIDAR_INTERVAL:
         return
     sf_last_lidar_at = now
-    publish(SF_LIDAR_TOPIC, {'status': 'CLEAR', 'distanceCm': None,
-                             'simulated': True, 'source': 'WEBOTS_PILOT_ONLY'}, qos=1)
+    publish(SF_LIDAR_TOPIC, {**report,
+                             'simulated': True, 'source': 'WEBOTS_LASER' if SF_REAL_SIM_LIDAR else 'WEBOTS_PILOT_ONLY'}, qos=1)
 
 
 def sf_wheel_scale():
@@ -1274,6 +1504,10 @@ def sf_start_physical_segment(data):
     approach_max_size = 0.0
     approach_last_band = None
     data["segment_started_at"] = robot.getTime()
+    data['encoder_origin'] = (left_encoder.getValue(),right_encoder.getValue())
+    prev_wp = data['waypoints'][i-1]
+    next_wp = data['waypoints'][i]
+    data['segment_distance_m'] = (abs(prev_wp['row']-next_wp['row'])+abs(prev_wp['col']-next_wp['col']))*.5
     if turn_angle == 0.0:
         current_state = STATE_ALIGNING
         print("[DRIVE] QR{} -> QR{} (straight/align)".format(current_marker, target_id))
@@ -1309,6 +1543,13 @@ def reached_marker(data, detected_id):
     current_state = STATE_IDLE
     stable_counter = 0
     last_detected_id = -1
+    if data.get('cancel_at_next_marker'):
+        control = data.pop('cancel_at_next_marker')
+        latch_safety(control)
+        safety_commands[control['commandId']] = ('CONTROL_STOPPED', current_marker)
+        safety_ack(control, marker=current_marker)
+        print('[CANCEL] Stopped at camera-confirmed QR{}; waiting for charging handoff'.format(current_marker))
+        return
     if INTERSECTION_PILOT and sf_active_intersection is not None and i > 0 and             data["waypoints"][i - 1]["arucoId"] == sf_active_intersection:
         if data["waypoints"][i].get("isIntersection"):
             raise ValueError("Cannot exit directly into a second intersection")
@@ -1324,7 +1565,10 @@ def reached_marker(data, detected_id):
         else:
             begin_segment(data)
         return
-    send_progress(data, i)
+    if data.get("chargingJobId"):
+        send_charging_progress(data, i)
+    else:
+        send_progress(data, i)
     data["phase"] = "WAIT_WAYPOINT_ACK"
 
 
@@ -1332,6 +1576,9 @@ def tick_mission():
     global mission, current_state, stable_counter, last_detected_id
     global missing_align_frames, target_yaw_deg, ready_acknowledged
     global ready_event_id, ready_last_sent, safety_hold
+    if globals().get('resume_transition') is not None:
+        tick_task_resume()
+        return
     if safety_hold and (mission is None or mission.get("phase") != "HOME_ACK"):
         stop_robot()
         return
@@ -1368,8 +1615,18 @@ def tick_mission():
             if os.path.exists(SAFETY_FILE):
                 os.remove(SAFETY_FILE)
             mission = None
+            ready_acknowledged = False
+            ready_event_id = None
+            ready_last_sent = 0.0
             current_state = STATE_IDLE
             stop_robot()
+            return
+        if kind == "CHARGE_WAYPOINT":
+            data["next_index"] = index + 1
+            if data["next_index"] == len(data["waypoints"]):
+                finish_charging_arrival(data)
+            else:
+                begin_segment(data)
             return
         if kind == "MISSION_STARTED":
             # The start is a CAMERA-confirmed QR, not an arbitrary numeric pose.
@@ -1445,6 +1702,12 @@ def tick_mission():
         return
 
     target_id = data["waypoints"][data["next_index"]]["arucoId"]
+    if data.get('encoder_origin') is not None:
+        left,right=data['encoder_origin']
+        distance=abs((left_encoder.getValue()-left+right_encoder.getValue()-right)*.033/2)
+        if distance > data['segment_distance_m']+.15 and visible_marker(target_id) is None:
+            fail_mission('Expected QR{} missing at odometry travel limit; stopped for inspection/relocalization'.format(target_id))
+            return
     now = robot.getTime()
     if current_state in (STATE_SEEKING, STATE_ALIGNING):
         visual_approach(data, target_id)
@@ -1595,24 +1858,48 @@ def tick_bootstrap():
 
 
 
+last_motion_sample = None
+
+
+def read_motion_metrics():
+    global last_motion_sample
+    current=(robot.getTime(),time.monotonic(),left_encoder.getValue(),right_encoder.getValue())
+    metrics=measured_motion(last_motion_sample,current)
+    last_motion_sample=current
+    metrics.update({'requestedCruiseMultiplier':CRUISE_SCALE,'effectiveCruiseMultiplier':SEEK_SPEED/2.2,
+                    'cruiseWheelRadPerSecond':SEEK_SPEED,'hardwareWheelLimit':MOTOR_HARDWARE_LIMIT,
+                    'softwareWheelLimit':ROBOT_MAX_VEL,'leftCommand':left_motor.getVelocity(),
+                    'rightCommand':right_motor.getVelocity(),'state':current_state})
+    return metrics
+
+
 def tick_telemetry():
     global last_telemetry_at
-    if not connected or robot.getTime() - last_telemetry_at < 2.0:
+    # Presence deadlines are wall-clock deadlines. Slow rendering must not turn
+    # two simulated seconds into a minute between network heartbeats. A frozen
+    # robot.step still cannot publish, so genuine simulator stalls remain faults.
+    if not connected or time.monotonic() - last_telemetry_at < 2.0:
         return
-    last_telemetry_at = robot.getTime()
-    # Webots-only dummy battery; do not fabricate physical location from a
+    last_telemetry_at = time.monotonic()
+    # Webots-only energy model; do not fabricate physical location from a
     # camera that currently only reports discrete ArUco checkpoints.
     publish(TELEMETRY_TOPIC, {
         "batteryPercent": SIMULATED_BATTERY_PERCENT,
         "batteryVoltage": SIMULATED_BATTERY_VOLTAGE,
+        "simulationBatteryModelRevision": simulation_battery.model_revision,
+        "simulationRechargeId": simulation_battery.recharge_id,
+        "encoderDistanceM": round(simulation_battery.distance_m, 4),
         "heading": round(get_yaw_deg(), 2),
         "localizationStatus": "LOCALIZED" if localization_valid else "LOCALIZING",
         "localizationReason": localization_reason,
+        "motion": read_motion_metrics(),
     }, qos=0)
 
 
 print("[BOOT] SmartFleet Webots CAMERA ArUco full-mission driver", ROBOT_CODE)
 print("[BOOT] Automatic camera pose + IMU localization; no start pose arguments")
+print("[BOOT] Cruise requested {:.2f}x; effective {:.2f}x = {:.2f} rad/s; hardware limit {:.2f}; software limit {:.2f}".format(CRUISE_SCALE,SEEK_SPEED/2.2,SEEK_SPEED,MOTOR_HARDWARE_LIMIT,ROBOT_MAX_VEL))
+print("[BOOT] Approach, QR arrival and turn speeds unchanged; encoder speed and renderer realtime factor are published in telemetry.motion")
 print("[BOOT] Waiting for a camera-visible QR and Backend READY ACK")
 print("[BOOT] MANUAL 0-8 keyboard mission controls are disabled; Q stops the pilot")
 if INTERSECTION_PILOT:
@@ -1626,10 +1913,16 @@ try:
     diagnostic_at = 0.0
     while robot.step(timestep) != -1 and is_running:
         handle_incoming()
+        SIMULATED_BATTERY_PERCENT = simulation_battery.step(robot.getTime(), left_encoder.getValue(), right_encoder.getValue())
+        if SIMULATED_BATTERY_PERCENT <= 0:
+            stop_robot()
+            if mission is not None and not safety_hold:
+                fail_mission('Simulated battery depleted; manual Maintenance recharge required')
         tick_localization()
         tick_telemetry()
         sf_tick_lidar()
         tick_ready()
+        tick_charging()
         key = keyboard.getKey()
         if key != -1 and (key & 0xFF) in (ord("q"), ord("Q")):
             print("[STOP] Emergency keyboard Q")
@@ -1641,6 +1934,8 @@ try:
             tick_bootstrap()
         else:
             tick_mission()
+        if SIMULATED_BATTERY_PERCENT <= 0:
+            stop_robot()  # final command before the next physics step
         if localization_diagnostics_dir and time.monotonic() - diagnostic_at >= 1:
             diagnostic_at = time.monotonic()
             os.makedirs(localization_diagnostics_dir, exist_ok=True)
@@ -1660,11 +1955,14 @@ try:
 except KeyboardInterrupt:
     print("[STOP] KeyboardInterrupt")
 except Exception as error:
+    import traceback
+    traceback.print_exc()
     print("[FATAL]", repr(error))
     if mission is not None:
         fail_mission("Webots controller exception: " + str(error))
 finally:
     stop_robot()
+    simulation_battery.save()
     try:
         client.loop_stop()
         client.disconnect()

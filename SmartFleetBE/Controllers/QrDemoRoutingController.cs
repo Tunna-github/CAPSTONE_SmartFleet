@@ -85,6 +85,16 @@ public sealed class QrDemoRoutingController(
     [HttpGet("robots/positions")]
     public IActionResult Positions() => Ok(routes.GetRobotPositions());
 
+    [HttpGet("robots/last-checkpoints")]
+    public async Task<IActionResult> LastCheckpoints(CancellationToken ct)
+    {
+        var codes=await db.Robots.AsNoTracking().Where(r=>r.IsActive).Select(r=>new {r.RobotCode,r.WarehouseId}).ToListAsync(ct);
+        var current=codes.Where(r=>routes.SupportsWarehouse(r.WarehouseId)).Select(r=>r.RobotCode).ToHashSet();
+        return Ok(new { robotCodes=current, mapRevision=routes.CurrentMapRevision,
+            positions=routes.GetLastKnownCheckpoints().Where(p=>current.Contains(p.Key)).ToDictionary(p=>p.Key,p=>p.Value),
+            localizations=routes.GetRobotLocalizations().Where(p=>current.Contains(p.Key)).ToDictionary(p=>p.Key,p=>p.Value) });
+    }
+
     [HttpGet("robots/localizations")]
     public IActionResult Localizations() => Ok(routes.GetRobotLocalizations());
 

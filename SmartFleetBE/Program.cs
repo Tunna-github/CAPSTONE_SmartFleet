@@ -27,6 +27,11 @@ if (builder.Configuration.GetValue<bool>("DemoRoute:Enabled") && !builder.Enviro
 
 builder.Services.AddControllers();
 builder.Services.AddScoped<StationCatalogService>();
+builder.Services.AddScoped<OperatorStationService>();
+builder.Services.AddScoped<RobotRegistryService>();
+builder.Services.AddScoped<AnalyticsService>();
+builder.Services.AddScoped<MapSwitchService>();
+builder.Services.AddScoped<SimulationDemoService>();
 builder.Services.AddSignalR();
 builder.Services.AddSingleton<FleetConnectionRegistry>();
 builder.Services.AddSingleton<FleetRealtimePublisher>();
@@ -183,6 +188,11 @@ builder.Services.AddSingleton<
 // =====================================================
 
 // Keep the existing Fast ACK implementation unchanged.
+if (builder.Configuration.GetValue<bool>("SharedDatabase:Enabled"))
+{
+    builder.Services.AddSingleton<SharedDatabaseLease>();
+    builder.Services.AddHostedService(sp => sp.GetRequiredService<SharedDatabaseLease>());
+}
 builder.Services.AddSingleton<MqttService>();
 // QR graph A* / Webots progress state for one-robot pilot.
 builder.Services.AddSingleton<QrDemoRouteService>();
@@ -192,7 +202,14 @@ builder.Services.AddSingleton<NavigationCoordinator>();
 
 builder.Services.AddScoped<MissionLifecycleService>();
 builder.Services.AddScoped<MissionExecutionService>();
+builder.Services.AddScoped<ChargingService>();
+builder.Services.AddScoped<EnergyPlanningService>();
+if(builder.Configuration.GetValue<bool>("EnergyPlanning:Enabled"))builder.Services.AddHostedService<EnergyPlanningWorker>();
+builder.Services.AddHostedService<ChargingWorker>();
 builder.Services.AddScoped<TaskInterventionService>();
+builder.Services.AddScoped<CrossingRecoveryService>();
+builder.Services.AddScoped<RobotRecoveryService>();
+builder.Services.AddScoped<CancelledTaskService>();
 builder.Services.AddScoped<RobotHealthMonitor>();
 
 bool enableMqttWorkers =
@@ -211,7 +228,8 @@ if (enableMqttWorkers)
         .AddHostedService<MqttMissionStatusWorker>();
 
     builder.Services.AddHostedService<MqttRobotTelemetryWorker>();
-    if (builder.Configuration.GetValue<bool>("Simulation:Enabled")) builder.Services.AddHostedService<MqttRobotPoseWorker>();
+    if (builder.Configuration.GetValue<bool>("Simulation:Enabled") || builder.Configuration.GetValue<bool>("PhysicalRobots:Enabled"))
+        builder.Services.AddHostedService<MqttRobotPoseWorker>();
     builder.Services.AddHostedService<RobotHealthWorker>();
     if (builder.Configuration.GetValue<bool>("DemoRoute:Enabled"))
         builder.Services.AddHostedService<QrDemoProgressWorker>();
@@ -322,6 +340,9 @@ builder.Services.AddAuthorization();
 // =====================================================
 
 var app = builder.Build();
+// Acquire before any MQTT/navigation worker is even constructed.
+if (builder.Configuration.GetValue<bool>("SharedDatabase:Enabled"))
+    await app.Services.GetRequiredService<SharedDatabaseLease>().AcquireAsync(CancellationToken.None);
 
 // =====================================================
 // 10. SWAGGER

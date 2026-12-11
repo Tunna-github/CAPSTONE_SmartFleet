@@ -6,11 +6,15 @@ namespace SmartFleetBE;
 public partial class SmartFleetDbContext
 {
     public DbSet<TaskIntervention> TaskInterventions => Set<TaskIntervention>();
+    public DbSet<DeferredManualAssignment> DeferredManualAssignments => Set<DeferredManualAssignment>();
 
     partial void OnModelCreatingPartial(ModelBuilder modelBuilder)
     {
         ConfigureExecution(modelBuilder);
         ConfigureCatalog(modelBuilder);
+        ConfigureOperatorStations(modelBuilder);
+        ConfigureSimulationDemo(modelBuilder);
+        ConfigureEnergy(modelBuilder);
         modelBuilder.Entity<TaskIntervention>(e =>
         {
             e.ToTable("TaskInterventions");

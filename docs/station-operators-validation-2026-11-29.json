@@ -1,0 +1,105 @@
+{
+  "date": "2026-11-29",
+  "timezone": "Asia/Saigon",
+  "deployment": "Local Docker on http://localhost:8080; shared Aiven retained; selected Map 1 unchanged; Webots and physical driving not started",
+  "accounts": {
+    "map1WarehouseId2": 8,
+    "map2WarehouseId1": 9,
+    "distinctNewOperators": 17,
+    "existingUsersRetained": 3,
+    "totalUsers": 20,
+    "passwords": "Initially unique generated credentials; later changed at the owner's explicit request to the shared demo password 12345678, with operatorQR{id}map{number} usernames. Original UserIds and station assignments retained. Private account guide updated.",
+    "credentialChangeBackup": "A second full backup before the requested rename/reset is recorded privately in friendly-login-backup-path.txt",
+    "validationScope": "Test results below describe the initial station feature deployment; credential-update login and preservation checks are recorded separately in the private friendly-login-validation.json report."
+  },
+  "automatedTests": {
+    "backendTotalPassed": 251,
+    "backendFailed": 0,
+    "postgresStationAndVerificationCases": "MissionVerificationTests, OperatorStationTests and OperatorRealtimeTests use isolated schemas in a temporary local PostgreSQL container with SMARTFLEET_TEST_PG set. Other suites retain their own fixtures.",
+    "pythonPassed": 99,
+    "browserMockedSuitesPassed": 27,
+    "browserMockedSuites": [
+      "station-operators.spec.ts",
+      "operations-workspace.spec.ts",
+      "verification.spec.ts",
+      "simulation.spec.ts"
+    ],
+    "typescript": "passed",
+    "dockerBackendAndWebBuild": "passed; non-blocking frontend bundle-size warning"
+  },
+  "httpAndRealtimeIntegration": {
+    "transport": "Real loopback Kestrel HTTP and WebSocket/SignalR, isolated test DB and test-only authentication",
+    "checked": [
+      "Pickup owner succeeds; delivery owner receives HTTP 403 when trying to confirm pickup",
+      "Operator cannot call Admin account provisioning",
+      "Both clients receive identical sequential pose updates with a changed position",
+      "Both clients receive the committed mission transition and see the same transfer state in GET snapshots",
+      "Permission flags differ by station owner and transfer stage",
+      "Idempotent replay records only one physical-transfer verification",
+      "Reconnect can recover the current mission snapshot"
+    ],
+    "productionMotorCommands": false
+  },
+  "liveDockerSmoke": {
+    "test": "Opt-in station-operators-live.spec.ts against actual localhost deployment and private credentials",
+    "accountsLoggedInSuccessfully": 17,
+    "eachAccountHasExactlyItsAssignedStation": true,
+    "crossWarehouseAndStationPermissionFlagsChecked": true,
+    "operatorAdminEndpointDenied": true,
+    "independentBrowserContexts": 4,
+    "browserStations": [
+      "Map 1 QR6",
+      "Map 1 QR7",
+      "Map 2 QR6",
+      "Map 2 QR7"
+    ],
+    "signalR": "CONNECTED on all four; current station snapshots and common fleet snapshots checked",
+    "goodsConfirmedOrTasksDispatched": false
+  },
+  "liveLoad": {
+    "accountsChecked": 17,
+    "concurrentRequests": 8,
+    "allMissionSnapshotsAuthorized": true,
+    "maxAndP95Seconds": 7.012,
+    "scope": "One measured localhost/Aiven run, overlapping browser smoke. Not a general latency or capacity guarantee.",
+    "repeatedProvisionBothWarehouses": "0 new users on repeat; existing passwords preserved"
+  },
+  "dataPreservation": {
+    "backup": "Full custom-format Aiven backup before migration; archive readable and compared privately",
+    "originalAccountRowsAndHashesUnchanged": true,
+    "unchangedTablesComparedAgainstBackup": [
+      "TransportTasks",
+      "TaskAssignments",
+      "Missions",
+      "MissionExecutions",
+      "MissionWaypoints",
+      "DeliveryVerifications",
+      "VerificationAttempts",
+      "Stations",
+      "StationCheckpoints",
+      "MapConfigurations",
+      "MapDeploymentProfiles",
+      "TaskInterventions"
+    ],
+    "activeAssignmentsDuringDeployment": 0,
+    "migration": "Additive OperatorStationAssignments table/index; no destructive import or restore"
+  },
+  "limits": [
+    "One selected world and one backend coordinator at a time; this change does not run both warehouse worlds concurrently",
+    "Existing authenticated shared fleet visibility is retained; station authorization controls verification actions, not tenant data isolation",
+    "Current local-test broker publishes only 127.0.0.1:1883 because hotspot is off; original hotspot .env is preserved",
+    "Robot positions in the physical marker/line demo remain camera-confirmed checkpoint estimates",
+    "No real robot movement or full physical pickup/delivery was executed by this validation"
+  ],
+  "credentialUpdateValidation": {
+    "date": "2026-11-29",
+    "backendTestsPassed": 253,
+    "liveLoginAccountsPassed": 17,
+    "liveBrowserContexts": 4,
+    "userIdsAndStationAssignmentsRetained": true,
+    "fullBackupBeforeChange": true,
+    "businessTablesAndLegacyAccountsComparedUnchanged": true,
+    "accountFormat": "operatorQR{id}map{number}",
+    "password": "12345678"
+  }
+}

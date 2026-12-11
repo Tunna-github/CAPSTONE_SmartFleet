@@ -10,6 +10,20 @@ public sealed class FleetRealtimePublisher(
     IHubContext<FleetHub> hub,
     IServiceScopeFactory scopes)
 {
+    public Task SimulationLayoutChangedAsync(CancellationToken ct = default) =>
+        hub.Clients.All.SendAsync("SimulationLayoutChanged", new { changedAt = DateTime.UtcNow }, ct);
+    public Task RobotCheckpointUpdatedAsync(string robotCode, int? arucoId, int mapRevision,
+        DateTime acceptedAtUtc, CancellationToken ct = default) =>
+        hub.Clients.All.SendAsync("RobotCheckpointUpdated", new { robotCode, arucoId, mapRevision, acceptedAtUtc }, ct);
+
+    public Task MissionProgressUpdatedAsync(long missionId, CancellationToken ct = default) =>
+        hub.Clients.All.SendAsync("MissionUpdated", new { missionId }, ct);
+
+    public Task NotificationsChangedAsync(CancellationToken ct = default) =>
+        hub.Clients.All.SendAsync("NotificationsChanged", ct);
+
+    public Task StationAssignmentsChangedAsync(CancellationToken ct = default) =>
+        hub.Clients.All.SendAsync("StationAssignmentsChanged", new { changedAt = DateTime.UtcNow }, ct);
     public Task PoseUpdatedAsync(RobotPose pose,CancellationToken ct=default) => hub.Clients.All.SendAsync("RobotPoseUpdated",pose,ct);
     public async Task RobotUpdatedAsync(string robotCode, CancellationToken ct = default)
     {
@@ -48,13 +62,13 @@ public sealed class FleetRealtimePublisher(
 
     public Task TelemetryUpdatedAsync(string robotCode,
         RobotTelemetryEvent telemetry, DateTime receivedAt,
-        CancellationToken ct = default)
+        CancellationToken ct = default, PhysicalOdometryTracking? odometryTracking = null)
         => hub.Clients.All.SendAsync("RobotTelemetryUpdated",
             new { robotCode, receivedAt,
                   telemetry.BatteryPercent, telemetry.BatteryVoltage,
                   telemetry.PositionX, telemetry.PositionY, telemetry.Heading,
-                  telemetry.LinearVelocity, telemetry.AngularVelocity,
-                  telemetry.CpuTemperature, telemetry.WifiSignalDbm }, ct);
+                  telemetry.LinearVelocity, telemetry.AngularVelocity, telemetry.EncoderDistanceM,
+                  telemetry.CpuTemperature, telemetry.WifiSignalDbm, odometryTracking }, ct);
 
     public async Task TaskUpdatedAsync(long taskId, CancellationToken ct = default)
     {
@@ -91,6 +105,7 @@ public sealed class FleetRealtimePublisher(
             }).SingleOrDefaultAsync(ct);
         if (mission == null) return;
         await hub.Clients.All.SendAsync("MissionUpdated", mission, ct);
+        await NotificationsChangedAsync(ct);
         await TaskUpdatedAsync(mission.TaskId, ct);
         await RobotUpdatedAsync(mission.RobotCode, ct);
     }

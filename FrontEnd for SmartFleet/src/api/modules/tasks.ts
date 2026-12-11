@@ -21,7 +21,7 @@ export interface CreateTransportTaskPayload {
     pickupStationId: number;
     deliveryStationId: number;
     priorityLevel: number;
-    packageCode: string | null;
+    packageCode: string;
     itemDescription: string | null;
     payloadWeightKg: number | null;
     scheduledTime: string | null;
@@ -40,26 +40,31 @@ interface TransportTaskApiModel {
     taskId?: number | string;
     taskTrackingCode?: string;
     warehouseId?: number;
+    warehouseName?: string;
     pickupStationId?: number;
     deliveryStationId?: number;
     pickupStationName?: string;
     deliveryStationName?: string;
     priorityLevel?: number | string;
     taskStatus?: string;
-    packageCode?: string;
+    dispatchMode?: DispatchMode;
+    packageCode?: string | null;
     itemDescription?: string;
     payloadWeightKg?: number | null;
     scheduledTime?: string | null;
     createdAt?: string;
+    assignedAt?: string | null;
     completedAt?: string | null;
     assignedRobotId?: string | null;
     robotId?: string | null;
 }
 
 export interface TransportTaskDetails {
+    dispatchMode?: DispatchMode;
     taskId?: number | string;
     taskTrackingCode?: string;
     warehouseId?: number;
+    warehouseName?: string;
     pickupStationId?: number;
     deliveryStationId?: number;
     pickupStationName?: string;
@@ -76,6 +81,9 @@ export interface TransportTaskDetails {
 }
 
 export interface AvailableRobot {
+    canAssignWhenClear?: boolean;
+    assignWhenClearPending?: boolean;
+    energyEstimate?: import("./energy").EnergyEstimate | null;
     isEligible: boolean;
     ineligibilityReason: string | null;
     robotId: number | null;
@@ -224,16 +232,20 @@ function normalizeTask(
     return {
         taskId: item.taskId,
         id: formatTaskCode(item),
+        warehouseId: item.warehouseId, warehouseName: item.warehouseName,
         pickup:
             item.pickupStationName || "Unknown pickup",
         delivery:
             item.deliveryStationName || "Unknown delivery",
         packageInfo: normalizePackageInfo(item),
+        dispatchMode: item.dispatchMode,
+        packageCode: item.packageCode,
         priority: normalizePriority(item.priorityLevel),
         robotId: robotId ? String(robotId) : null,
         status: normalizeStatus(item.taskStatus),
         created: normalizeCreated(item.createdAt),
         createdAt: item.createdAt,
+        assignedAt: item.assignedAt,
         completedAt: item.completedAt,
     };
 }
@@ -242,7 +254,10 @@ function normalizeAvailableRobot(
     item: Record<string, unknown>
 ): AvailableRobot {
     return {
+        energyEstimate: item.energyEstimate as import("./energy").EnergyEstimate | null | undefined,
         isEligible: item.isEligible === true,
+        canAssignWhenClear: item.canAssignWhenClear === true,
+        assignWhenClearPending: item.assignWhenClearPending === true,
         ineligibilityReason: typeof item.ineligibilityReason === "string" ? item.ineligibilityReason : null,
         robotId:
             typeof item.robotId === "number"
@@ -324,11 +339,16 @@ export async function createTransportTask(
 // =====================================================
 
 export async function deleteTransportTask(
-    taskId: number | string
+    taskId: number | string, cancelled = false
 ): Promise<void> {
     await apiClient.delete(
-        ENDPOINTS.transportTasks.delete(taskId)
+        cancelled ? `/api/v1/transport-tasks/${taskId}/cancelled` : ENDPOINTS.transportTasks.delete(taskId)
     );
+}
+
+export async function requeueCancelledTask(taskId: number | string, reason: string, goodsAtPickupConfirmed: boolean): Promise<string> {
+    const { data } = await apiClient.post(`/api/v1/transport-tasks/${taskId}/requeue`, { reason, goodsAtPickupConfirmed });
+    return data.message;
 }
 
 // =====================================================
@@ -362,7 +382,7 @@ export interface UpdateTransportTaskPayload {
     pickupStationId: number;
     deliveryStationId: number;
     priorityLevel: number;
-    packageCode: string | null;
+    packageCode: string;
     itemDescription: string | null;
     payloadWeightKg: number | null;
     scheduledTime: string | null;
@@ -407,6 +427,7 @@ export async function getAvailableRobotsForTask(
 // =====================================================
 
 export interface ManualAssignTaskResponse {
+    deferred?: boolean;
     taskId: number;
     taskTrackingCode: string | null;
     robotId: number;
@@ -425,14 +446,19 @@ export interface ManualAssignTaskResponse {
 
 export async function assignRobotToTask(
     taskId: number | string,
-    robotId: number
+    robotId: number,
+    assignWhenClear = false
 ): Promise<ManualAssignTaskResponse> {
     const { data } = await apiClient.post<
         ApiResult<ManualAssignTaskResponse>
     >(
         ENDPOINTS.transportTasks.assign(taskId),
-        { robotId }
+        assignWhenClear ? { robotId, assignWhenClear } : { robotId }
     );
 
     return unwrapApiResponse(data);
+}
+
+export async function cancelDeferredAssignment(taskId: number | string): Promise<void> {
+    await apiClient.delete(`/api/v1/transport-tasks/${taskId}/deferred-assignment`);
 }

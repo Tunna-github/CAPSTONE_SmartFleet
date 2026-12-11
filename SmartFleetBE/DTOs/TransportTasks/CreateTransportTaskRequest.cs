@@ -19,6 +19,7 @@ public sealed class CreateTransportTaskRequest
     [Range(1, 3)]
     public int PriorityLevel { get; set; } = 2;
 
+    [Required(ErrorMessage = "Package code is required.")]
     [StringLength(80)]
     public string? PackageCode { get; set; }
 

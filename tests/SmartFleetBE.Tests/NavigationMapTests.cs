@@ -89,6 +89,92 @@ public sealed class NavigationMapTests
     }
 
     [Fact]
+    public async Task PhysicalClearRequiresCurrentOwnershipAndStopsBothRobotsBeforeReapproach()
+    {
+        var nav = Coordinator();
+        Assert.True(nav.ReplaceMap(QrMap(nav)).Success);
+        var approach06 = new RobotNavigationEvent { Event = "APPROACH", IntersectionArUcoId = 4, CurrentArUcoId = 3 };
+        var approach03 = new RobotNavigationEvent { Event = "APPROACH", IntersectionArUcoId = 4, CurrentArUcoId = 1 };
+        nav.OnLidar(6, "R06", "CLEAR");
+        Assert.True(nav.OnNavigationEvent(6, "R06", approach06).Success);
+        await Task.Delay(850);
+        nav.OnLidar(6, "R06", "CLEAR");
+
+        var granted = nav.GetIntersection(4)!;
+        Assert.Equal("R06", granted.ActiveRobotCode);
+        Assert.NotNull(granted.ClearanceToken);
+        Assert.True(nav.OnNavigationEvent(6, "R06", new() { Event = "ENTER", IntersectionArUcoId = 4 }).Success);
+        nav.OnLidar(3, "R03", "CLEAR");
+        Assert.True(nav.OnNavigationEvent(3, "R03", approach03).Success);
+
+        const string inspection = "Both robots stopped; checked crossing and exits on site.";
+        Assert.False(nav.ManuallyClearIntersection(4, true, inspection, granted.ClearanceToken).Success);
+        var entered = nav.GetIntersection(4)!;
+        Assert.True(entered.ActiveRobotEntered);
+        Assert.False(nav.ManuallyClearIntersection(4, false, inspection, entered.ClearanceToken).Success);
+
+        nav.RecordCameraCheckpoint("R06", 6);
+        var clear = nav.ManuallyClearIntersection(4, true, inspection, entered.ClearanceToken);
+        Assert.True(clear.Success);
+        Assert.Equal(new[] { "R03", "R06" }, clear.Directives.Select(d => d.RobotCode).Order().ToArray());
+        Assert.All(clear.Directives, d => Assert.Equal("STOP", d.Mode));
+        Assert.Null(nav.GetIntersection(4)!.ClearanceToken);
+        Assert.Equal("ROUTE_REPORT_STALE", Assert.Single(nav.OnLidar(3, "R03", "CLEAR").Directives).Reason);
+        Assert.True(nav.OnNavigationEvent(3, "R03", approach03).Success);
+        await Task.Delay(850);
+        nav.OnLidar(3, "R03", "CLEAR");
+        Assert.Equal("R03", nav.GetIntersection(4)!.ActiveRobotCode);
+        Assert.False(nav.ManuallyClearIntersection(4, true, inspection, entered.ClearanceToken).Success);
+    }
+
+    [Fact]
+    public async Task MaintenanceRecoveryReleasesOnlyTheRecoveredRobotAndImmediatelyGrantsFreshWaiter()
+    {
+        var env = new Environment();
+        var nav = Coordinator(env);
+        Assert.True(nav.ReplaceMap(QrMap(nav)).Success);
+        var failedApproach = new RobotNavigationEvent { Event = "APPROACH", IntersectionArUcoId = 4, CurrentArUcoId = 3 };
+        var waitingApproach = new RobotNavigationEvent { Event = "APPROACH", IntersectionArUcoId = 4, CurrentArUcoId = 1 };
+        nav.RecordCameraCheckpoint("R06", 3);
+        nav.RecordCameraCheckpoint("R03", 1);
+        nav.OnLidar(6, "R06", "CLEAR");
+        nav.OnNavigationEvent(6, "R06", failedApproach);
+        await Task.Delay(850);
+        nav.OnLidar(6, "R06", "CLEAR");
+        nav.OnNavigationEvent(6, "R06", new() { Event = "ENTER", IntersectionArUcoId = 4 });
+        nav.RecordCameraCheckpoint("R06", 4);
+        nav.OnLidar(3, "R03", "CLEAR");
+        nav.OnNavigationEvent(3, "R03", waitingApproach);
+        var token = nav.GetIntersection(4)!.ClearanceToken!;
+        var recovery = new CrossingRecoveryView(Guid.NewGuid(), "R06", 35, 55, 10, "Lost line at the crossing", DateTime.UtcNow);
+        var hold = nav.RequestRecovery(4, token, recovery);
+        Assert.True(hold.Success);
+        Assert.All(hold.Directives, directive => Assert.Equal("STOP", directive.Mode));
+        Assert.False(nav.RequestRecovery(4, token, recovery).Success);
+        Assert.False(nav.ManuallyClearIntersection(4, true, "Crossing looks clear").Success);
+        Assert.False(nav.CompleteRecovery(4, Guid.NewGuid()).Success);
+        Assert.Equal("R06", nav.GetIntersection(4)!.HeldRobotCode);
+        Assert.Equal(recovery, Coordinator(env).GetIntersection(4)!.Recovery);
+
+        await Task.Delay(850);
+        nav.OnLidar(3, "R03", "CLEAR");
+        var done = nav.CompleteRecovery(4, recovery.RequestId);
+        Assert.True(done.Success);
+        Assert.Contains(done.Directives, d => d.RobotCode == "R06" && d.Mode == "STOP");
+        Assert.Contains(done.Directives, d => d.RobotCode == "R03" && d.Mode == "GO" && d.IntersectionGranted);
+        Assert.Equal("R03", nav.GetIntersection(4)!.ActiveRobotCode);
+        Assert.False(nav.GetCheckpointOccupants().ContainsKey("R06"));
+        Assert.False(nav.OnNavigationEvent(6, "R06", failedApproach).Success);
+        Assert.False(nav.CompleteRecovery(4, recovery.RequestId).Success);
+
+        var restarted = Coordinator(env);
+        restarted.RecordCameraCheckpoint("R06", 4, restoredFromCache: true);
+        Assert.False(restarted.GetCheckpointOccupants().ContainsKey("R06"));
+        restarted.RecordCameraCheckpoint("R06", 3);
+        Assert.Contains(3, restarted.GetCheckpointOccupants()["R06"]);
+    }
+
+    [Fact]
     public void ActiveAssignmentBlocksMapEditsOutsideIntersections()
     {
         using var provider = Database();
@@ -286,6 +372,51 @@ public sealed class NavigationMapTests
         Assert.False(routes.CanDispatchTask(9001, "R01", out var reason));
         Assert.Contains("Commission every QR", reason);
         Assert.Empty(routes.GetMissions());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void EqualCostRoutesPreferFewerCrossingsThenNumericCheckpointOrder(bool extraCrossing)
+    {
+        var nav = Coordinator();
+        var map = QrMap(nav);
+        if (extraCrossing) map.Cells[5][11].IsIntersection = true;
+        Assert.True(nav.ReplaceMap(map).Success);
+        var route = JsonSerializer.SerializeToNode(Routes(nav).BuildHomeRoute(0, 8), JsonOptions)!;
+        var markers = route["waypoints"]!.AsArray().Select(w => w!["arucoId"]!.GetValue<int>());
+        Assert.Equal(extraCrossing ? new[] { 0, 3, 6, 7, 8 } : new[] { 0, 1, 2, 5, 8 }, markers);
+    }
+
+    [Fact]
+    public async Task PassageHistorySurvivesRestartAndRecordsRoundRobinGrantBeforeEnterAndExit()
+    {
+        var env = new Environment();
+        var nav = Coordinator(env);
+        Assert.True(nav.ReplaceMap(QrMap(nav)).Success);
+        Assert.True(nav.OnScan(6, "R06", new() { CurrentArUcoId = 3, NextArUcoId = 4 }).Success);
+        await Task.Delay(850);
+        nav.OnLidar(6, "R06", "CLEAR");
+        Assert.True(nav.OnNavigationEvent(6, "R06", new() { Event = "ENTER", IntersectionArUcoId = 4 }).Success);
+        Assert.True(nav.OnNavigationEvent(6, "R06", new() { Event = "ENTER", IntersectionArUcoId = 4 }).Success);
+        Assert.True(nav.OnScan(3, "R03", new() { CurrentArUcoId = 1, NextArUcoId = 4 }).Success);
+        Assert.True(nav.OnScan(9, "R09", new() { CurrentArUcoId = 7, NextArUcoId = 4 }).Success);
+        await Task.Delay(850);
+        nav.OnLidar(3, "R03", "CLEAR");
+        nav.OnLidar(9, "R09", "CLEAR");
+        Assert.True(nav.OnNavigationEvent(6, "R06", new() { Event = "EXIT", IntersectionArUcoId = 4, CurrentArUcoId = 5 }).Success);
+
+        var crossing = nav.GetIntersection(4)!;
+        Assert.Equal("R09", crossing.ActiveRobotCode); // After ID 6, ID 9 wins over ID 3.
+        Assert.Equal("R03", Assert.Single(crossing.WaitingRobotCodes));
+        var history = Coordinator(env).GetIntersection(4)!.History;
+        Assert.Collection(history,
+            e => { Assert.Equal("GRANT", e.Event); Assert.Equal("R06", e.RobotCode); },
+            e => { Assert.Equal("ENTER", e.Event); Assert.Equal(4, e.CheckpointArUcoId); },
+            e => { Assert.Equal("EXIT", e.Event); Assert.Equal(5, e.CheckpointArUcoId); },
+            e => { Assert.Equal("GRANT", e.Event); Assert.Equal("R09", e.RobotCode); });
+        Assert.All(history.Take(3), e => Assert.Equal(history[0].GrantId, e.GrantId));
+        Assert.NotEqual(history[0].GrantId, history[3].GrantId);
     }
 
     [Fact]

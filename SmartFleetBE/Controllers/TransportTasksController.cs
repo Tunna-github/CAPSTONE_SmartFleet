@@ -379,13 +379,9 @@ public sealed class TransportTasksController : ControllerBase
                     "The access token does not contain a valid user identifier."));
         }
 
-        var result =
-            await _taskDispatchService
-                .AssignManualAsync(
-                    taskId,
-                    request.RobotId,
-                    userId,
-                    cancellationToken);
+        var result = request.AssignWhenClear
+            ? await _taskDispatchService.QueueManualAssignmentAsync(taskId, request.RobotId, userId, cancellationToken)
+            : await _taskDispatchService.AssignManualAsync(taskId, request.RobotId, userId, cancellationToken);
 
         return result.Status switch
         {
@@ -419,6 +415,10 @@ public sealed class TransportTasksController : ControllerBase
         };
     }
 
+    [HttpDelete("{taskId:long}/deferred-assignment")]
+    public async Task<IActionResult> CancelDeferredAssignment(long taskId, CancellationToken ct) =>
+        await _taskDispatchService.CancelDeferredManualAssignmentAsync(taskId, ct)
+            ? NoContent() : NotFound();
 
     // =====================================================
     // JWT HELPER

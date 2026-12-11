@@ -1,7 +1,11 @@
+import { QRCodeCanvas } from "qrcode.react";
+import EnergyEstimateView from "../components/EnergyEstimateView";
+import { useFleetRealtime } from "../hooks/useFleetRealtime";
 import { useState, useEffect, useId, useRef } from "react";
 import { TaskCreateForm } from "./TaskCreationPage";
-import { getAvailableRobotsForTask, assignRobotToTask, getTransportTaskDetailsById, updateTransportTask, priorityToLevel,
-    type TransportTaskDetails, type AvailableRobot, type ManualAssignTaskResponse } from "../api/modules/tasks";
+import { useCatalog } from "../api/modules/catalog";
+import { getAvailableRobotsForTask, assignRobotToTask, cancelDeferredAssignment, getTransportTaskDetailsById, updateTransportTask, priorityToLevel,
+    requeueCancelledTask, type TransportTaskDetails, type AvailableRobot, type ManualAssignTaskResponse } from "../api/modules/tasks";
 import { useData } from "../context/DataContext";
 import { Priority, Task } from "../data/mockData";
 import { Icon, IC } from "../components/Icons";
@@ -11,18 +15,51 @@ import { PageHeader, PrimaryBtn, PriorityBadge, StatusBadge } from "../component
 // Tasks Page — Full lifecycle management (list + create + edit + cancel + delete)
 // ═══════════════════════════════════════════════════════════════════════════════
 
-interface EditState { delivery: string; priority: Priority; }
+interface EditState {
+    pickup: string;
+    delivery: string;
+    priority: Priority;
+    packageCode: string;
+    description: string;
+    weight: string;
+    schedule: string;
+}
+
+function localSchedule(iso?: string | null) {
+    if (!iso) return "";
+    const date = new Date(iso);
+    if (!Number.isFinite(date.getTime())) return "";
+    return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+}
 
 const PRIORITY_ORDER: Record<Priority, number> = { HIGH: 0, MEDIUM: 1, LOW: 2 };
+const TASKS_PER_PAGE = 10;
+const PRIORITY_FILTER_OPTIONS = [
+    { value: "ALL", label: "All" },
+    { value: "HIGH", label: "High" },
+    { value: "MEDIUM", label: "Medium" },
+    { value: "LOW", label: "Low" },
+] as const;
 
 export function TasksPage() {
     const { tasks, cancelTask, deleteTask, refreshTasks, isTasksLoading, tasksError, setTaskRobot } = useData();
     const [search, setSearch] = useState("");
     const [statusFilter, setStatusFilter] = useState<string>("ALL");
+    const [priorityFilter, setPriorityFilter] = useState<Priority | "ALL">("ALL");
+    const priorityFilterId = useId();
+    const [pages, setPages] = useState<Record<string, number>>({ queue: 1, completed: 1 });
+    const listScrollRef = useRef<HTMLDivElement>(null);
+    const sectionRefs = useRef<Record<string, HTMLElement | null>>({});
+    const tableScrollRefs = useRef<Record<string, HTMLDivElement | null>>({});
     const [createOpen, setCreateOpen] = useState(false);
     const [assignTarget, setAssignTarget] = useState<Task | null>(null);
+    const [packageLabel, setPackageLabel] = useState<{ taskCode: string; packageCode: string } | null>(null);
+    const packageQrCanvas = useRef<HTMLCanvasElement>(null);
     const [editTarget, setEditTarget] = useState<Task | null>(null);
-    const [editState, setEditState] = useState<EditState>({ delivery: "", priority: "MEDIUM" });
+    const [editState, setEditState] = useState<EditState>({
+        pickup: "", delivery: "", priority: "MEDIUM", packageCode: "", description: "", weight: "", schedule: "",
+    });
+    const { catalog: editCatalog, error: editCatalogError, reload: reloadEditCatalog } = useCatalog(!!editTarget);
     const [editDetails, setEditDetails] = useState<TransportTaskDetails | null>(null);
     const [editError, setEditError] = useState("");
     const [editBusy, setEditBusy] = useState(false);
@@ -31,10 +68,51 @@ export function TasksPage() {
     const [isDeleting, setIsDeleting] = useState(false);
     const deleteInFlight = useRef(false);
     const [deleteError, setDeleteError] = useState("");
+    const [cancelTarget, setCancelTarget] = useState<Task | null>(null);
+    const [cancelReason, setCancelReason] = useState("");
+    const [cancelBusy, setCancelBusy] = useState(false);
+    const [cancelError, setCancelError] = useState("");
+    const cancelInFlight = useRef(false);
+    const cancelReasonId = useId();
+    const [requeueTarget, setRequeueTarget] = useState<Task | null>(null);
+    const [requeueReason, setRequeueReason] = useState("");
+    const [goodsAtPickup, setGoodsAtPickup] = useState(false);
+    const [requeueBusy, setRequeueBusy] = useState(false);
+    const [requeueError, setRequeueError] = useState("");
+    const requeueInFlight = useRef(false);
     const [toast, setToast] = useState<{ msg: string; type: "success" | "error" | "info" } | null>(null);
 
     const [isCreating, setIsCreating] = useState(false);
     const autoRefreshInFlight = useRef(false);
+    const refreshFromEvent = useRef<(() => Promise<void>) | null>(null);
+    const eventRefreshTimer = useRef<number | undefined>(undefined);
+    const robotState = useRef(new Map<number, string>());
+    const [availabilityVersion, setAvailabilityVersion] = useState(0);
+    const invalidateAvailability = () => { if (assignTarget) setAvailabilityVersion(v => v + 1); };
+    useFleetRealtime(battery => {
+        // Only a change to a dispatch-relevant battery band needs a new availability read.
+        const key = -battery.robotId;
+        const band = battery.batteryPercent == null ? "unknown" : battery.batteryPercent < 20 ? "low" : "ready";
+        if (robotState.current.get(key) === band) return;
+        robotState.current.set(key, band);
+        invalidateAvailability();
+    }, robot => {
+        const state = [robot.operationalStatus, robot.connectionStatus, robot.isActive,
+            robot.hasActiveAssignment, robot.hasActiveMaintenance, robot.openIncidents?.length].join("|");
+        if (robotState.current.get(robot.robotId) === state) return;
+        robotState.current.set(robot.robotId, state);
+        invalidateAvailability();
+    }, async () => {
+        invalidateAvailability();
+        await refreshFromEvent.current?.();
+    }, undefined, () => {
+        invalidateAvailability();
+        if (eventRefreshTimer.current != null) return;
+        eventRefreshTimer.current = window.setTimeout(() => {
+            eventRefreshTimer.current = undefined;
+            void refreshFromEvent.current?.();
+        }, 200);
+    }, undefined, true, undefined, invalidateAvailability);
 
     useEffect(() => {
         const refreshSafely = async () => {
@@ -49,6 +127,7 @@ export function TasksPage() {
             }
         };
 
+        refreshFromEvent.current = refreshSafely;
         void refreshSafely();
 
         const handleWindowFocus = () => {
@@ -68,6 +147,9 @@ export function TasksPage() {
         }, 5000);
 
         return () => {
+            refreshFromEvent.current = null;
+            window.clearTimeout(eventRefreshTimer.current);
+            eventRefreshTimer.current = undefined;
             window.clearInterval(refreshTimer);
             window.removeEventListener("focus", handleWindowFocus);
             document.removeEventListener("visibilitychange", handleVisibilityChange);
@@ -79,38 +161,68 @@ export function TasksPage() {
         const q = search.trim().toLowerCase();
         const matchSearch = !q
             || t.id.toLowerCase().includes(q)
+            || (t.warehouseName ?? "").toLowerCase().includes(q)
             || t.pickup.toLowerCase().includes(q)
             || t.delivery.toLowerCase().includes(q)
             || t.packageInfo.toLowerCase().includes(q)
+            || t.priority.toLowerCase().includes(q)
             || (t.robotId || "").toLowerCase().includes(q);
-        return matchSearch;
-    }).sort((a, b) => PRIORITY_ORDER[a.priority] - PRIORITY_ORDER[b.priority]
-        || a.id.localeCompare(b.id, undefined, { numeric: true }));
+        return matchSearch && (priorityFilter === "ALL" || t.priority === priorityFilter);
+    }).sort((a, b) =>
+        Number(a.status === "CANCELLED") - Number(b.status === "CANCELLED")
+        || PRIORITY_ORDER[a.priority] - PRIORITY_ORDER[b.priority]
+        || b.id.localeCompare(a.id, undefined, { numeric: true }));
 
     const queueTasks = searchedTasks.filter((t) => t.status !== "COMPLETED"
         && (statusFilter === "ALL" || t.status === statusFilter));
     const completedTasks = searchedTasks.filter((t) => t.status === "COMPLETED");
+    // Keep a valid page after deletion, filtering or a data refresh shrinks the list.
+    useEffect(() => {
+        setPages(previous => {
+            const queue = Math.min(previous.queue, Math.max(1, Math.ceil(queueTasks.length / TASKS_PER_PAGE)));
+            const completed = Math.min(previous.completed, Math.max(1, Math.ceil(completedTasks.length / TASKS_PER_PAGE)));
+            return queue === previous.queue && completed === previous.completed ? previous : { queue, completed };
+        });
+    }, [queueTasks.length, completedTasks.length]);
+
     const sections = [
         {
             id: "queue",
             title: "Task Queue",
-            description: "Sorted by priority: HIGH > MEDIUM > LOW. Cancelled tasks remain available via the status filter.",
+            description: "HIGH > MEDIUM > LOW, then highest Task ID first. Cancelled tasks are listed last with the same sorting.",
             items: queueTasks,
             total: tasks.filter((t) => t.status !== "COMPLETED").length,
             color: "#22d3ee",
-            empty: search.trim() || statusFilter !== "ALL" ? "No queued tasks match your filters." : "No tasks in the queue.",
+            empty: search.trim() || statusFilter !== "ALL" || priorityFilter !== "ALL" ? "No queued tasks match your filters." : "No tasks in the queue.",
         },
         {
             id: "completed",
             title: "Completed Tasks",
-            description: "Completed transport tasks only. Search applies here; queue status filters do not.",
+            description: "Completed transport tasks only. Search and priority filters apply here; queue status filters do not.",
             items: completedTasks,
             total: tasks.filter((t) => t.status === "COMPLETED").length,
             color: "#22c55e",
-            empty: search.trim() ? "No completed tasks match your search." : "No completed tasks yet.",
+            empty: search.trim() || priorityFilter !== "ALL" ? "No completed tasks match your filters." : "No completed tasks yet.",
         },
-    ];
-    const statusOptions = ["ALL", "PENDING", "QUEUED", "CRITICAL", "ASSIGNED", "EXECUTING", "REDISPATCHING", "FAILED", "CANCELLED", "UNKNOWN"];
+    ].map(section => {
+        const pageCount = Math.max(1, Math.ceil(section.items.length / TASKS_PER_PAGE));
+        const page = Math.min(pages[section.id], pageCount);
+        const offset = (page - 1) * TASKS_PER_PAGE;
+        return { ...section, page, pageCount, offset, pageItems: section.items.slice(offset, offset + TASKS_PER_PAGE) };
+    });
+    const statusOptions = ["ALL", "QUEUED", "ASSIGNED", "REDISPATCHING", "FAILED", "CANCELLED"];
+    const changePage = (sectionId: string, page: number) => {
+        setPages(previous => ({ ...previous, [sectionId]: page }));
+        const table = tableScrollRefs.current[sectionId];
+        if (table) table.scrollTop = 0;
+        const section = sectionRefs.current[sectionId];
+        const list = listScrollRef.current;
+        if (section && list) {
+            // Scroll only the task list, not the document or the other table.
+            list.scrollTop += section.getBoundingClientRect().top - list.getBoundingClientRect().top;
+            section.querySelector<HTMLElement>("h2")?.focus({ preventScroll: true });
+        }
+    };
     const counts = {
         total: tasks.length,
         pending: tasks.filter((t) => ["PENDING", "QUEUED", "CRITICAL"].includes(t.status)).length,
@@ -128,48 +240,118 @@ export function TasksPage() {
             if (!task.taskId) throw new Error("Reload this task before editing.");
             const details = await getTransportTaskDetailsById(task.taskId);
             setEditDetails(details);
-            setEditState({ delivery: String(details.deliveryStationId ?? ""), priority: task.priority });
+            const priority = Number(details.priorityLevel);
+            setEditState({
+                pickup: String(details.pickupStationId ?? ""), delivery: String(details.deliveryStationId ?? ""),
+                priority: priority === 3 ? "HIGH" : priority === 2 ? "MEDIUM" : priority === 1 ? "LOW" : task.priority,
+                packageCode: details.packageCode ?? "", description: details.itemDescription ?? "",
+                weight: details.payloadWeightKg == null ? "" : String(details.payloadWeightKg),
+                schedule: localSchedule(details.scheduledTime),
+            });
         } catch (error) { setEditError((error as Error).message); }
         finally { setEditBusy(false); }
     };
 
+    const editWarehouse = editDetails?.warehouseId;
+    const editStations = editCatalog?.stations.filter(station => station.warehouseId === editWarehouse &&
+        ["PICKUP", "DELIVERY", "TRANSFER"].includes(station.type)) ?? [];
+    const editPoints = (editCatalog?.transportPoints ?? editStations.map(station => ({
+        warehouseId: station.warehouseId, stationId: station.stationId, arucoId: station.arucoId,
+        stationName: station.name, unavailableReason: station.unavailableReason,
+        pickupEligible: station.usable && station.isActive && station.arucoId != null && station.type !== "DELIVERY",
+        deliveryEligible: station.usable && station.isActive && station.arucoId != null && station.type !== "PICKUP",
+    }))).filter(point => point.warehouseId === editWarehouse)
+        .sort((a, b) => (a.arucoId ?? Infinity) - (b.arucoId ?? Infinity));
+    const editEligible = editDetails && (!editDetails.taskStatus ||
+        ["PENDING", "QUEUED"].includes(editDetails.taskStatus)) && !editDetails.assignedRobotId && !editDetails.robotId;
+
     const confirmEdit = async () => {
-        if (!editTarget?.taskId || !editDetails || editInFlight.current) return;
+        if (!editTarget?.taskId || !editEligible || !editWarehouse || editCatalogError || editInFlight.current) return;
+        const pickupId = Number(editState.pickup);
         const deliveryId = Number(editState.delivery);
-        if (!Number.isInteger(deliveryId) || deliveryId <= 0) {
-            setEditError("Delivery station ID must be a positive integer."); return;
+        if (!pickupId || !deliveryId || pickupId === deliveryId ||
+            !editPoints.some(point => point.stationId === pickupId && point.pickupEligible) ||
+            !editPoints.some(point => point.stationId === deliveryId && point.deliveryEligible)) {
+            setEditError("Choose two different eligible pickup and delivery stations in this warehouse.");
+            return;
+        }
+        const weight = Number(editState.weight);
+        if (!Number.isFinite(weight) || weight < .01 || weight > 999999.99) {
+            setEditError("Payload weight must be between 0.01 and 999999.99 kg.");
+            return;
+        }
+        const changedSchedule = editState.schedule !== localSchedule(editDetails.scheduledTime);
+        const schedule = editState.schedule ? new Date(editState.schedule) : null;
+        if (schedule && !Number.isFinite(schedule.getTime())) {
+            setEditError("Enter a valid local scheduled date and time.");
+            return;
+        }
+        const description = editState.description;
+        if (description.length > 500) {
+            setEditError("Item description must not exceed 500 characters.");
+            return;
+        }
+        const packageCode = editState.packageCode.trim();
+        if (!packageCode || packageCode.length > 80) {
+            setEditError("Package code must contain 1 to 80 characters.");
+            return;
         }
         editInFlight.current = true;
         setEditBusy(true);
         setEditError("");
         try {
             await updateTransportTask(editTarget.taskId, {
-                warehouseId: editDetails.warehouseId!, pickupStationId: editDetails.pickupStationId!,
+                warehouseId: editWarehouse, pickupStationId: pickupId,
                 deliveryStationId: deliveryId, priorityLevel: priorityToLevel(editState.priority),
-                packageCode: editDetails.packageCode ?? null, itemDescription: editDetails.itemDescription ?? null,
-                payloadWeightKg: editDetails.payloadWeightKg ?? null, scheduledTime: editDetails.scheduledTime ?? null,
+                packageCode, itemDescription: description === (editDetails.itemDescription ?? "")
+                    ? editDetails.itemDescription ?? null : description.trim() || null,
+                payloadWeightKg: weight, scheduledTime: changedSchedule ? schedule?.toISOString() ?? null : editDetails.scheduledTime ?? null,
             });
             setEditTarget(null);
             await refreshTasks();
             setToast({ msg: "Task updated in the database.", type: "success" });
-        } catch (error) { setEditError((error as Error).message); }
-        finally { setEditBusy(false); editInFlight.current = false; }
+        } catch (error) {
+            const failure = error as { message: string; errors?: Record<string, string[]> };
+            setEditError([failure.message, ...Object.values(failure.errors ?? {}).flat()].join(" "));
+        } finally { setEditBusy(false); editInFlight.current = false; }
     };
 
-    const handleCancel = async (task: Task) => {
-        const reason = window.prompt("Reason for cancellation (if carrying load/faulted, use Robot safety → Request Maintenance cancel):");
-        if (!reason?.trim()) return;
+    const handleCancel = (task: Task) => {
+        setCancelReason("");
+        setCancelError("");
+        setCancelTarget(task);
+    };
+
+    const confirmCancel = async () => {
+        if (!cancelTarget || cancelInFlight.current || !cancelReason.trim() || cancelReason.trim().length > 400) return;
+        cancelInFlight.current = true;
+        setCancelBusy(true);
+        setCancelError("");
         try {
-            await cancelTask(task.id, reason.trim());
-            setToast({ msg: `${task.id}: cancellation saved; check Robot safety for return status.`, type: "info" });
+            await cancelTask(cancelTarget.id, cancelReason.trim());
+            setToast({ msg: `${cancelTarget.id}: cancellation saved; check Robot safety for return status.`, type: "info" });
+            setCancelTarget(null);
         } catch (error) {
-            setToast({ msg: (error as Error).message, type: "error" });
+            setCancelError((error as { message?: string })?.message || "Unable to cancel this task. Please try again.");
+        } finally {
+            cancelInFlight.current = false;
+            setCancelBusy(false);
         }
     };
 
     const handleDelete = (task: Task) => {
         setDeleteError("");
         setDeleteTarget(task);
+    };
+
+    const confirmRequeue = async () => {
+        if (!requeueTarget?.taskId || requeueInFlight.current) return;
+        requeueInFlight.current = true; setRequeueBusy(true); setRequeueError("");
+        try {
+            const message = await requeueCancelledTask(requeueTarget.taskId, requeueReason.trim(), goodsAtPickup);
+            await refreshTasks(); setToast({ msg: message, type: "success" }); setRequeueTarget(null);
+        } catch (error) { setRequeueError((error as Error).message); }
+        finally { requeueInFlight.current = false; setRequeueBusy(false); }
     };
 
     const handleReload = async () => {
@@ -258,7 +440,7 @@ export function TasksPage() {
                 className="shrink-0 flex flex-wrap items-center gap-3 px-6 py-3"
                 style={{ borderBottom: "1px solid var(--border-subtle)" }}
             >
-                <div className="relative" style={{ width: 320 }}>
+                <div className="relative w-full sm:w-80">
                     <span
                         className="absolute left-3 top-1/2 -translate-y-1/2"
                         style={{ color: "var(--text-faint)" }}
@@ -268,8 +450,8 @@ export function TasksPage() {
                     <input
                         aria-label="Search transport tasks"
                         value={search}
-                        onChange={(e) => setSearch(e.target.value)}
-                        placeholder="Search ID, station, package, robot..."
+                        onChange={(e) => { setSearch(e.target.value); setPages({ queue: 1, completed: 1 }); }}
+                        placeholder="Search ID, station, robot, priority..."
                         className="w-full pl-9 pr-3 py-2 rounded-lg text-[13px] outline-none transition-colors"
                         style={{
                             background: "var(--surface-3)",
@@ -278,6 +460,29 @@ export function TasksPage() {
                         }}
                     />
                 </div>
+                <fieldset className="task-priority-filter flex min-w-0 w-full sm:w-auto items-center gap-3">
+                    <legend className="sr-only">Priority</legend>
+                    <span aria-hidden="true" className="text-[11px] font-medium shrink-0" style={{ color: "var(--text-faint)" }}>Priority</span>
+                    <div className="grid grid-cols-4 flex-1 sm:flex-none gap-1 rounded-xl border p-1"
+                        style={{ background: "var(--surface-3)", borderColor: "var(--border-subtle)" }}>
+                        {PRIORITY_FILTER_OPTIONS.map(option => (
+                            <label key={option.value} className="min-w-0 cursor-pointer"
+                                style={{ "--priority-color": `var(--priority-${option.value.toLowerCase()})` } as React.CSSProperties}>
+                                <input type="radio" name={priorityFilterId} value={option.value}
+                                    checked={priorityFilter === option.value} className="sr-only"
+                                    onChange={() => {
+                                        setPriorityFilter(option.value);
+                                        setPages({ queue: 1, completed: 1 });
+                                    }} />
+                                <span className="task-priority-chip">
+                                    <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full"
+                                        style={{ background: "var(--priority-color)" }} />
+                                    {option.label}
+                                </span>
+                            </label>
+                        ))}
+                    </div>
+                </fieldset>
                 <div className="flex flex-wrap items-center gap-1">
                     <span className="mr-2 text-[11px]" style={{ color: "var(--text-faint)" }}>Queue status</span>
                     {statusOptions.map((s) => (
@@ -285,7 +490,7 @@ export function TasksPage() {
                             key={s}
                             type="button"
                             aria-pressed={statusFilter === s}
-                            onClick={() => setStatusFilter(s)}
+                            onClick={() => { setStatusFilter(s); setPages(previous => ({ ...previous, queue: 1 })); }}
                             className="font-mono text-[10px] font-bold px-2.5 py-1 rounded-md transition-all hover:-translate-y-0.5 hover:brightness-110 active:translate-y-0 active:scale-95 duration-200"
                             style={{
                                 background: statusFilter === s ? "rgba(34,211,238,0.15)" : "transparent",
@@ -315,10 +520,12 @@ export function TasksPage() {
             )}
 
             {/* Separate queue and completed history, sharing the same task table. */}
-            <div className="flex-1 min-h-0 overflow-auto px-6 pb-6 pt-3 space-y-5">
+            <div ref={listScrollRef} className="flex-1 min-h-0 overflow-auto scroll-auto px-6 pb-6 pt-3 space-y-5"
+                style={{ overflowAnchor: "none" }}>
                 {sections.map((section) => (
                     <section
                         key={section.id}
+                        ref={element => { sectionRefs.current[section.id] = element; }}
                         aria-labelledby={`${section.id}-heading`}
                         aria-busy={isTasksLoading}
                         className="rounded-2xl overflow-hidden flex flex-col transition-colors"
@@ -326,7 +533,7 @@ export function TasksPage() {
                     >
                         <div className="flex items-center gap-3 px-4 py-4" style={{ borderBottom: "1px solid var(--border-subtle)" }}>
                             <div className="flex-1">
-                                <h2 id={`${section.id}-heading`} className="text-[14px] font-bold flex items-center gap-2">
+                                <h2 id={`${section.id}-heading`} tabIndex={-1} className="text-[14px] font-bold flex items-center gap-2">
                                     {section.id === "completed" && <Icon d={IC.check} size={15} />}
                                     {section.title}
                                 </h2>
@@ -336,11 +543,12 @@ export function TasksPage() {
                                 {section.items.length}
                             </span>
                         </div>
-                        <div className="overflow-auto max-h-[480px]">
+                        <div ref={element => { tableScrollRefs.current[section.id] = element; }}
+                            className="overflow-auto h-[clamp(240px,50vh,480px)] shrink-0" style={{ overflowAnchor: "none" }}>
                             <table className="w-full border-collapse" style={{ minWidth: 1000 }}>
                                 <thead className="sticky top-0 z-10">
                                     <tr style={{ borderBottom: "1px solid var(--border-subtle)", background: "var(--surface-1)" }}>
-                                        {["Task ID", "Pickup", "Delivery", "Package", "Priority", "Assigned Robot", "Status", "Actions"].map((h) => (
+                                        {["Task ID", "Warehouse", "Pickup", "Delivery", "Package", "Priority", "Assigned Robot", "Status", "Actions"].map((h) => (
                                             <th
                                                 key={h}
                                                 className="text-left px-4 py-3 font-mono text-[10px] font-semibold tracking-wider whitespace-nowrap"
@@ -352,7 +560,7 @@ export function TasksPage() {
                                     </tr>
                                 </thead>
                                 <tbody>
-                                    {section.items.map((task) => (
+                                    {section.pageItems.map((task) => (
                                         <tr
                                             key={task.id}
                                             className="transition-colors hover:bg-white/[0.02] duration-150"
@@ -365,9 +573,17 @@ export function TasksPage() {
                                                 <div className="font-mono text-[12px] font-bold" style={{ color: "#22d3ee" }}>{task.id}</div>
                                                 <div className="font-mono text-[10px]" style={{ color: "var(--text-dimmest)" }}>{task.created}</div>
                                             </td>
+                                            <td className="px-4 py-3 text-[12px]" style={{ color: "var(--text-muted)" }}>{task.warehouseName || (task.warehouseId ? `Warehouse ${task.warehouseId}` : "—")}</td>
                                             <td className="px-4 py-3 text-[12px]" style={{ color: "var(--text-secondary)" }}>{task.pickup}</td>
                                             <td className="px-4 py-3 text-[12px]" style={{ color: "var(--text-secondary)" }}>{task.delivery}</td>
-                                            <td className="px-4 py-3 text-[12px]" style={{ color: "var(--text-muted)" }}>{task.packageInfo}</td>
+                                            <td className="px-4 py-3 text-[12px]" style={{ color: "var(--text-muted)" }}>
+                                                <div className="break-all">{task.packageInfo}</div>
+                                                {task.packageCode?.trim() && <button type="button" className="mt-1 text-xs underline underline-offset-2"
+                                                    aria-label={`Show package QR for ${task.id}`}
+                                                    onClick={() => setPackageLabel({ taskCode: task.id, packageCode: task.packageCode!.trim() })}>
+                                                    View package QR
+                                                </button>}
+                                            </td>
                                             <td className="px-4 py-3"><PriorityBadge priority={task.priority} /></td>
                                             <td className="px-4 py-3">
                                                 {task.robotId ? (
@@ -417,18 +633,21 @@ export function TasksPage() {
                                                             CANCEL
                                                         </button>
                                                     )}
-                                                    {task.status === "PENDING" && (
+                                                    {task.status === "CANCELLED" && task.taskId != null && <button type="button"
+                                                        aria-label={`Requeue task ${task.id}`} className="sf-button !px-2.5 !py-1 !text-xs"
+                                                        onClick={() => { setRequeueTarget(task); setRequeueReason(""); setGoodsAtPickup(false); setRequeueError(""); }}>Requeue</button>}
+                                                    {["PENDING", "CANCELLED"].includes(task.status) && (
                                                         <button
                                                             onClick={() => handleDelete(task)}
                                                             aria-label={`Delete task ${task.id}`}
-                                                            className="w-7 h-7 rounded-md flex items-center justify-center transition-all hover:-translate-y-0.5 hover:brightness-125 hover:shadow-md active:translate-y-0 active:scale-95 duration-200"
+                                                            className="px-2 py-1 rounded-md flex items-center justify-center gap-1 text-xs transition-all hover:brightness-125"
                                                             style={{
                                                                 background: "rgba(239,68,68,0.1)",
                                                                 color: "#f87171",
                                                                 border: "1px solid rgba(239,68,68,0.3)",
                                                             }}
                                                         >
-                                                            <Icon d={IC.trash} size={12} />
+                                                            <Icon d={IC.trash} size={12} />{task.status === "CANCELLED" && "Delete"}
                                                         </button>
                                                     )}
                                                 </div>
@@ -438,7 +657,7 @@ export function TasksPage() {
                                     {section.items.length === 0 && (
                                         <tr>
                                             <td
-                                                colSpan={8}
+                                                colSpan={9}
                                                 className="text-center py-12 text-[13px]"
                                                 style={{ color: "var(--text-dimmest)" }}
                                             >
@@ -450,19 +669,76 @@ export function TasksPage() {
                             </table>
                         </div>
                         <div
-                            className="flex justify-between px-4 py-2.5 shrink-0"
+                            className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 shrink-0"
                             style={{ borderTop: "1px solid var(--border-subtle)", background: "var(--surface-1)" }}
                         >
                             <span className="font-mono text-[11px]" style={{ color: "var(--text-dimmest)" }}>
-                                Showing {section.items.length} of {section.total} {section.id === "completed" ? "completed" : "queue"} tasks
+                                Showing {section.items.length ? section.offset + 1 : 0}–{section.offset + section.pageItems.length} of {section.items.length} tasks
+                                {section.items.length !== section.total && ` (${section.total} total)`}
                             </span>
-                            <span className="font-mono text-[11px]" style={{ color: "var(--text-dimmest)" }}>
-                                View current robot availability in Assign
-                            </span>
+                            <nav aria-label={`${section.title} pagination`} className="flex flex-wrap items-center gap-2">
+                                <button type="button" className="sf-button !px-3 !py-1.5 !text-xs"
+                                    aria-label={`Previous ${section.title} page`} disabled={section.page === 1}
+                                    onClick={() => changePage(section.id, section.page - 1)}>
+                                    Previous
+                                </button>
+                                <span className="font-mono text-[11px]" aria-live="polite" aria-atomic="true">
+                                    Page {section.page} of {section.pageCount}
+                                </span>
+                                <button type="button" className="sf-button !px-3 !py-1.5 !text-xs"
+                                    aria-label={`Next ${section.title} page`} disabled={section.page === section.pageCount}
+                                    onClick={() => changePage(section.id, section.page + 1)}>
+                                    Next
+                                </button>
+                            </nav>
                         </div>
                     </section>
                 ))}
             </div>
+
+            {cancelTarget && (
+                <ModalShell title={`Cancel Task / ${cancelTarget.id}`} sub="Review the task and provide a cancellation reason."
+                    onClose={() => setCancelTarget(null)} busy={cancelBusy} width={560} bounded initialFocusId={cancelReasonId}>
+                    <form className="flex min-h-0 flex-1 flex-col overflow-hidden" aria-busy={cancelBusy}
+                        onSubmit={event => { event.preventDefault(); void confirmCancel(); }}>
+                        <div className="min-h-0 overflow-y-auto p-4 sm:p-6 space-y-4">
+                            <div className="rounded-xl border p-4 space-y-3" style={{ background: "var(--surface-3)", borderColor: "var(--border-subtle)" }}>
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <strong className="text-sm">{cancelTarget.id}</strong>
+                                    <StatusBadge status={cancelTarget.status} />
+                                </div>
+                                <p className="text-sm break-words">{cancelTarget.pickup} → {cancelTarget.delivery}</p>
+                                <p className="text-xs" style={{ color: "var(--text-muted)" }}>Robot: {cancelTarget.robotId || "Unassigned"}</p>
+                            </div>
+                            <div className="sf-notice sf-notice-danger">
+                                <strong className="block mb-1">Check robot safety before cancelling</strong>
+                                <p>If the robot is carrying a load or is faulted, use Robot safety → Request Maintenance cancel.
+                                    Cancelling this task does not confirm that the robot has safely returned or released its load.</p>
+                            </div>
+                            <div>
+                                <label htmlFor={cancelReasonId} className="sf-label mb-2">Cancellation reason <span aria-hidden="true">*</span></label>
+                                <textarea id={cancelReasonId} autoFocus required maxLength={400} rows={3} disabled={cancelBusy}
+                                    value={cancelReason} onChange={event => setCancelReason(event.target.value)}
+                                    placeholder="For example: the delivery is no longer required."
+                                    aria-describedby={`${cancelReasonId}-hint${cancelError ? ` ${cancelReasonId}-error` : ""}`}
+                                    className="sf-input resize-y min-h-24 max-h-48" />
+                                <p id={`${cancelReasonId}-hint`} className="mt-2 flex justify-between gap-3 text-xs" style={{ color: "var(--text-muted)" }}>
+                                    <span>A reason is required for the audit history.</span>
+                                    <span className="shrink-0 tabular-nums">{cancelReason.length}/400</span>
+                                </p>
+                            </div>
+                            {cancelError && <p id={`${cancelReasonId}-error`} role="alert" className="sf-notice sf-notice-danger break-words">{cancelError}</p>}
+                        </div>
+                        <div className="shrink-0 flex flex-wrap justify-end gap-3 border-t p-4 sm:px-6"
+                            style={{ background: "var(--surface-1)", borderColor: "var(--border-subtle)" }}>
+                            <button type="button" className="sf-button" disabled={cancelBusy} onClick={() => setCancelTarget(null)}>Keep task</button>
+                            <button type="submit" className="sf-button sf-button-danger" disabled={cancelBusy || !cancelReason.trim()}>
+                                {cancelBusy ? "Cancelling..." : "Confirm cancellation"}
+                            </button>
+                        </div>
+                    </form>
+                </ModalShell>
+            )}
 
             {/* ══ Create Task Modal ══ */}
             <ModalShell title="Create Transport Task" sub="Set the route, package details and scheduling preferences." open={createOpen} busy={isCreating} onClose={() => setCreateOpen(false)} width={680}>
@@ -472,80 +748,133 @@ export function TasksPage() {
                 }} />
             </ModalShell>
 
-            {/* ══ Edit Task Modal ══ */}
             {editTarget && (
-                <ModalShell title="Edit Transport Task" sub={`Modifying ${editTarget.id}`} busy={editBusy} onClose={() => setEditTarget(null)} width={500}>
-                    <form onSubmit={(event) => { event.preventDefault(); void confirmEdit(); }}>
-                        {editError && <p role="alert" className="px-6 pt-4 text-red-400">{editError}</p>}
-                        <div
-                            className="px-6 py-3 flex gap-6"
-                            style={{ background: "rgba(99,102,241,0.06)", borderBottom: "1px solid rgba(99,102,241,0.15)" }}
-                        >
-                            {[
-                                ["Task ID", editTarget.id, "#22d3ee"],
-                                ["Status", editTarget.status, "#c084fc"],
-                                ["Robot", editTarget.robotId || "Unassigned", "#94a3b8"],
-                            ].map(([l, v, c]) => (
-                                <div key={l}>
-                                    <div className="font-mono text-[9px] font-bold uppercase tracking-wider" style={{ color: "var(--text-faint)" }}>{l}</div>
-                                    <div className="font-mono text-[12px] font-bold mt-0.5" style={{ color: c }}>{v}</div>
-                                </div>
-                            ))}
+                <ModalShell title="Edit Transport Task" sub={editTarget.id} busy={editBusy}
+                    onClose={() => setEditTarget(null)} width={720} bounded>
+                    <form className="flex min-h-0 flex-col" onSubmit={event => { event.preventDefault(); void confirmEdit(); }}>
+                        <div className="overflow-y-auto px-5 py-4 space-y-4">
+                            {editError && <p role="alert" className="sf-notice sf-notice-danger">{editError}</p>}
+                            {editCatalogError && <div role="alert" className="sf-notice sf-notice-danger">{editCatalogError}
+                                <button type="button" className="sf-button ml-2" onClick={() => void reloadEditCatalog()}>Reload stations</button>
+                            </div>}
+                            {editBusy && !editDetails && <p role="status">Loading task details…</p>}
+                            {editDetails && <>
+                                <fieldset className="border rounded-lg p-3">
+                                    <legend className="px-1 font-semibold">Task overview</legend>
+                                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                                        <ReadOnlyField label="Tracking code" value={editDetails.taskTrackingCode || editTarget.id} />
+                                        <ReadOnlyField label="Status" value={editDetails.taskStatus || editTarget.status} />
+                                        <ReadOnlyField label="Assigned robot" value={editDetails.assignedRobotId || editDetails.robotId || editTarget.robotId || "Unassigned"} />
+                                        <ReadOnlyField label="Warehouse" value={editDetails.warehouseName ||
+                                            editCatalog?.warehouses.find(w => w.warehouseId === editWarehouse)?.name || editTarget.warehouseName || "Unavailable"} />
+                                        <ReadOnlyField label="Dispatch mode" value={editDetails.dispatchMode || editTarget.dispatchMode || "Unavailable"} />
+                                    </div>
+                                </fieldset>
+                                {!editEligible && <p role="alert" className="sf-notice">Only an unassigned pending or queued task can be edited.</p>}
+                                <fieldset disabled={editBusy || !editEligible} className="border rounded-lg p-3">
+                                    <legend className="px-1 font-semibold">Transportation route</legend>
+                                    <div className="grid sm:grid-cols-2 gap-3">
+                                        {(["pickup", "delivery"] as const).map(stage => {
+                                            const eligible = stage === "pickup" ? "pickupEligible" : "deliveryEligible";
+                                            const other = stage === "pickup" ? editState.delivery : editState.pickup;
+                                            const selected = editState[stage];
+                                            const originalName = stage === "pickup" ? editDetails.pickupStationName : editDetails.deliveryStationName;
+                                            return <label key={stage} className="block text-sm">
+                                                {stage === "pickup" ? "Pickup station" : "Delivery station"}
+                                                <select aria-label={stage === "pickup" ? "Pickup station" : "Delivery station"}
+                                                    className="sf-input mt-1 block w-full" disabled={!editCatalog || !!editCatalogError}
+                                                    required value={selected} onChange={event => setEditState(state => ({ ...state, [stage]: event.target.value }))}>
+                                                    <option value="">Select a station</option>
+                                                    {selected && !editPoints.some(point => String(point.stationId) === selected) &&
+                                                        <option value={selected} disabled>{originalName || "Saved station"} · unavailable</option>}
+                                                    {editPoints.map(point => <option key={point.stationId ?? 'QR' + point.arucoId}
+                                                        disabled={!point.stationId || !point[eligible] || String(point.stationId) === other}
+                                                        value={point.stationId ?? 'blocked-' + point.arucoId}>
+                                                        {point.stationName || "Navigation checkpoint"}{point.arucoId != null ? " · QR" + point.arucoId : ""}
+                                                        {!point[eligible] && " — " + (point.unavailableReason || "Unavailable for this stage")}
+                                                    </option>)}
+                                                </select>
+                                            </label>;
+                                        })}
+                                    </div>
+                                </fieldset>
+                                <fieldset disabled={editBusy || !editEligible} className="border rounded-lg p-3">
+                                    <legend className="px-1 font-semibold">Package information</legend>
+                                    <div className="grid sm:grid-cols-2 gap-3">
+                                        <label className="text-sm">Package code
+                                            <input className="sf-input mt-1 block w-full" required maxLength={80} value={editState.packageCode}
+                                                onChange={event => setEditState(state => ({ ...state, packageCode: event.target.value }))} />
+                                        </label>
+                                        <label className="text-sm">Payload weight (kg)
+                                            <input className="sf-input mt-1 block w-full" type="number" required min=".01" max="999999.99"
+                                                step=".01" value={editState.weight}
+                                                onChange={event => setEditState(state => ({ ...state, weight: event.target.value }))} />
+                                        </label>
+                                        <label className="text-sm sm:col-span-2">Item description (optional)
+                                            <textarea className="sf-input mt-1 block w-full" rows={2} maxLength={500} value={editState.description}
+                                                onChange={event => setEditState(state => ({ ...state, description: event.target.value }))} />
+                                        </label>
+                                    </div>
+                                </fieldset>
+                                <fieldset disabled={editBusy || !editEligible} className="border rounded-lg p-3">
+                                    <legend className="px-1 font-semibold">Scheduling</legend>
+                                    <div className="grid sm:grid-cols-2 gap-3">
+                                        <PriorityPicker label="Priority" value={editState.priority}
+                                            onChange={priority => setEditState(state => ({ ...state, priority }))} />
+                                        <label className="text-sm">Scheduled time (local)
+                                            <input className="sf-input mt-1 block w-full" type="datetime-local" value={editState.schedule}
+                                                onChange={event => setEditState(state => ({ ...state, schedule: event.target.value }))} />
+                                        </label>
+                                    </div>
+                                </fieldset>
+                                {(editDetails.dispatchMode ?? editTarget.dispatchMode) === "MANUAL" && <p className="sf-muted text-xs">
+                                    Saving clears any pending Assign when clear request. Select a robot again after editing.
+                                </p>}
+                            </>}
                         </div>
-                        <div className="p-6 space-y-5">
-                            <div className="grid grid-cols-2 gap-4">
-                                <ReadOnlyField label="Pickup Location" value={editTarget.pickup} />
-                                <ReadOnlyField label="Package Info" value={editTarget.packageInfo} />
-                            </div>
-                            <InputField
-                                autoFocus
-                                label="Delivery Station ID"
-                                value={editState.delivery}
-                                onChange={(v) => setEditState((s) => ({ ...s, delivery: v }))}
-                                placeholder="Enter the database delivery station ID"
-                            />
-                            <PriorityPicker
-                                value={editState.priority}
-                                onChange={(p) => setEditState((s) => ({ ...s, priority: p }))}
-                                label="Priority Level ✎"
-                            />
-                        </div>
-                        <div
-                            className="flex gap-3 px-6 py-4"
-                            style={{ borderTop: "1px solid var(--border-subtle)" }}
-                        >
-                            <button
-                                type="button"
-                                onClick={() => setEditTarget(null)}
-                                className="flex-1 py-2.5 rounded-lg text-[13px] font-semibold transition-all hover:-translate-y-0.5 hover:shadow-md hover:brightness-110 active:scale-95 active:translate-y-0 duration-200"
-                                style={{
-                                    background: "var(--surface-3)",
-                                    color: "var(--text-muted)",
-                                    border: "1px solid var(--border-medium)",
-                                }}
-                            >
-                                Cancel
+                        <footer className="flex justify-end flex-wrap gap-2 px-5 py-3 border-t border-[var(--border-subtle)]">
+                            <button type="button" className="sf-button" disabled={editBusy} onClick={() => setEditTarget(null)}>Cancel</button>
+                            <button type="submit" className="sf-button sf-button-primary"
+                                disabled={editBusy || !editEligible || !editCatalog || !!editCatalogError}>
+                                {editBusy && editDetails ? "Saving…" : "Save changes"}
                             </button>
-                            <button
-                                type="submit"
-                                disabled={editBusy || !editDetails}
-                                className="flex-[2] py-2.5 rounded-lg text-[13px] font-bold transition-all hover:-translate-y-0.5 hover:shadow-lg hover:brightness-110 active:scale-95 active:translate-y-0 duration-200"
-                                style={{
-                                    background: "linear-gradient(135deg,#22d3ee,#3b82f6)",
-                                    color: "#ffffff",
-                                    boxShadow: "0 4px 16px rgba(34,211,238,0.3)",
-                                }}
-                            >
-                                ✓ Confirm Update
-                            </button>
-                        </div>
+                        </footer>
                     </form>
                 </ModalShell>
             )}
 
+            {packageLabel && <ModalShell title="Package QR" sub={packageLabel.taskCode} onClose={() => setPackageLabel(null)} width={400}>
+                <div className="p-6 flex flex-col items-center gap-3">
+                    <QRCodeCanvas ref={packageQrCanvas} value={packageLabel.packageCode} size={248} marginSize={4} level="M"
+                        role="img" aria-label="Package QR code" style={{ maxWidth: "100%", height: "auto" }} />
+                    <p className="text-sm font-mono break-all">{packageLabel.packageCode}</p>
+                    <button type="button" className="sf-button sf-button-primary" onClick={() => {
+                        const canvas = packageQrCanvas.current;
+                        if (!canvas) return;
+                        const link = document.createElement("a");
+                        link.download = `${packageLabel.taskCode}-package-qr.png`;
+                        link.href = canvas.toDataURL("image/png");
+                        link.click();
+                    }}>Download PNG</button>
+                </div>
+            </ModalShell>}
+
+            {requeueTarget && <ModalShell title="Requeue cancelled task" sub={`${requeueTarget.id} · ${requeueTarget.pickup} → ${requeueTarget.delivery}`}
+                busy={requeueBusy} onClose={() => setRequeueTarget(null)} width={520}>
+                <form className="p-6 space-y-4" onSubmit={event => { event.preventDefault(); void confirmRequeue(); }}>
+                    <p className="sf-muted text-sm">This returns the task to QUEUED after cancellation is safely completed. AUTO may assign after a minimum 30-second wait; MANUAL waits for your selection. Existing future schedules are kept. Robot return and charging continue independently.</p>
+                    <InputField label="Requeue reason" value={requeueReason} onChange={setRequeueReason} placeholder="For example: goods are ready for another delivery attempt" autoFocus />
+                    <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={goodsAtPickup} onChange={e => setGoodsAtPickup(e.target.checked)} className="mt-1" />
+                        I confirm the goods are available at the original pickup point: {requeueTarget.pickup}.</label>
+                    {requeueError && <p role="alert" className="sf-notice sf-notice-danger">{requeueError}</p>}
+                    <div className="flex justify-end gap-3"><button type="button" className="sf-button" disabled={requeueBusy} onClick={() => setRequeueTarget(null)}>Back</button>
+                        <button type="submit" className="sf-button sf-button-primary" disabled={requeueBusy || !goodsAtPickup || !requeueReason.trim() || requeueReason.trim().length > 400}>{requeueBusy ? "Requeuing…" : "Confirm requeue"}</button></div>
+                </form>
+            </ModalShell>}
+
             {/* ══ Delete Confirm ══ */}
             {deleteTarget && (
-                <ModalShell title="Confirm Deletion" sub="This action cannot be undone." busy={isDeleting} onClose={() => { setDeleteTarget(null); setDeleteError(""); }} width={400}>
+                <ModalShell title="Confirm Deletion" sub={deleteTarget.status === "CANCELLED" ? "Remove from the operations list; mission and audit history stay available." : "This action cannot be undone."} busy={isDeleting} onClose={() => { setDeleteTarget(null); setDeleteError(""); }} width={440}>
                     <div className="p-6 text-center">
                         <div
                             className="w-14 h-14 rounded-full flex items-center justify-center mx-auto mb-4"
@@ -558,7 +887,7 @@ export function TasksPage() {
                             <Icon d={IC.trash} size={24} />
                         </div>
                         <p className="text-[13px] leading-relaxed mb-6" style={{ color: "var(--text-muted)" }}>
-                            You are about to permanently delete <br />
+                            {deleteTarget.status === "CANCELLED" ? "Remove this cancelled task from the operations list?" : "You are about to permanently delete"} <br />
                             <strong style={{ color: "var(--text-primary)" }}>{deleteTarget.id}</strong>.
                         </p>
                         {deleteError && <p role="alert" className="mb-4 rounded-lg p-3 text-[12px] text-red-400 bg-red-500/10">{deleteError}</p>}
@@ -588,7 +917,7 @@ export function TasksPage() {
                                     border: "1px solid rgba(239,68,68,0.4)",
                                 }}
                             >
-                                {isDeleting ? "Deleting..." : "Delete Permanently"}
+                                {isDeleting ? "Deleting..." : deleteTarget.status === "CANCELLED" ? "Delete cancelled task" : "Delete Permanently"}
                             </button>
                         </div>
                     </div>
@@ -596,11 +925,12 @@ export function TasksPage() {
             )}
 
             {assignTarget && (
-                <TaskAssignmentModal task={assignTarget} onClose={() => setAssignTarget(null)} onAssigned={async (result) => {
+                <TaskAssignmentModal task={assignTarget} availabilityVersion={availabilityVersion} onClose={() => setAssignTarget(null)} onAssigned={async (result) => {
                     const display = result.robotCode || `R${result.robotId}`;
-                    setTaskRobot(result.taskId, display);
+                    if (!result.deferred) setTaskRobot(result.taskId, display);
                     setAssignTarget(null);
-                    setToast({ msg: `Assigned ${display} successfully.`, type: "success" });
+                    setToast({ msg: result.deferred ? `Task stays queued for ${display} until the stations are clear.` :
+                        `Assigned ${display} successfully.`, type: "success" });
                 }} />
             )}
             {/* ══ Toast ══ */}
@@ -611,9 +941,11 @@ export function TasksPage() {
 
 // ─── Reusable theme-aware form components ────────────────────────────────────
 
-function TaskAssignmentModal({ task, onClose, onAssigned }: {
-    task: Task; onClose: () => void; onAssigned: (result: ManualAssignTaskResponse) => Promise<void>;
+function TaskAssignmentModal({ task, onClose, onAssigned, availabilityVersion }: {
+    task: Task; availabilityVersion: number; onClose: () => void; onAssigned: (result: ManualAssignTaskResponse) => Promise<void>;
 }) {
+    const reloadAvailability = useRef<(() => Promise<void>) | null>(null);
+    const versionSeen = useRef(availabilityVersion);
     const [robots, setRobots] = useState<AvailableRobot[]>([]);
     const [loading, setLoading] = useState(true);
     const [busy, setBusy] = useState(false);
@@ -621,13 +953,30 @@ function TaskAssignmentModal({ task, onClose, onAssigned }: {
     const [error, setError] = useState("");
     const [selected, setSelected] = useState("");
     const [retry, setRetry] = useState(0);
+    const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
     const id = useId();
+    const selectedRobot = robots.find(robot => String(robot.robotId) === selected);
+    const pendingRobot = robots.find(robot => robot.assignWhenClearPending);
+    const canSelect = (robot: AvailableRobot) => robot.isEligible || robot.canAssignWhenClear;
+    const visibleRobots = robots.filter(robot => robot.robotId != null);
+    const eligibleCount = visibleRobots.filter(robot => robot.isEligible).length;
+    const waitingCount = visibleRobots.filter(robot => !robot.isEligible && robot.canAssignWhenClear).length;
+    const reasonsFor = (robot: AvailableRobot) =>
+        (robot.ineligibilityReason || "").split(";").map(reason => reason.trim()).filter(Boolean);
+    // Show shared blockers once instead of repeating long backend messages on every card.
+    const commonReasons = visibleRobots.length > 1 && visibleRobots.every(robot => !robot.isEligible)
+        ? [...new Set(reasonsFor(visibleRobots[0]))].filter(reason =>
+            visibleRobots.every(robot => reasonsFor(robot).includes(reason)))
+        : [];
+    const sortedRobots = [...visibleRobots].sort((a, b) =>
+        Number(b.isEligible) - Number(a.isEligible) ||
+        Number(!!b.canAssignWhenClear) - Number(!!a.canAssignWhenClear) ||
+        a.id.localeCompare(b.id, undefined, { numeric: true }));
 
     useEffect(() => {
         let active = true;
         setLoading(true);
         setError("");
-        setSelected("");
         if (task.taskId == null) {
             setError("Missing backend task ID. Reload the task list.");
             setLoading(false);
@@ -639,40 +988,52 @@ function TaskAssignmentModal({ task, onClose, onAssigned }: {
             fetching = true;
             try {
                 const items = await getAvailableRobotsForTask(task.taskId!, true);
-                if (active) {
+                if (active && !inFlight.current) {
                     setRobots(items);
-                    setSelected(previous => items.some(r => r.isEligible && String(r.robotId) === previous) ? previous : "");
+                    setError("");
+                    setUpdatedAt(new Date());
+                    setSelected(previous => items.some(r => canSelect(r) && String(r.robotId) === previous) ? previous : "");
                 }
             } catch (err) {
-                if (active) {
+                if (active && !inFlight.current) {
                     setRobots([]);
                     setSelected("");
                     setError((err as Error).message || "Unable to load available robots.");
                 }
             } finally { fetching = false; if (active) setLoading(false); }
         };
+        reloadAvailability.current = load;
         void load();
-        const poll = window.setInterval(() => void load(), 5000);
-        return () => { active = false; window.clearInterval(poll); };
+        return () => { active = false; reloadAvailability.current = null; };
     }, [task.taskId, retry]);
 
+    useEffect(() => {
+        if (versionSeen.current === availabilityVersion) return;
+        const timer = window.setTimeout(() => {
+            versionSeen.current = availabilityVersion;
+            void reloadAvailability.current?.();
+        }, 300);
+        return () => window.clearTimeout(timer);
+    }, [availabilityVersion]);
+
     return (
-        <ModalShell title={`Assign Robot / ${task.id}`} sub={`${task.pickup} to ${task.delivery}`} onClose={onClose} busy={busy} width={540}>
-            <form className="p-6 space-y-4" aria-busy={loading || busy} onSubmit={async event => {
+        <ModalShell title={`Assign Robot / ${task.id}`} sub={`${task.pickup} to ${task.delivery}`} onClose={onClose} busy={busy} width={680} bounded>
+            <form className="flex min-h-0 flex-1 flex-col overflow-hidden" aria-busy={loading || busy} onSubmit={async event => {
                 event.preventDefault();
                 const robotId = Number(selected);
-                if (inFlight.current || task.taskId == null || !robots.some(robot => robot.robotId === robotId && robot.isEligible)) return;
+                if (inFlight.current || task.taskId == null || !selectedRobot || !canSelect(selectedRobot)) return;
+                const defer = !selectedRobot.isEligible;
                 inFlight.current = true;
                 setBusy(true);
                 setError("");
                 try {
                     const latest = await getAvailableRobotsForTask(task.taskId, true);
                     setRobots(latest);
-                    if (!latest.some(robot => robot.robotId === robotId && robot.isEligible)) {
+                    if (!latest.some(robot => robot.robotId === robotId && (robot.isEligible || (defer && robot.canAssignWhenClear)))) {
                         setSelected("");
                         throw new Error("Selected robot is no longer eligible or connected. Select another robot.");
                     }
-                    const result = await assignRobotToTask(task.taskId, robotId);
+                    const result = await assignRobotToTask(task.taskId, robotId, defer);
                     inFlight.current = false;
                     setBusy(false);
                     await onAssigned(result);
@@ -685,33 +1046,109 @@ function TaskAssignmentModal({ task, onClose, onAssigned }: {
                     return;
                 }
             }}>
-                <p className="text-[12px]" style={{ color: "var(--text-muted)" }}>{robots.filter(r => r.isEligible).length} eligible / {robots.length} registered robots. Unavailable robots are disabled with a reason. Status refreshes every 5 seconds and is checked again on confirmation.</p>
-                {error && <p role="alert" className="text-[12px] text-red-400">{error}</p>}
-                {loading ? <p role="status">Loading available robots...</p> : (
+                <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 sm:p-6 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
-                        <label htmlFor={id} className="block text-[12px] mb-2">Available Robot</label>
-                        <select id={id} autoFocus required value={selected} disabled={busy} onChange={event => setSelected(event.target.value)}
-                            className="w-full rounded-lg p-3 text-[13px] focus-visible:outline-2 focus-visible:outline-cyan-400"
-                            style={{ background: "var(--surface-3)", color: "var(--text-primary)", border: "1px solid var(--border-medium)" }}>
-                            <option value="">Select a robot</option>
-                            {robots.filter(robot => robot.robotId != null).map(robot => (
-                                <option key={robot.robotId} value={robot.robotId!} disabled={!robot.isEligible}>
-                                    {robot.id} | Battery: {robot.battery == null ? "N/A" : `${robot.battery}%`} | {robot.isEligible ? "Eligible" : robot.ineligibilityReason || "Unavailable"}
-                                </option>
-                            ))}
-                        </select>
-                        {!error && !robots.some(r => r.isEligible) && <p className="mt-2 text-[12px]">No available robots for this task. Wait for a connected, eligible robot and reload.</p>}
-                        <ul aria-label="Unavailable robots" className="mt-2 space-y-1 text-[12px]">
-                            {robots.filter(r => !r.isEligible).map(r => <li key={r.robotId}>{r.id}: {r.ineligibilityReason || "Unavailable"}</li>)}
-                        </ul>
+                        <h3 className="text-sm font-semibold">Choose a robot</h3>
+                        <p className="mt-1 text-xs" style={{ color: "var(--text-muted)" }}>Availability is checked again before assignment.</p>
                     </div>
-                )}
-                <div className="flex flex-wrap gap-3">
-                    <button type="button" disabled={busy || loading} onClick={() => setRetry(value => value + 1)} className="rounded-lg border px-3 py-2 transition-all hover:-translate-y-0.5 hover:shadow-md hover:brightness-110 active:scale-95 active:translate-y-0 duration-200 disabled:opacity-50 disabled:hover:translate-y-0 disabled:hover:scale-100 disabled:hover:shadow-none">Reload Robots</button>
-                    <button type="button" disabled={busy} onClick={onClose} className="rounded-lg border px-3 py-2 transition-all hover:-translate-y-0.5 hover:shadow-md hover:brightness-110 active:scale-95 active:translate-y-0 duration-200 disabled:opacity-50 disabled:hover:translate-y-0 disabled:hover:scale-100 disabled:hover:shadow-none">Cancel</button>
-                    <button type="submit" disabled={busy || loading || !selected} className="rounded-lg bg-cyan-400 text-slate-950 font-bold px-3 py-2 transition-all hover:-translate-y-0.5 hover:shadow-lg hover:brightness-110 active:scale-95 active:translate-y-0 duration-200 disabled:opacity-50 disabled:hover:translate-y-0 disabled:hover:scale-100 disabled:hover:shadow-none">
-                        {busy ? "Assigning..." : "Confirm Assignment"}
+                    <button autoFocus type="button" disabled={busy || loading} onClick={() => setRetry(value => value + 1)} className="sf-button text-xs" aria-label="Reload robots">
+                        <Icon d={IC.refresh} size={14} />{loading ? "Loading..." : "Reload Robots"}
                     </button>
+                </div>
+                <div className="grid grid-cols-3 gap-2" aria-label="Robot availability summary">
+                    {[{ label: "Available", count: eligibleCount }, { label: "When clear", count: waitingCount },
+                        { label: "Unavailable", count: visibleRobots.length - eligibleCount - waitingCount }].map(stat => (
+                        <div key={stat.label} className="rounded-xl border px-3 py-3" style={{ borderColor: "var(--border-subtle)", background: "var(--surface-3)" }}>
+                            <strong className="block text-xl tabular-nums">{stat.count}</strong>
+                            <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>{stat.label}</span>
+                        </div>
+                    ))}
+                </div>
+                <p className="text-xs" style={{ color: "var(--text-muted)" }}>
+                    {eligibleCount} eligible / {visibleRobots.length} registered robots.
+                    {updatedAt && <> Updated {updatedAt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}.</>}
+                </p>
+                {commonReasons.length > 0 && <div className="sf-notice text-xs break-words" role="status">
+                    <strong className="block mb-1">Shared availability blockers</strong>
+                    <ul className="space-y-1">{commonReasons.map(reason => <li key={reason}>{reason}</li>)}</ul>
+                </div>}
+                {pendingRobot && <div className="rounded-lg border p-3 text-sm" role="status">
+                    Waiting for {pendingRobot.id}{pendingRobot.ineligibilityReason ? ` · ${pendingRobot.ineligibilityReason}` : ""}.
+                    <button type="button" disabled={busy || task.taskId == null} className="sf-button mt-2" onClick={async () => {
+                        if (inFlight.current || task.taskId == null) return;
+                        inFlight.current = true;
+                        setBusy(true);
+                        setError("");
+                        try {
+                            await cancelDeferredAssignment(task.taskId);
+                            setRetry(value => value + 1);
+                        } catch (err) {
+                            setError((err as Error).message || "Could not cancel the waiting assignment.");
+                        } finally {
+                            inFlight.current = false;
+                            setBusy(false);
+                        }
+                    }}>Cancel waiting assignment</button>
+                </div>}
+                {error && <p role="alert" className="text-[12px] text-red-400">{error}</p>}
+                {loading && <p role="status" className="text-xs">Loading available robots...</p>}
+                {!loading && !error && !visibleRobots.some(canSelect) && <p className="sf-notice text-xs" role="status">No available robots for this task. Resolve the blockers, then reload the robot list.</p>}
+                <fieldset disabled={busy || loading} className="min-w-0 space-y-3">
+                    <legend className="sr-only">Available Robot</legend>
+                    {sortedRobots.map(robot => {
+                        const selectable = canSelect(robot);
+                        const checked = String(robot.robotId) === selected;
+                        const reasons = reasonsFor(robot).filter(reason => !commonReasons.includes(reason));
+                        const status = robot.isEligible ? "Available" : robot.canAssignWhenClear ? "When clear" : "Unavailable";
+                        return <div key={robot.robotId} className="min-w-0 overflow-hidden rounded-xl border transition-colors"
+                            style={{ borderColor: checked ? "var(--primary)" : "var(--border-medium)", background: checked ? "var(--surface-3)" : "var(--surface-2)" }}>
+                            <label className={`flex min-w-0 items-start gap-3 p-4 ${selectable ? "cursor-pointer hover:bg-[var(--surface-3)]" : "cursor-not-allowed"}`}>
+                                <input type="radio" name={id} value={robot.robotId!} checked={checked} disabled={!selectable}
+                                    onChange={() => setSelected(String(robot.robotId))} aria-label={`Select robot ${robot.id}`}
+                                    className="mt-1 h-4 w-4 shrink-0 accent-cyan-600 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-500" />
+                                <div className="min-w-0 flex-1">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <span className="font-mono text-sm font-bold break-all">{robot.id}</span>
+                                        <span className="rounded-md border px-2 py-1 text-[11px] font-semibold"
+                                            style={{ borderColor: "var(--border-subtle)", color: "var(--text-primary)", background: "var(--surface-3)" }}>
+                                            {robot.isEligible ? "● " : robot.canAssignWhenClear ? "◷ " : "○ "}{status}
+                                        </span>
+                                    </div>
+                                    <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs" style={{ color: "var(--text-muted)" }}>
+                                        <span>Battery <strong className="tabular-nums">{robot.battery == null ? "N/A" : `${Math.round(robot.battery)}%`}</strong></span>
+                                        <span className="break-words">{robot.operationalStatus || "Status unknown"}</span>
+                                        {robot.model && <span className="break-all">{robot.model}</span>}
+                                    </div>
+                                    {robot.isEligible && robot.energyEstimate?.decision === "UNKNOWN" &&
+                                        <p className="mt-2 text-xs" style={{ color: "var(--text-muted)" }}>Energy unverified. Review the estimate before assigning.</p>}
+                                </div>
+                            </label>
+                            {!robot.isEligible && <details className="border-t px-4 py-3 text-xs" style={{ borderColor: "var(--border-subtle)" }}>
+                                <summary className="cursor-pointer font-medium focus-visible:outline-2 focus-visible:outline-cyan-500">View reasons for {robot.id}</summary>
+                                <ul className="mt-2 space-y-2 break-words" style={{ color: "var(--text-muted)" }}>
+                                    {(reasons.length ? reasons : [commonReasons.length ? "Shared blockers above apply to this robot." : "Unavailable"]).map(reason => <li key={reason}>{reason}</li>)}
+                                </ul>
+                            </details>}
+                            {robot.energyEstimate && <details className="border-t px-4 py-3 text-xs" style={{ borderColor: "var(--border-subtle)" }}>
+                                <summary className="cursor-pointer font-medium focus-visible:outline-2 focus-visible:outline-cyan-500">Battery &amp; time estimate for {robot.id}</summary>
+                                <div className="mt-3 min-w-0 break-words"><EnergyEstimateView estimate={robot.energyEstimate} /></div>
+                            </details>}
+                        </div>;
+                    })}
+                </fieldset>
+                </div>
+                <div className="shrink-0 border-t p-4 sm:px-6 space-y-3" style={{ borderColor: "var(--border-subtle)", background: "var(--surface-1)" }}>
+                    <p className="text-xs break-words" style={{ color: "var(--text-muted)" }}>
+                        {selectedRobot ? selectedRobot.isEligible ? `${selectedRobot.id} selected. Ready to confirm.` :
+                            `${selectedRobot.id} selected. Task stays queued until stations are clear and the robot is eligible.` : "Select an available robot to continue."}
+                    </p>
+                    <div className="flex flex-wrap justify-end gap-3">
+                    <button type="button" disabled={busy} onClick={onClose} className="sf-button">Cancel</button>
+                    <button type="submit" disabled={busy || loading || !selectedRobot || !canSelect(selectedRobot)} className="sf-button sf-button-primary">
+                        {busy ? "Saving..." : selectedRobot && !selectedRobot.isEligible && selectedRobot.canAssignWhenClear ? "Assign when clear" : "Confirm Assignment"}
+                    </button>
+                    </div>
                 </div>
             </form>
         </ModalShell>
@@ -721,8 +1158,8 @@ function TaskAssignmentModal({ task, onClose, onAssigned }: {
 // ─── Modal Shell with CSS Animation State ────────────────────────────────────
 
 function ModalShell({
-    title, sub, onClose, children, width = 480, open = true, busy = false,
-}: { title: string; sub?: string; onClose: () => void; children: React.ReactNode; width?: number; open?: boolean; busy?: boolean }) {
+    title, sub, onClose, children, width = 480, open = true, busy = false, bounded = false, initialFocusId,
+}: { title: string; sub?: string; onClose: () => void; children: React.ReactNode; width?: number; open?: boolean; busy?: boolean; bounded?: boolean; initialFocusId?: string }) {
     const dialogRef = useRef<HTMLDialogElement>(null);
     const titleId = useId();
     const descriptionId = useId();
@@ -737,11 +1174,18 @@ function ModalShell({
 
         if (open) {
             dialog.showModal();
-            dialog.querySelector<HTMLElement>("[autofocus]")?.focus();
+            const initialFocus = initialFocusId ? document.getElementById(initialFocusId) : dialog.querySelector<HTMLElement>("[autofocus]");
+            if (initialFocus && dialog.contains(initialFocus)) initialFocus.focus();
             // Double rAF ensures the display block applies before transitioning scale/opacity
-            requestAnimationFrame(() => {
-                requestAnimationFrame(() => setShow(true));
+            let secondFrame = 0;
+            const firstFrame = requestAnimationFrame(() => {
+                secondFrame = requestAnimationFrame(() => setShow(true));
             });
+            return () => {
+                cancelAnimationFrame(firstFrame);
+                cancelAnimationFrame(secondFrame);
+                if (!dialog.isConnected && trigger?.isConnected) trigger.focus();
+            };
         } else {
             setShow(false);
             // Wait for transition to complete before actually closing the native dialog
@@ -751,7 +1195,7 @@ function ModalShell({
             }, 200);
             return () => clearTimeout(timer);
         }
-    }, [open]);
+    }, [open, initialFocusId]);
 
     return (
         <dialog
@@ -761,11 +1205,29 @@ function ModalShell({
             aria-labelledby={titleId}
             aria-describedby={sub ? descriptionId : undefined}
             onCancel={(event) => { event.preventDefault(); if (!busy) onClose(); }}
+            onKeyDown={event => {
+                if (event.key !== "Tab") return;
+                const dialog = event.currentTarget;
+                const controls = Array.from(dialog.querySelectorAll<HTMLElement>(
+                    'button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), summary, a[href], [tabindex]:not([tabindex="-1"])'
+                )).filter(element => element.tabIndex >= 0 && element.getClientRects().length > 0);
+                const first = controls[0], last = controls[controls.length - 1];
+                if (!first) {
+                    event.preventDefault();
+                    dialog.focus();
+                } else if (event.shiftKey && (document.activeElement === first || !controls.includes(document.activeElement as HTMLElement))) {
+                    event.preventDefault();
+                    last.focus();
+                } else if (!event.shiftKey && (document.activeElement === last || !controls.includes(document.activeElement as HTMLElement))) {
+                    event.preventDefault();
+                    first.focus();
+                }
+            }}
             className="m-auto p-0 bg-transparent backdrop:bg-black/75 backdrop:backdrop-blur-sm outline-none"
             style={{ width: `min(${width}px, calc(100vw - 32px))`, color: "var(--text-primary)" }}
         >
             <div
-                className="w-full rounded-2xl overflow-hidden transition-all duration-200 ease-out"
+                className={`w-full rounded-2xl overflow-hidden transition-all duration-200 ease-out ${bounded ? "flex flex-col max-h-[calc(100dvh-64px)]" : ""}`}
                 style={{
                     background: "var(--surface-2)",
                     border: "1px solid var(--border-medium)",
@@ -776,10 +1238,10 @@ function ModalShell({
                 onClick={(e) => e.stopPropagation()}
             >
                 <div
-                    className="flex items-start justify-between px-6 py-5"
+                    className="flex shrink-0 items-start justify-between gap-3 px-6 py-5"
                     style={{ borderBottom: "1px solid var(--border-subtle)", background: "var(--surface-1)" }}
                 >
-                    <div>
+                    <div className="min-w-0 break-words">
                         <h2 id={titleId} className="text-[15px] font-bold" style={{ color: "var(--text-primary)" }}>{title}</h2>
                         {sub && <p id={descriptionId} className="font-mono text-[11px] mt-0.5" style={{ color: "var(--text-muted)" }}>{sub}</p>}
                     </div>
@@ -788,7 +1250,7 @@ function ModalShell({
                         aria-label="Close"
                         disabled={busy}
                         onClick={onClose}
-                        className="w-7 h-7 rounded-lg flex items-center justify-center transition-all hover:scale-110 hover:brightness-125 active:scale-95 duration-200 disabled:opacity-50"
+                        className="w-7 h-7 shrink-0 rounded-lg flex items-center justify-center transition-all hover:scale-110 hover:brightness-125 active:scale-95 duration-200 disabled:opacity-50"
                         style={{
                             background: "var(--surface-3)",
                             color: "var(--text-muted)",

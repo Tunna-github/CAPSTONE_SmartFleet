@@ -18,12 +18,15 @@ public sealed class NavigationCoordinator
         public required string RobotCode { get; init; }
         public string LidarStatus { get; set; } = "NO_SCAN_DATA";
         public DateTime LidarAtUtc { get; set; } = DateTime.MinValue;
+        public bool SupervisedStraightDemo { get; set; }
         public int? IntersectionId { get; set; }
         public int? CurrentArUcoId { get; set; }
         public int? NextArUcoId { get; set; }
+        public int? FollowingArUcoId { get; set; }
         public DateTime LastApproachAtUtc { get; set; } = DateTime.MinValue;
         // Expiring a route report must never turn into an automatic GO.
         public bool RequiresFreshRouteReport { get; set; }
+        public MotionPermission? Motion { get; set; }
     }
 
     private sealed class IntersectionState
@@ -35,6 +38,12 @@ public sealed class NavigationCoordinator
         public bool ActiveRobotEntered { get; set; }
         public int LastServedRobotId { get; set; }
         public bool Blocked { get; set; }
+        public Guid ClearanceId { get; set; } = Guid.NewGuid();
+        public Guid PassageId { get; set; }
+        public List<IntersectionPassage> History { get; } = [];
+        public string? RetainedRobotCode { get; set; }
+        public CrossingRecoveryView? Recovery { get; set; }
+        public string? HeldRobotCode => Recovery?.RobotCode ?? ActiveRobotCode ?? RetainedRobotCode;
     }
 
     private static readonly JsonSerializerOptions JsonOptions =
@@ -87,6 +96,7 @@ public sealed class NavigationCoordinator
         _stored.RobotConfigs ??= [];
         _stored.IntersectionLocks ??= [];
         _stored.RobotOccupancies = new(_stored.RobotOccupancies ?? [], StringComparer.OrdinalIgnoreCase);
+        _stored.RobotsRemovedFromTrack = new(_stored.RobotsRemovedFromTrack ?? [], StringComparer.OrdinalIgnoreCase);
         var validation = ValidateMap(_stored.Map);
         if (validation != null)
             throw new InvalidDataException("Invalid saved navigation map: " + validation);
@@ -104,9 +114,15 @@ public sealed class NavigationCoordinator
         {
             var state = GetOrCreateIntersection(item.ArucoId);
             state.LastServedRobotId = item.LastServedRobotId;
+            state.History.AddRange(item.History.TakeLast(30));
             // After restart we cannot prove the last granted robot has exited.
-            state.Blocked = item.Blocked || item.GrantedRobotCode != null;
+            state.Blocked = item.Blocked || item.GrantedRobotCode != null || item.Recovery != null;
+            state.RetainedRobotCode = item.GrantedRobotCode;
+            state.Recovery = item.Recovery;
         }
+
+        if (_mapStore?.SelectedWarehouseId == 2 && configuration["Deployment:MapKey"] == "map1")
+            RemoveLegacyMapOneGrid();
 
         // Enforce restart interlock in the persisted file before handling messages.
         SaveLocked();
@@ -132,11 +148,13 @@ public sealed class NavigationCoordinator
 
     public int? WarehouseId => _mapStore?.SelectedWarehouseId;
 
-    public void RecordCameraCheckpoint(string robotCode, int arucoId)
+    public void RecordCameraCheckpoint(string robotCode, int arucoId, bool restoredFromCache = false)
     {
         lock (_gate)
         {
             if (FindQrCell(_stored.Map!, arucoId) == null) return;
+            if (restoredFromCache && _stored.RobotsRemovedFromTrack.Contains(robotCode)) return;
+            if (!restoredFromCache) _stored.RobotsRemovedFromTrack.Remove(robotCode);
             // A replay at the departure QR cannot release a corridor already claimed.
             if (_stored.RobotOccupancies.TryGetValue(robotCode, out var old) && old.CurrentArUcoId == arucoId) return;
             _stored.RobotOccupancies[robotCode] = new(arucoId);
@@ -162,7 +180,7 @@ public sealed class NavigationCoordinator
     {
         lock (_gate)
         {
-            if (_intersections.Values.Any(t => string.Equals(t.ActiveRobotCode, robotCode, StringComparison.OrdinalIgnoreCase)))
+            if (_intersections.Values.Any(t => string.Equals(t.HeldRobotCode, robotCode, StringComparison.OrdinalIgnoreCase)))
                 return false; // Granted/entered ownership still requires EXIT or physical recovery.
             foreach (var traffic in _intersections.Values)
             {
@@ -175,6 +193,27 @@ public sealed class NavigationCoordinator
             }
             SaveLocked();
             return true;
+        }
+    }
+
+    // Host-confirmed stopped Webots only. Caller must validate registry type,
+    // scene gate and idle DB state; this method never acts on a physical identity.
+    public bool CanRemoveStoppedSimulation(string code)
+    {
+        lock(_gate) return !_intersections.Values.Any(t=>string.Equals(t.HeldRobotCode,code,StringComparison.OrdinalIgnoreCase));
+    }
+
+    public void RemoveStoppedSimulationOccupancy(string code)
+    {
+        if(code is not ("R01" or "R02" or "R04" or "R05")) throw new InvalidOperationException("Only commissioned simulation identities may be reset.");
+        lock(_gate) {
+            if(!CanRemoveStoppedSimulation(code)) throw new InvalidOperationException("Simulation owns an intersection; recover it before placement.");
+            foreach(var traffic in _intersections.Values) {
+                traffic.Waiting.Remove(code);
+                if(traffic.Waiting.Count==0) traffic.QueueOpenedAtUtc=DateTime.MinValue;
+            }
+            _robots.Remove(code); _sequence.Remove(code); _stored.RobotOccupancies.Remove(code);
+            SaveLocked();
         }
     }
 
@@ -273,6 +312,29 @@ public sealed class NavigationCoordinator
         }
     }
 
+    public IReadOnlyList<CorridorHold> GetCorridorHolds()
+    {
+        lock (_gate) return _stored.RobotOccupancies.Where(p => p.Value.NextArUcoId.HasValue)
+            .Select(p => new CorridorHold(p.Key, p.Value.CurrentArUcoId, p.Value.NextArUcoId!.Value))
+            .OrderBy(p => p.RobotCode).ToArray();
+    }
+
+    public object GetTrafficSnapshot()
+    {
+        lock (_gate) return new { MapRevision = _stored.Map!.Revision, Corridors = GetCorridorHolds(), Intersections = GetIntersections() };
+    }
+
+    public MotionPermission? GetMotionPermission(string code, DateTime now)
+    {
+        lock (_gate)
+        {
+            if (!_robots.TryGetValue(code, out var robot) || robot.Motion is not { } motion ||
+                motion.ExpiresAtUtc <= now || robot.RequiresFreshRouteReport || RecoveryBlocksRobot(code))
+                return null;
+            return motion;
+        }
+    }
+
     public IntersectionTrafficView? GetIntersection(int arucoId)
     {
         lock (_gate)
@@ -284,7 +346,7 @@ public sealed class NavigationCoordinator
         }
     }
 
-    public NavigationOperation OnLidar(int robotId, string robotCode, string status)
+    public NavigationOperation OnLidar(int robotId, string robotCode, string status, bool supervisedStraightDemo = false)
     {
         if (status is not ("CLEAR" or "DETECTED" or "CRITICAL" or "NO_SCAN_DATA"))
             return NavigationOperation.Fail("Unsupported LiDAR status.");
@@ -295,6 +357,7 @@ public sealed class NavigationCoordinator
             var robot = GetOrCreateRobot(robotId, robotCode);
             robot.LidarStatus = status;
             robot.LidarAtUtc = DateTime.UtcNow;
+            robot.SupervisedStraightDemo = supervisedStraightDemo;
 
             var outgoing = new Dictionary<string, NavigationDirective>(StringComparer.OrdinalIgnoreCase);
             if (robot.IntersectionId is int id && _intersections.TryGetValue(id, out var traffic))
@@ -304,6 +367,19 @@ public sealed class NavigationCoordinator
             }
             outgoing[robotCode] = DirectiveFor(robot);
             return NavigationOperation.Ok(outgoing.Values.ToList());
+        }
+    }
+
+    public bool CanResumeMotion(string robotCode, out string reason)
+    {
+        lock (_gate) {
+            if (!_robots.TryGetValue(robotCode,out var robot) || DateTime.UtcNow-robot.LidarAtUtc>TimeSpan.FromSeconds(2.5) || robot.LidarStatus!="CLEAR") {
+                reason="Wait for fresh CLEAR LiDAR before resuming."; return false;
+            }
+            if (_intersections.Values.Any(i=>i.Blocked && (i.ActiveRobotCode==robotCode || i.Waiting.ContainsKey(robotCode)))) {
+                reason="An intersection safety hold requires Maintenance recovery."; return false;
+            }
+            reason="";return true;
         }
     }
 
@@ -322,6 +398,8 @@ public sealed class NavigationCoordinator
         lock (_gate)
         {
             var now = DateTime.UtcNow;
+            if (RecoveryBlocksRobot(robotCode))
+                return NavigationOperation.Fail("Robot is held for recovery or fresh camera localization.", true);
             PruneStaleApproachesLocked(now);
             var current = FindQrCell(_stored.Map!, currentId);
             if (current == null)
@@ -337,6 +415,13 @@ public sealed class NavigationCoordinator
             }
 
             var robot = GetOrCreateRobot(robotId, robotCode);
+            if (_stored.Map!.DirectedLinks && report.NextArUcoId is int directedNext)
+            {
+                if (report.FollowingArUcoId is int following && !AreDirectQrNeighbors(directedNext, following))
+                    return NavigationOperation.Fail("Invalid ordered lane exit.");
+                if (next?.OperationalRole == "NAVIGATION" && report.FollowingArUcoId == null)
+                    return NavigationOperation.Fail("Through-lane routes require a following checkpoint; do not stop on a merge.");
+            }
             var targetIntersectionId = next is { IsIntersection: true }
                 ? report.NextArUcoId : null;
             var outgoing = new Dictionary<string, NavigationDirective>(
@@ -362,6 +447,7 @@ public sealed class NavigationCoordinator
 
             robot.CurrentArUcoId = currentId;
             robot.NextArUcoId = report.NextArUcoId;
+            robot.FollowingArUcoId = report.FollowingArUcoId;
             robot.RequiresFreshRouteReport = false;
             if (targetIntersectionId is int intersectionId)
             {
@@ -393,6 +479,8 @@ public sealed class NavigationCoordinator
 
         lock (_gate)
         {
+            if (RecoveryBlocksRobot(robotCode))
+                return NavigationOperation.Fail("Robot is held for recovery or fresh camera localization.", true);
             PruneStaleApproachesLocked(DateTime.UtcNow);
             var marker = FindQrCell(_stored.Map!, message.IntersectionArUcoId);
             if (marker is not { IsIntersection: true })
@@ -429,6 +517,11 @@ public sealed class NavigationCoordinator
                     if (!string.Equals(traffic.ActiveRobotCode, robotCode, StringComparison.OrdinalIgnoreCase))
                         return NavigationOperation.Fail("Robot has no grant to enter the intersection.", true);
                     // Once the robot enters, retain the lock even on CRITICAL or disconnect.
+                    if (!traffic.ActiveRobotEntered)
+                    {
+                        traffic.ClearanceId = Guid.NewGuid();
+                        RecordPassage(traffic, robotCode, "ENTER", traffic.ArucoId);
+                    }
                     traffic.ActiveRobotEntered = true;
                     break;
 
@@ -440,6 +533,7 @@ public sealed class NavigationCoordinator
                         !AreDirectQrNeighbors(message.IntersectionArUcoId, message.CurrentArUcoId.Value))
                         return NavigationOperation.Fail(
                             "EXIT must include currentArUcoId of a QR marker beyond the intersection.");
+                    RecordPassage(traffic, robotCode, "EXIT", message.CurrentArUcoId);
                     traffic.ActiveRobotCode = null;
                     traffic.ActiveRobotEntered = false;
                     traffic.Waiting.Remove(robotCode);
@@ -473,7 +567,7 @@ public sealed class NavigationCoordinator
     }
 
     public NavigationOperation ManuallyClearIntersection(
-        int arucoId, bool confirmedClear, string? reason)
+        int arucoId, bool confirmedClear, string? reason, string? expectedClearanceToken = null)
     {
         if (!confirmedClear || string.IsNullOrWhiteSpace(reason) || reason.Trim().Length < 10)
             return NavigationOperation.Fail(
@@ -484,6 +578,12 @@ public sealed class NavigationCoordinator
             if (FindQrCell(_stored.Map!, arucoId) is not { IsIntersection: true })
                 return NavigationOperation.Fail("Unknown intersection.");
             var traffic = GetOrCreateIntersection(arucoId);
+            if (traffic.Recovery != null)
+                return NavigationOperation.Fail("Maintenance must complete the pending crossing recovery.", true);
+            if (expectedClearanceToken != null &&
+                (ClearanceToken(traffic) != expectedClearanceToken ||
+                 (traffic.ActiveRobotCode == null && !traffic.Blocked)))
+                return NavigationOperation.Fail("Crossing ownership changed. Refresh traffic and inspect the crossing again.", true);
             var directives = new List<NavigationDirective>();
             var affected = traffic.Waiting.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
             if (traffic.ActiveRobotCode != null) affected.Add(traffic.ActiveRobotCode);
@@ -499,13 +599,88 @@ public sealed class NavigationCoordinator
             }
             traffic.ActiveRobotCode = null;
             traffic.ActiveRobotEntered = false;
+            traffic.RetainedRobotCode = null;
             traffic.Waiting.Clear();
             traffic.QueueOpenedAtUtc = DateTime.MinValue;
             traffic.Blocked = false;
+            traffic.ClearanceId = Guid.NewGuid();
             SaveLocked();
             _logger.LogWarning(
                 "INTERSECTION PHYSICAL CLEAR: ArUco={Id}; reason={Reason}",
                 arucoId, reason.Trim());
+            return NavigationOperation.Ok(directives);
+        }
+    }
+
+    public NavigationOperation RequestRecovery(int arucoId, string expectedToken, CrossingRecoveryView recovery)
+    {
+        lock (_gate)
+        {
+            if (FindQrCell(_stored.Map!, arucoId) is not { IsIntersection: true })
+                return NavigationOperation.Fail("Unknown intersection.");
+            var traffic = GetOrCreateIntersection(arucoId);
+            if (traffic.Recovery != null || traffic.HeldRobotCode != recovery.RobotCode ||
+                ClearanceToken(traffic) != expectedToken)
+                return NavigationOperation.Fail("Crossing ownership changed. Refresh traffic before requesting recovery.", true);
+
+            traffic.Blocked = true;
+            traffic.Recovery = recovery;
+            traffic.ClearanceId = Guid.NewGuid();
+            SaveLocked();
+            var stopped = traffic.Waiting.Keys.Append(recovery.RobotCode)
+                .Distinct(StringComparer.OrdinalIgnoreCase).Where(_robots.ContainsKey)
+                .Select(code => StopDirective(_robots[code], "CROSSING_RECOVERY_REQUESTED")).ToList();
+            if (!_robots.ContainsKey(recovery.RobotCode))
+                stopped.Add(StopDirective(new RobotState { RobotId = 0, RobotCode = recovery.RobotCode }, "CROSSING_RECOVERY_REQUESTED"));
+            return NavigationOperation.Ok(stopped);
+        }
+    }
+
+    public NavigationOperation CompleteRecovery(int arucoId, Guid requestId)
+    {
+        lock (_gate)
+        {
+            if (FindQrCell(_stored.Map!, arucoId) is not { IsIntersection: true })
+                return NavigationOperation.Fail("Unknown intersection.");
+            var traffic = GetOrCreateIntersection(arucoId);
+            if (traffic.Recovery is not { } recovery || recovery.RequestId != requestId)
+                return NavigationOperation.Fail("Crossing recovery changed. Refresh traffic and inspect it again.", true);
+
+            var robot = _robots.GetValueOrDefault(recovery.RobotCode) ?? new RobotState { RobotId = 0, RobotCode = recovery.RobotCode };
+            var oldRobot = (robot.IntersectionId, robot.CurrentArUcoId, robot.NextArUcoId, robot.RequiresFreshRouteReport);
+            var oldOwner = (traffic.ActiveRobotCode, traffic.ActiveRobotEntered, traffic.RetainedRobotCode, traffic.Blocked, traffic.ClearanceId);
+            var oldLocks = _stored.IntersectionLocks;
+            var alreadyRemoved = _stored.RobotsRemovedFromTrack.Contains(recovery.RobotCode);
+            robot.IntersectionId = null;
+            robot.CurrentArUcoId = null;
+            robot.NextArUcoId = null;
+            robot.RequiresFreshRouteReport = true;
+            var wasWaiting = traffic.Waiting.Remove(recovery.RobotCode, out var queueId);
+            _stored.RobotOccupancies.Remove(recovery.RobotCode, out var occupancy);
+            _stored.RobotsRemovedFromTrack.Add(recovery.RobotCode);
+            traffic.ActiveRobotCode = null;
+            traffic.ActiveRobotEntered = false;
+            traffic.RetainedRobotCode = null;
+            traffic.Blocked = false;
+            traffic.Recovery = null;
+            traffic.ClearanceId = Guid.NewGuid();
+            try { SaveLocked(); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                (robot.IntersectionId, robot.CurrentArUcoId, robot.NextArUcoId, robot.RequiresFreshRouteReport) = oldRobot;
+                (traffic.ActiveRobotCode, traffic.ActiveRobotEntered, traffic.RetainedRobotCode, traffic.Blocked, traffic.ClearanceId) = oldOwner;
+                traffic.Recovery = recovery;
+                if (wasWaiting) traffic.Waiting.Add(recovery.RobotCode, queueId);
+                if (occupancy != null) _stored.RobotOccupancies.Add(recovery.RobotCode, occupancy);
+                if (!alreadyRemoved) _stored.RobotsRemovedFromTrack.Remove(recovery.RobotCode);
+                _stored.IntersectionLocks = oldLocks;
+                _logger.LogError(ex, "Could not save crossing recovery for QR{ArucoId}; the hold remains active.", arucoId);
+                return NavigationOperation.Fail("Crossing clearance could not be saved. The crossing is still held. Retry clearance.", unavailable: true);
+            }
+
+            PruneStaleApproachesLocked(DateTime.UtcNow);
+            var directives = new List<NavigationDirective> { StopDirective(robot, "CROSSING_RECOVERY_COMPLETED") };
+            if (TryGrant(traffic) is { } grant) directives.Add(grant);
             return NavigationOperation.Ok(directives);
         }
     }
@@ -522,7 +697,7 @@ public sealed class NavigationCoordinator
         var eligible = traffic.Waiting
             .Where(pair => _robots.TryGetValue(pair.Key, out var state) &&
                            now - state.LastApproachAtUtc <= _approachTtl &&
-                           IsLidarSafe(state, now))
+                           !RecoveryBlocksRobot(pair.Key) && IsLidarSafe(state, now))
             .Select(pair => (Code: pair.Key, RobotId: pair.Value))
             .OrderBy(item => item.RobotId > traffic.LastServedRobotId ? 0 : 1)
             .ThenBy(item => item.RobotId)
@@ -535,13 +710,24 @@ public sealed class NavigationCoordinator
             traffic.QueueOpenedAtUtc = DateTime.MinValue;
         traffic.ActiveRobotCode = winner.Code;
         traffic.ActiveRobotEntered = false;
+        traffic.ClearanceId = Guid.NewGuid();
         traffic.LastServedRobotId = winner.RobotId;
+        traffic.PassageId = traffic.ClearanceId;
+        RecordPassage(traffic, winner.Code, "GRANT", _robots[winner.Code].CurrentArUcoId);
         SaveLocked();
         return DirectiveFor(_robots[winner.Code]);
     }
 
+    private static void RecordPassage(IntersectionState traffic, string code, string name, int? checkpoint)
+    {
+        traffic.History.Add(new(traffic.PassageId, code, name, DateTime.UtcNow, checkpoint));
+        if (traffic.History.Count > 30) traffic.History.RemoveAt(0);
+    }
+
     private NavigationDirective DirectiveFor(RobotState robot)
     {
+        if (RecoveryBlocksRobot(robot.RobotCode))
+            return StopDirective(robot, "ROBOT_RECOVERY_HOLD");
         var config = ConfigFor(robot.RobotCode);
         var now = DateTime.UtcNow;
         if (robot.RequiresFreshRouteReport)
@@ -555,6 +741,10 @@ public sealed class NavigationCoordinator
 
         if (robot.NextArUcoId is int next && GetBlockedQrIds(robot.RobotCode).Contains(next))
             return StopDirective(robot, "QR_OCCUPIED_BY_OTHER_ROBOT");
+        if (_stored.Map!.DirectedLinks && robot.FollowingArUcoId is int exit &&
+            FindQrCell(_stored.Map, exit)?.OperationalRole is "PICKUP" or "DELIVERY" or "TRANSFER" or "WAITING" or "CHARGING" &&
+            GetBlockedQrIds(robot.RobotCode).Contains(exit))
+            return StopDirective(robot, "KEEP_BAY_ENTRY_CLEAR");
 
         if (robot.IntersectionId is int id)
         {
@@ -575,7 +765,16 @@ public sealed class NavigationCoordinator
         ClaimCorridor(robot);
         return NewDirective(robot, robot.LidarStatus == "DETECTED" ? "SLOW" : "GO",
             robot.LidarStatus == "DETECTED" ? config.ObstacleSpeed : config.NormalSpeed,
-            false, robot.LidarStatus == "DETECTED" ? "OBSTACLE_DETECTED" : "CLEAR_ROAD");
+            false, robot.LidarStatus == "DETECTED" ? "OBSTACLE_DETECTED" :
+                robot.LidarStatus=="NO_SCAN_DATA" ? "SUPERVISED_STRAIGHT_LINE_DEMO_NO_LIDAR" : "CLEAR_ROAD");
+    }
+
+    private bool RecoveryBlocksRobot(string code) => _stored.RobotsRemovedFromTrack.Contains(code) ||
+        _intersections.Values.Any(t => string.Equals(t.Recovery?.RobotCode, code, StringComparison.OrdinalIgnoreCase));
+
+    public bool IsRobotRecoveryHeld(string code)
+    {
+        lock (_gate) return RecoveryBlocksRobot(code);
     }
 
     private void ClaimCorridor(RobotState robot)
@@ -596,6 +795,15 @@ public sealed class NavigationCoordinator
     private NavigationDirective NewDirective(
         RobotState robot, string mode, decimal speed, bool grant, string reason)
     {
+        var now = DateTime.UtcNow;
+        var expires = now.AddSeconds(3);
+        if (mode is ("GO" or "SLOW") && robot.CurrentArUcoId is int from && robot.NextArUcoId is int to && from != to)
+        {
+            var since = robot.Motion is { } previous && previous.FromArUcoId == from &&
+                previous.ToArUcoId == to && previous.ExpiresAtUtc >= now ? previous.SinceUtc : now;
+            robot.Motion = new(from, to, since, expires);
+        }
+        else robot.Motion = null;
         _sequence.TryGetValue(robot.RobotCode, out var n);
         _sequence[robot.RobotCode] = ++n;
         return new NavigationDirective
@@ -608,13 +816,17 @@ public sealed class NavigationCoordinator
             Reason = reason,
             Epoch = _epoch,
             Sequence = n,
-            ExpiresAtUtc = DateTime.UtcNow.AddSeconds(3)
+            ExpiresAtUtc = expires
         };
     }
 
-    private static bool IsLidarSafe(RobotState robot, DateTime now) =>
+    private bool IsLidarSafe(RobotState robot, DateTime now) =>
         now - robot.LidarAtUtc <= TimeSpan.FromSeconds(2.5) &&
-        (robot.LidarStatus is "CLEAR" or "DETECTED");
+        (robot.LidarStatus is "CLEAR" or "DETECTED" ||
+            robot.LidarStatus=="NO_SCAN_DATA" && robot.SupervisedStraightDemo && robot.IntersectionId==null &&
+            robot.CurrentArUcoId is int current && robot.NextArUcoId is int next &&
+            FindQrCell(_stored.Map!,current) is {IsIntersection:false} && FindQrCell(_stored.Map!,next) is {IsIntersection:false} &&
+            AreDirectQrNeighbors(current,next));
 
     private RobotNavigationConfig ConfigFor(string code) =>
         _stored.RobotConfigs.TryGetValue(code, out var config)
@@ -639,6 +851,8 @@ public sealed class NavigationCoordinator
         }
         return traffic;
     }
+
+    private string ClearanceToken(IntersectionState state) => $"{_stored.Map!.Revision}:{state.ClearanceId:N}";
 
     private IntersectionTrafficView ToView(IntersectionState state)
     {
@@ -672,7 +886,11 @@ public sealed class NavigationCoordinator
             ActiveRobotCode = state.ActiveRobotCode,
             ActiveRobotEntered = state.ActiveRobotEntered,
             BlockedPendingPhysicalClearance = state.Blocked,
+            ClearanceToken = state.Blocked || state.ActiveRobotCode != null ? ClearanceToken(state) : null,
+            HeldRobotCode = state.HeldRobotCode,
+            Recovery = state.Recovery,
             LastServedRobotId = state.LastServedRobotId,
+            History = state.History.ToArray(),
             ApproachingCount = approaching.Count,
             WaitingCount = waitingCodes.Count,
             InsideCount = inside,
@@ -716,7 +934,7 @@ public sealed class NavigationCoordinator
             link.Count == 2 &&
             ((string.Equals(link[0], a, StringComparison.OrdinalIgnoreCase) &&
               string.Equals(link[1], b, StringComparison.OrdinalIgnoreCase)) ||
-             (string.Equals(link[0], b, StringComparison.OrdinalIgnoreCase) &&
+             (!_stored.Map!.DirectedLinks && string.Equals(link[0], b, StringComparison.OrdinalIgnoreCase) &&
               string.Equals(link[1], a, StringComparison.OrdinalIgnoreCase))));
     }
 
@@ -770,9 +988,11 @@ public sealed class NavigationCoordinator
             .Select(item => new StoredIntersectionLock
             {
                 ArucoId = item.ArucoId,
-                GrantedRobotCode = item.ActiveRobotCode,
+                GrantedRobotCode = item.HeldRobotCode,
                 LastServedRobotId = item.LastServedRobotId,
-                Blocked = item.Blocked
+                History = item.History.ToList(),
+                Blocked = item.Blocked,
+                Recovery = item.Recovery,
             }).ToList();
         var directory = Path.GetDirectoryName(_configPath)
             ?? throw new InvalidOperationException("Invalid navigation state path.");
@@ -811,6 +1031,7 @@ public sealed class NavigationCoordinator
             cell.Label = cell.Label?.Trim();
             cell.DisplayName = string.IsNullOrWhiteSpace(cell.DisplayName) ? null : cell.DisplayName.Trim();
             if (cell.Type == "qr") cell.ArucoId ??= IdFromLabel(cell.Label);
+            if (map.DirectedLinks && cell.Type == "qr") cell.OperationalRole ??= "NAVIGATION";
         }
         map.Links = map.Links.Select(link => link.Select(value => value.Trim()).ToList()).ToList();
     }
@@ -825,6 +1046,9 @@ public sealed class NavigationCoordinator
             return "Expected exactly 18 rows of 28 cells.";
         if (candidate.Links == null || candidate.Links.Count > 1500)
             return "Invalid link array.";
+        if (candidate.MarkerDictionary is not ("DICT_4X4_50" or "DICT_4X4_250"))
+            return "Unsupported ArUco dictionary.";
+        var maximumMarkerId = candidate.MarkerDictionary == "DICT_4X4_250" ? 249 : 49;
 
         var labels = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var ids = new HashSet<int>();
@@ -851,13 +1075,13 @@ public sealed class NavigationCoordinator
             {
                 if (cell.DisplayName is { Length: > 100 } || cell.DisplayName?.Any(char.IsControl) == true)
                     return "Checkpoint display names must be at most 100 characters on one line.";
-                if (cell.OperationalRole is not (null or "NAVIGATION" or "PICKUP" or "DELIVERY" or "WAITING" or "CHARGING"))
+                if (cell.OperationalRole is not (null or "NAVIGATION" or "PICKUP" or "DELIVERY" or "TRANSFER" or "WAITING" or "CHARGING"))
                     return "Invalid checkpoint role. Configure intersections using the intersection flag.";
                 if (cell.IsIntersection && cell.OperationalRole is not (null or "NAVIGATION"))
                     return "Intersections cannot have an operational station role.";
                 var id = cell.ArucoId ?? IdFromLabel(cell.Label);
-                if (!id.HasValue || id.Value is < 0 or > 49 || !ids.Add(id.Value))
-                    return "Each QR requires a unique ArUco ID 0..49 (DICT_4X4_50).";
+                if (!id.HasValue || id.Value < 0 || id.Value > maximumMarkerId || !ids.Add(id.Value))
+                    return $"Each QR requires a unique ArUco ID 0..{maximumMarkerId} ({candidate.MarkerDictionary}).";
                 if (cell.MarkerYawDeg is { } yaw && (!double.IsFinite(yaw) || yaw is < -180 or > 180))
                     return "Marker yaw must be between -180 and 180 degrees.";
                 if (cell.MarkerSizeM is { } size && (!double.IsFinite(size) || size is < 0.005 or > 2))
@@ -878,11 +1102,62 @@ public sealed class NavigationCoordinator
             if (!labels.Contains(a) || !labels.Contains(b) ||
                 string.Equals(a, b, StringComparison.OrdinalIgnoreCase))
                 return "Each link must connect two distinct existing map points.";
-            var key = string.Compare(a, b, StringComparison.OrdinalIgnoreCase) < 0
+            var key = candidate.DirectedLinks || string.Compare(a, b, StringComparison.OrdinalIgnoreCase) < 0
                 ? a + "::" + b : b + "::" + a;
             if (!uniqueLinks.Add(key)) return "Duplicate map link.";
         }
+        if (candidate.DirectedLinks)
+        {
+            var points = candidate.Cells.SelectMany((row,r) => row.Select((cell,c) => new {cell,r,c}))
+                .Where(p => p.cell.Type == "qr").ToDictionary(p => p.cell.Label!, StringComparer.OrdinalIgnoreCase);
+            if(candidate.Links.Any(e=>!points.ContainsKey(e[0]) || !points.ContainsKey(e[1])))
+                return "Directed lanes must connect commissioned QR checkpoints.";
+            foreach (var edge in candidate.Links)
+            {
+                if (!points.TryGetValue(edge[0],out var a) || !points.TryGetValue(edge[1],out var b))
+                    return "Directed lanes must connect commissioned QR checkpoints.";
+                if (a.r != b.r && a.c != b.c) return "A lane must be straight and axis aligned. Add a turning checkpoint.";
+                if (points.Values.Any(p => p != a && p != b && ((a.r == b.r && p.r == a.r && p.c > Math.Min(a.c,b.c) && p.c < Math.Max(a.c,b.c)) ||
+                    (a.c == b.c && p.c == a.c && p.r > Math.Min(a.r,b.r) && p.r < Math.Max(a.r,b.r)))))
+                    return "A lane cannot skip an intermediate checkpoint. Split the ordered link.";
+                if (!a.cell.IsIntersection && !b.cell.IsIntersection && (a.cell.OperationalRole is null or "NAVIGATION") && (b.cell.OperationalRole is null or "NAVIGATION") &&
+                    candidate.Links.Any(e => e[0].Equals(edge[1],StringComparison.OrdinalIgnoreCase) && e[1].Equals(edge[0],StringComparison.OrdinalIgnoreCase)))
+                    return "Opposing through lanes require physically separate checkpoints. Shared spurs are only allowed at operational bays.";
+                foreach(var other in candidate.Links) {
+                    var c=points[other[0]];var d=points[other[1]];
+                    if(a.r==b.r && c.c==d.c && a.r>Math.Min(c.r,d.r) && a.r<Math.Max(c.r,d.r) && c.c>Math.Min(a.c,b.c) && c.c<Math.Max(a.c,b.c))
+                        return "Crossing lanes require a shared checkpoint and explicit traffic coordination.";
+                }
+            }
+        }
         return null;
+    }
+
+    // One-time upgrade for the commissioned Map 1 layout at revision 5.
+    private void RemoveLegacyMapOneGrid()
+    {
+        var map = GetMap();
+        if (map.Revision != 5 || map.Rows != 18 || map.Columns != 28) return;
+        var seed = DefaultMap();
+        var points = seed.Cells.SelectMany((row, r) => row.Select((cell, c) => (cell, r, c)))
+            .Where(p => p.cell.Label != null).ToList();
+        if (points.Any(p => map.Cells[p.r][p.c].Label != p.cell.Label ||
+                            map.Cells[p.r][p.c].Type != p.cell.Type)) return;
+
+        var qrIds = map.Cells.SelectMany(row => row).Where(c => c.Type == "qr")
+            .Select(c => c.ArucoId).Order().ToArray();
+        if (!qrIds.SequenceEqual(Enumerable.Range(0, 9).Select(id => (int?)id))) return;
+        var labels = points.Select(p => p.cell.Label!).ToHashSet();
+        var legacyEdges = map.Links.Where(edge => edge.Any(labels.Contains)).ToList();
+        if (legacyEdges.Count != seed.Links.Count ||
+            !seed.Links.All(edge => legacyEdges.Any(saved => saved.SequenceEqual(edge)))) return;
+
+        foreach (var point in points)
+            map.Cells[point.r][point.c] = new WarehouseMapCell();
+        map.Links.RemoveAll(edge => edge.Any(labels.Contains));
+        var result = ReplaceMap(map);
+        if (!result.Success)
+            _logger.LogWarning("Map 1 legacy grid cleanup deferred: {Reason}", result.Error);
     }
 
     private static WarehouseMapDocument DefaultMap()

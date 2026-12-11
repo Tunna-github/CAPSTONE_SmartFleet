@@ -52,6 +52,7 @@ public sealed class BusinessRegressionTests
         public QrDemoRouteService Routes { get; }
         public TaskInterventionService Interventions { get; }
         public NavigationCoordinator Navigation { get; }
+        public string NavigationState => Path.Combine(root, "App_Data", "navigation-state.json");
         private readonly string root = Path.Combine(Path.GetTempPath(), "smartfleet-audit-tests-" + Guid.NewGuid());
         public Fixture()
         {
@@ -94,6 +95,237 @@ public sealed class BusinessRegressionTests
                 Provider.GetRequiredService<FleetRealtimePublisher>(), NullLogger<AutoDispatchService>.Instance),
             Config, NullLogger<TransportTaskService>.Instance, Routes);
         public void Dispose() { Scope.Dispose(); Provider.Dispose(); if (Directory.Exists(root)) Directory.Delete(root, true); }
+    }
+
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(true, false, true)]
+    public async Task CrossingRecoveryFencesFailedTaskAndKeepsTheStopWhenMqttIsUnavailable(
+        bool entered, bool diskFailure, bool interruptedDeparture)
+    {
+        using var f = new Fixture();
+        f.Config["Mqtt:Port"] = "-1"; // Rejected locally before opening any network connection.
+        f.Db.Robots.Single().RobotCode = "R06";
+        f.Db.UserRoles.Add(new()
+        {
+            User = new() { UserId = 41, IsActive = true },
+            Role = new() { RoleId = 1, RoleName = AppRoles.MaintenanceTechnician }
+        });
+        f.Assign();
+        if (interruptedDeparture)
+        {
+            f.Db.Stations.Add(new() { StationId = 3, ZoneId = 1, StationType = "CHARGING", IsActive = true });
+            f.Db.ChargingJobs.Add(new() { Id = Guid.NewGuid(), RobotId = 1, SourceMissionId = 1, StationId = 3, State = "DEPARTING" });
+            f.Db.StationBerths.Add(new() { StationId = 3, RobotId = 1 });
+            await f.Db.SaveChangesAsync();
+        }
+        var map = f.Navigation.GetMap();
+        map.Cells[0][0] = new() { Type = "qr", Label = "QR0", ArucoId = 0 };
+        map.Cells[0][1] = new() { Type = "qr", Label = "QR1", ArucoId = 1, IsIntersection = true };
+        map.Links.Add(["QR0", "QR1"]);
+        Assert.True(f.Navigation.ReplaceMap(map).Success);
+        f.Navigation.RecordCameraCheckpoint("R06", 0);
+        f.Navigation.OnLidar(1, "R06", "CLEAR");
+        f.Navigation.OnNavigationEvent(1, "R06", new() { Event = "APPROACH", IntersectionArUcoId = 1, CurrentArUcoId = 0 });
+        await Task.Delay(850);
+        f.Navigation.OnLidar(1, "R06", "CLEAR");
+        if (entered)
+        {
+            f.Navigation.OnNavigationEvent(1, "R06", new() { Event = "ENTER", IntersectionArUcoId = 1, CurrentArUcoId = 0 });
+            Assert.True(f.Navigation.GetIntersection(1)!.ActiveRobotEntered);
+        }
+
+        using var mqtt = new MqttService(f.Config);
+        var service = new CrossingRecoveryService(f.Db, f.Navigation, f.Interventions, f.Routes, mqtt,
+            NullLogger<CrossingRecoveryService>.Instance);
+        var token = f.Navigation.GetIntersection(1)!.ClearanceToken!;
+        await service.RequestAsync(1, new(token, "Robot lost track at crossing"), 42, default);
+        Assert.Equal("CANCEL_REQUESTED", f.Db.TaskInterventions.Single().State);
+        Assert.Contains(f.Db.RobotCommandOutbox, x => x.Payload.Contains("PAUSE_TASK"));
+        Assert.Equal(41, f.Db.NotificationRecipients.Single().UserId);
+        var pending = f.Navigation.GetIntersection(1)!.Recovery!;
+        Assert.Equal(1, pending.AssignmentId);
+        var recoveryAfterRestart = new NavigationCoordinator(new Env(),
+            new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            { ["Navigation:StateFile"] = f.NavigationState }).Build(), NullLogger<NavigationCoordinator>.Instance);
+        Assert.Equal(pending.RequestId, recoveryAfterRestart.GetIntersection(1)!.Recovery!.RequestId);
+        var workflow = new RobotRecoveryService(f.Db, f.Config, f.Navigation, f.Routes, f.Interventions, service);
+        var inspected = new RecoverRobotRequest(f.Routes.CurrentMapRevision, 1, 1, pending.RequestId,
+            "Robot isolated and crossing inspected.", true, true, false, true);
+        await Assert.ThrowsAsync<ArgumentException>(() => workflow.CompleteAsync(1, inspected, 41, default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => workflow.CompleteAsync(1,
+            inspected with { MapRevision = inspected.MapRevision - 1 }, 41, default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => workflow.CompleteAsync(1,
+            inspected with { CrossingRequestId = Guid.NewGuid() }, 41, default));
+        Assert.True(f.Navigation.GetIntersection(1)!.BlockedPendingPhysicalClearance);
+        Assert.Contains(await workflow.ReturnBlockers(f.Db.Robots.Single(), default), b => b.Contains("crossing reservation"));
+
+        inspected = inspected with { LoadReturnedToPickup = true };
+        if (diskFailure)
+        {
+            using var file = new FileStream(f.NavigationState + ".tmp", FileMode.Create, FileAccess.ReadWrite, FileShare.None);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => workflow.CompleteAsync(1, inspected, 41, default));
+            Assert.Equal("QUEUED", f.Db.TransportTasks.Single().TaskStatus);
+            Assert.Equal(pending.RequestId, f.Navigation.GetIntersection(1)!.Recovery!.RequestId);
+            Assert.True(f.Navigation.GetIntersection(1)!.BlockedPendingPhysicalClearance);
+            inspected = inspected with { LoadReturnedToPickup = false, CargoAccountedFor = false };
+        }
+        var result = await workflow.CompleteAsync(1, inspected, 41, default);
+        Assert.Contains("directive delivery could not be confirmed", result);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => workflow.CompleteAsync(1, inspected, 41, default));
+        Assert.Single(f.Db.TaskStatusHistories.Where(h => h.NewStatus == "QUEUED"));
+        Assert.Single(f.Db.RobotCommandOutbox.Where(x => x.Payload.Contains("FORCE_CANCEL")));
+        Assert.Equal("QUEUED", f.Db.TransportTasks.Single().TaskStatus);
+        Assert.Equal("FAILED", f.Db.TaskAssignments.Single().AssignmentStatus);
+        Assert.Equal("MAINTENANCE", f.Db.Robots.Single().OperationalStatus);
+        Assert.Contains(f.Db.RobotCommandOutbox, x => x.Payload.Contains("FORCE_CANCEL"));
+        Assert.Null(f.Navigation.GetIntersection(1)!.Recovery);
+        Assert.False(f.Navigation.GetIntersection(1)!.BlockedPendingPhysicalClearance);
+        if (interruptedDeparture)
+        {
+            Assert.Equal("DEPARTING", f.Db.ChargingJobs.Single().State);
+            Assert.Equal(3, f.Db.StationBerths.Single().StationId);
+            Assert.Contains(await workflow.ReturnBlockers(f.Db.Robots.Single(), default), b => b.Contains("berth reservation"));
+        }
+    }
+
+    [Fact]
+    public async Task RecoveryOutsideIntersectionRequeuesOnceAndReportsIndependentReadinessBlockers()
+    {
+        using var f = new Fixture();
+        f.Assign();
+        var robot = f.Db.Robots.Single();
+        robot.OperationalStatus = "ERROR";
+        robot.ConnectionStatus = "OFFLINE";
+        f.Db.RobotIncidents.Add(new() { RobotId = 1, IncidentType = "OTHER", Severity = "ERROR", IsResolved = false });
+        await f.Db.SaveChangesAsync();
+        using var mqtt = new MqttService(f.Config);
+        var crossing = new CrossingRecoveryService(f.Db, f.Navigation, f.Interventions, f.Routes, mqtt,
+            NullLogger<CrossingRecoveryService>.Instance);
+        var workflow = new RobotRecoveryService(f.Db, f.Config, f.Navigation, f.Routes, f.Interventions, crossing);
+        var request = new RecoverRobotRequest(f.Routes.CurrentMapRevision, 1, null, null,
+            "Inspected off the route and returned the load.", true, true, true, false);
+        await workflow.CompleteAsync(1, request, 42, default);
+        await workflow.CompleteAsync(1, request, 42, default);
+        Assert.Single(f.Db.TaskStatusHistories.Where(h => h.NewStatus == "QUEUED"));
+        Assert.Single(f.Db.RobotCommandOutbox.Where(x => x.Payload.Contains("FORCE_CANCEL")));
+        Assert.Equal("MAINTENANCE", robot.OperationalStatus);
+        var blockers = await workflow.ReturnBlockers(robot, default);
+        Assert.Contains(blockers, x => x.Contains("ONLINE"));
+        Assert.Contains(blockers, x => x.Contains("open incident"));
+        Assert.Contains(blockers, x => x.Contains("acknowledged"));
+        Assert.DoesNotContain(blockers, x => x.Contains("crossing reservation"));
+
+        f.Config["DemoRoute:Enabled"] = "true";
+        var map = f.Navigation.GetMap();
+        map.Cells[0][0] = new() { Type = "qr", Label = "QR0", ArucoId = 0, MarkerYawDeg = 0, MarkerSizeM = .04 };
+        Assert.True(f.Navigation.ReplaceMap(map).Success);
+        var command = f.Db.TaskInterventions.Single().CommandId;
+        Assert.Equal(MissionEventResult.Applied, await f.Interventions.HandleEvent("R01", new()
+        {
+            Event = "CONTROL_STOPPED", TaskId = 1, AssignmentId = 1, MissionId = 1, CommandId = command
+        }, default));
+        robot.ConnectionStatus = "ONLINE";
+        robot.LastTelemetryTime = DateTime.UtcNow.AddMinutes(-5);
+        f.Db.RobotIncidents.Single().IsResolved = true;
+        await f.Db.SaveChangesAsync();
+        blockers = await workflow.ReturnBlockers(robot, default);
+        Assert.Contains(blockers, x => x.Contains("telemetry"));
+        Assert.Contains(blockers, x => x.Contains("fresh camera"));
+        Assert.DoesNotContain(blockers, x => x.Contains("acknowledged"));
+        robot.LastHeartbeatTime = robot.LastTelemetryTime = DateTime.UtcNow;
+        await f.Db.SaveChangesAsync();
+        Assert.True(f.Routes.ReceiveProgress("R01", new() { Event = "READY", ArucoId = 0,
+            MapRevision = f.Routes.CurrentMapRevision, LocalizationSource = "ARUCO_IMU", HeadingDeg = 0,
+            ReprojectionErrorPx = .1, StableFrames = 5, RobotStopped = true }).Accepted);
+        Assert.Empty(await workflow.ReturnBlockers(robot, default));
+
+        var controller = new RobotsController(f.Db, f.Config)
+        {
+            ControllerContext = new()
+            {
+                HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext
+                {
+                    User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, "42")], "test"))
+                }
+            }
+        };
+        Assert.IsType<Microsoft.AspNetCore.Mvc.OkObjectResult>(await controller.ChangeOperationalStatus(1,
+            new() { OperationalStatus = "AVAILABLE", Reason = "Recovery and readiness verified" }, workflow, default));
+        Assert.Equal("AVAILABLE", robot.OperationalStatus);
+        Assert.Single(f.Db.RobotCommandOutbox.Where(x => x.Payload.Contains("FORCE_CANCEL")));
+    }
+
+    [Theory]
+    [InlineData(1, "Pickup")]
+    [InlineData(2, "Delivery")]
+    public async Task DeferredManualAssignmentWaitsForStationAndOriginallySelectedRobot(int occupied, string stage)
+    {
+        using var f = new Fixture();
+        f.Config["DemoRoute:Enabled"] = "true";
+        var map = f.Navigation.GetMap();
+        for (var qr = 0; qr < 4; qr++)
+            map.Cells[0][qr] = new() { Type = "qr", Label = $"QR{qr}", ArucoId = qr,
+                MarkerYawDeg = 0, MarkerSizeM = .04 };
+        map.Links.AddRange([["QR0", "QR1"], ["QR1", "QR2"], ["QR2", "QR3"]]);
+        Assert.True(f.Navigation.ReplaceMap(map).Success);
+        foreach (var station in f.Db.Stations.ToList())
+        {
+            station.QrCodePayload = $"QR{station.StationId}";
+            f.Db.StationCheckpoints.Add(new() { StationId = station.StationId, WarehouseId = 1, ArucoId = station.StationId });
+        }
+        f.Db.UserRoles.Add(new() {
+            User = new() { UserId = 42, IsActive = true },
+            Role = new() { RoleId = 1, RoleName = AppRoles.WarehouseOperator }
+        });
+        await f.Db.SaveChangesAsync();
+        Assert.True(f.Routes.ReceiveProgress("R01", new() { Event = "READY", ArucoId = 0,
+            MapRevision = f.Navigation.GetMap().Revision, LocalizationSource = "ARUCO_IMU",
+            HeadingDeg = 0, ReprojectionErrorPx = 0.1, StableFrames = 5 }).Accepted);
+        f.Navigation.RecordCameraCheckpoint("R02", occupied);
+        var dispatch = new TaskDispatchService(f.Db, f.Config, NullLogger<TaskDispatchService>.Instance, f.Routes);
+        var robot = Assert.Single((await dispatch.GetAvailableRobotsAsync(1, includeIneligible: true)).Value!);
+        Assert.True(robot.CanAssignWhenClear);
+        Assert.False(robot.IsEligible);
+        Assert.Equal($"{stage} QR{occupied} occupied by R02.", robot.IneligibilityReason);
+
+        var queued = await dispatch.QueueManualAssignmentAsync(1, 1, 42);
+        Assert.True(queued.Value!.Deferred);
+        Assert.Equal("QUEUED", f.Db.TransportTasks.Single().TaskStatus);
+        Assert.Empty(f.Db.TaskAssignments);
+        Assert.Empty(f.Db.RobotCommandOutbox);
+        var pending = await f.Db.DeferredManualAssignments.AsNoTracking().SingleAsync();
+        Assert.Equal(TransportTaskResultStatus.Conflict, (await dispatch.DispatchDeferredAsync(pending, default)).Status);
+
+        f.Navigation.RecordCameraCheckpoint("R02", 3);
+        var selected = f.Db.Robots.Single();
+        var other = new Robot { RobotId = 2, RobotCode = "R02", WarehouseId = 1 };
+        var active = new TaskAssignment { Robot = other, AssignmentStatus = "ACTIVE",
+            Task = new TransportTask { TaskId = 2, WarehouseId = 1, PickupStationId = 1,
+                DeliveryStationId = 2, TaskStatus = "EXECUTING" } };
+        f.Db.TaskAssignments.Add(active);
+        await f.Db.SaveChangesAsync();
+        var reserved = await dispatch.DispatchDeferredAsync(pending, default);
+        Assert.Equal(TransportTaskResultStatus.Conflict, reserved.Status);
+        Assert.Contains("reserved by R02", reserved.Error);
+
+        active.AssignmentStatus = "COMPLETED";
+        selected.OperationalStatus = "BUSY";
+        await f.Db.SaveChangesAsync();
+        Assert.Equal(TransportTaskResultStatus.Conflict, (await dispatch.DispatchDeferredAsync(pending, default)).Status);
+        selected.OperationalStatus = "AVAILABLE";
+        await f.Db.SaveChangesAsync();
+
+        Assert.Equal(TransportTaskResultStatus.Success, (await dispatch.DispatchDeferredAsync(pending, default)).Status);
+        Assert.Empty(f.Db.DeferredManualAssignments);
+        var assignment = Assert.Single(f.Db.TaskAssignments.Where(a => a.TaskId == 1));
+        Assert.Equal(1, assignment.RobotId);
+        Assert.Equal(42, assignment.AssignedBy);
+        Assert.Single(f.Db.RobotCommandOutbox);
+        Assert.Equal(TransportTaskResultStatus.Conflict, (await dispatch.DispatchDeferredAsync(pending, default)).Status);
+        Assert.Single(f.Db.TaskAssignments.Where(a => a.TaskId == 1));
     }
 
     [Theory]
@@ -232,7 +464,7 @@ public sealed class BusinessRegressionTests
             var task = await other.TransportTasks.SingleAsync(); task.TaskStatus = "ASSIGNED"; await other.SaveChangesAsync();
         }
         var result = await f.Tasks().UpdateAsync(1, new() { WarehouseId = 1, PickupStationId = 1,
-            DeliveryStationId = 2, PayloadWeightKg = 2, PriorityLevel = 3 });
+            DeliveryStationId = 2, PayloadWeightKg = 2, PriorityLevel = 3, PackageCode = "BOX-1" });
         Assert.Equal(TransportTaskResultStatus.Conflict, result.Status);
     }
 
@@ -279,6 +511,21 @@ public sealed class BusinessRegressionTests
         Assert.Equal(TransportTaskResultStatus.Conflict, result.Status); Assert.Empty(f.Db.TaskAssignments);
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("   ")]
+    public async Task CreateAndEditRequirePackageCode(string? code)
+    {
+        using var f = new Fixture();
+        var create = await f.Tasks().CreateAsync(new() { WarehouseId = 1, PickupStationId = 1,
+            DeliveryStationId = 2, PayloadWeightKg = 1, PackageCode = code }, 42);
+        var update = await f.Tasks().UpdateAsync(1, new() { WarehouseId = 1, PickupStationId = 1,
+            DeliveryStationId = 2, PayloadWeightKg = 1, PackageCode = code });
+        Assert.Equal(TransportTaskResultStatus.ValidationFailed, create.Status);
+        Assert.Equal(TransportTaskResultStatus.ValidationFailed, update.Status);
+        Assert.Single(f.Db.TransportTasks);
+    }
+
     [Fact]
     public async Task AutoTaskHasQrRouteBeforeDispatcherCanAssignIt()
     {
@@ -291,7 +538,7 @@ public sealed class BusinessRegressionTests
         f.Db.StationCheckpoints.AddRange(new() { StationId=1, WarehouseId=1, ArucoId=0 }, new() { StationId=2, WarehouseId=1, ArucoId=1 });
         await f.Db.SaveChangesAsync();
         var result = await f.Tasks().CreateAsync(new() { WarehouseId = 1, PickupStationId = 1, DeliveryStationId = 2,
-            DispatchMode = "AUTO", PayloadWeightKg = 1, PickupArUcoId = 0, DeliveryArUcoId = 1 }, 42);
+            DispatchMode = "AUTO", PayloadWeightKg = 1, PackageCode = "BOX-1", PickupArUcoId = 0, DeliveryArUcoId = 1 }, 42);
         Assert.Equal(TransportTaskResultStatus.Success, result.Status);
         Assert.Equal("AUTO", result.Value!.DispatchMode); Assert.Equal("QUEUED", result.Value.TaskStatus);
         Assert.Equal(1, f.Routes.GetTaskSelection(result.Value.TaskId)!.DeliveryArUcoId);
@@ -303,8 +550,38 @@ public sealed class BusinessRegressionTests
     {
         using var f = new Fixture(); f.Config["DemoRoute:Enabled"] = "true";
         var result = await f.Tasks().CreateAsync(new() { WarehouseId = 1, PickupStationId = 1, DeliveryStationId = 2,
-            DispatchMode = "MANUAL", PayloadWeightKg = 1 }, 42);
+            DispatchMode = "MANUAL", PayloadWeightKg = 1, PackageCode = "BOX-1" }, 42);
         Assert.Equal(TransportTaskResultStatus.ValidationFailed, result.Status); Assert.Single(f.Db.TransportTasks);
+    }
+
+    [Theory]
+    [InlineData("2026-12-15T20:10:00Z", 20)]
+    [InlineData("2026-12-15T20:10:00+00:00", 20)]
+    [InlineData("2026-12-15T20:10:00+07:00", 13)]
+    [InlineData("2026-12-15T20:10:00", 20)]
+    [InlineData(null, null)]
+    public async Task TaskCreationAndEditingPersistSchedulesInUtc(string? timestamp, int? utcHour)
+    {
+        using var f = new Fixture();
+        var input = timestamp == null ? (DateTime?)null : System.Text.Json.JsonSerializer.Deserialize<DateTime>("\"" + timestamp + "\"");
+        var result = await f.Tasks().CreateAsync(new() { WarehouseId = 1, PickupStationId = 1, DeliveryStationId = 2,
+            DispatchMode = "MANUAL", PayloadWeightKg = 1, PackageCode = " BOX-1 ", ScheduledTime = input }, 42);
+        Assert.Equal(TransportTaskResultStatus.Success, result.Status);
+        Assert.Equal("BOX-1", result.Value!.PackageCode);
+        var id = result.Value.TaskId;
+        foreach (var phase in new[] { "create", "update" }) {
+            if (phase == "update") {
+                var updated = await f.Tasks().UpdateAsync(id, new() { WarehouseId = 1, PickupStationId = 1,
+                    DeliveryStationId = 2, PayloadWeightKg = 1, PriorityLevel = 2, PackageCode = "BOX-1", ScheduledTime = input });
+                Assert.Equal(TransportTaskResultStatus.Success, updated.Status);
+            }
+            var stored = f.Db.TransportTasks.Single(t => t.TaskId == id).ScheduledTime;
+            if (utcHour == null) Assert.Null(stored);
+            else {
+                Assert.Equal(DateTimeKind.Utc, stored!.Value.Kind);
+                Assert.Equal(new DateTime(2026, 12, 15, utcHour.Value, 10, 0, DateTimeKind.Utc), stored.Value);
+            }
+        }
     }
 
     [Fact]
@@ -314,7 +591,7 @@ public sealed class BusinessRegressionTests
         var old = f.Db.TransportTasks.Single(); old.DispatchMode = "AUTO"; old.PriorityLevel = 3;
         old.CreatedAt = DateTime.UtcNow.AddMinutes(-1); await f.Db.SaveChangesAsync();
         var result = await f.Tasks().CreateAsync(new() { WarehouseId = 1, PickupStationId = 1, DeliveryStationId = 2,
-            DispatchMode = "AUTO", PayloadWeightKg = 1, PriorityLevel = 1 }, 42);
+            DispatchMode = "AUTO", PayloadWeightKg = 1, PriorityLevel = 1, PackageCode = "BOX-1" }, 42);
         Assert.Equal(TransportTaskResultStatus.Success, result.Status);
         Assert.Equal("QUEUED", result.Value!.TaskStatus);
         Assert.Equal(1, f.Db.TaskAssignments.Single().TaskId);

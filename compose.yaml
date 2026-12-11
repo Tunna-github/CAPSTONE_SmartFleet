@@ -53,6 +53,12 @@ services:
       Mqtt__EnableWorkers: 'true'
       AutoDispatch__EnableOnCreate: 'true'
       AutoDispatch__VerifiedPayloadLimitKg: 10
+      AutoDispatch__WeightedSelection__Enabled: '${AUTO_DISPATCH_WEIGHTED_SELECTION:-false}'
+      AutoDispatch__WeightedSelection__DistanceWeight: '${AUTO_DISPATCH_DISTANCE_WEIGHT:-0.40}'
+      AutoDispatch__WeightedSelection__BatteryWeight: '${AUTO_DISPATCH_BATTERY_WEIGHT:-0.35}'
+      AutoDispatch__WeightedSelection__TimeWeight: '${AUTO_DISPATCH_TIME_WEIGHT:-0.25}'
+      AutoDispatch__WeightedSelection__FallbackDistanceWeight: '${AUTO_DISPATCH_FALLBACK_DISTANCE_WEIGHT:-0.60}'
+      AutoDispatch__WeightedSelection__FallbackBatteryWeight: '${AUTO_DISPATCH_FALLBACK_BATTERY_WEIGHT:-0.40}'
       Navigation__Enabled: 'true'
       Navigation__WarehouseId: 1
       DemoRoute__Enabled: 'true'
@@ -71,6 +77,14 @@ services:
     init: true
     build: {context: ., dockerfile: deploy/simulation.Dockerfile}
     environment:
+      # Portable CPU renderer: avoid the R2025a/LLVMpipe stall reproduced on QR8 -> QR7.
+      # Keep device heartbeat/mission timeouts unchanged; do not mask a stopped simulator.
+      GALLIUM_DRIVER: llvmpipe
+      LP_NUM_THREADS: ${SIMULATION_RENDER_THREADS:-0}
+      LP_NATIVE_VECTOR_WIDTH: '128'
+      OPENCV_FOR_THREADS_NUM: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
       SMARTFLEET_MQTT_HOST: mqtt
       SMARTFLEET_BACKEND_URL: http://backend:8080
       SMARTFLEET_BRIDGE_KEY: ${SIMULATION_BRIDGE_KEY:?}

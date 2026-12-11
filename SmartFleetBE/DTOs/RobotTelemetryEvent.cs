@@ -4,6 +4,13 @@ namespace SmartFleetBE.DTOs;
 
 public sealed class RobotTelemetryEvent
 {
+    public int? SimulationBatteryModelRevision { get; set; }
+    public Guid? SimulationRechargeId { get; set; }
+    public System.Text.Json.JsonElement? Motion { get; set; }
+    public System.Text.Json.JsonElement? OdometryTracking { get; set; }
+    // Monotonic session odometry distance; robot journal preserves the session label.
+    [JsonPropertyName("encoderDistanceM")]
+    public decimal? EncoderDistanceM { get; set; }
     [JsonPropertyName("batteryPercent")]
     public decimal? BatteryPercent { get; set; }
     [JsonPropertyName("batteryVoltage")]

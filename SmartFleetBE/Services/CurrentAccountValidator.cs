@@ -13,6 +13,8 @@ public static class CurrentAccountValidator
         var user = await db.Users.AsNoTracking().Include(u => u.UserRoles).ThenInclude(ur => ur.Role)
             .SingleOrDefaultAsync(u => u.UserId == id && u.IsActive, ct);
         if (user == null || user.UserRoles.Count == 0) return false;
+        var tokenName = principal!.FindFirstValue(ClaimTypes.Name);
+        if (tokenName != null && !string.Equals(tokenName, user.Username, StringComparison.Ordinal)) return false;
         var roles = user.UserRoles.Select(ur => ur.Role.RoleName).ToHashSet(StringComparer.OrdinalIgnoreCase);
         return roles.SetEquals(principal!.FindAll(ClaimTypes.Role).Select(c => c.Value));
     }

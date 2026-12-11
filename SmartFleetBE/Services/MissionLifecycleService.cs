@@ -21,7 +21,7 @@ public sealed class MissionLifecycleService(SmartFleetDbContext db,
         RobotMissionEvent message,
         CancellationToken ct = default)
     {
-        if (message.Event is "CONTROL_STOPPED" or "HOME_REACHED")
+        if (message.Event is "CONTROL_STOPPED" or "HOME_REACHED" or "CONTROL_RESUMED" or "CONTROL_RESUME_REJECTED")
             return await interventions.HandleEvent(robotCode, message, ct);
         // =====================================================
         // 1. VALIDATE EVENT
@@ -383,6 +383,7 @@ public sealed class MissionLifecycleService(SmartFleetDbContext db,
             {
                 task.CompletedAt =
                     now;
+                await OperationalAlertService.TaskMilestoneAsync(db, robot, task, mission.MissionId, true, now, ct);
             }
             else
             {
@@ -444,7 +445,9 @@ public sealed class MissionLifecycleService(SmartFleetDbContext db,
                     ? "ERROR"
                     : maintenance
                         ? "MAINTENANCE"
-                        : "AVAILABLE";
+                        : configuration.GetValue<bool>("Charging:Enabled") && !EnergyPlanningService.ManualCharging(configuration) ? "BUSY" : "AVAILABLE";
+            if (message.Event == "MISSION_COMPLETED" && !maintenance && !anotherAssignment && configuration.GetValue<bool>("Charging:Enabled") && !EnergyPlanningService.ManualCharging(configuration))
+                await ChargingService.QueueAfterDelivery(db, robot, mission.MissionId, ct);
 
             // =================================================
             // 18. RELEASE ROBOT
