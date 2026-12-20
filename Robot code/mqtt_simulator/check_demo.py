@@ -133,11 +133,19 @@ def check():
             api(endpoint + "/complete", dict(requestId=crossing["recovery"]["requestId"],
                 reason="Verified virtual robot stopped off the simulated crossing",
                 robotIsolatedOffRoute=True, crossingAndExitsClear=True, loadReturnedToPickup=True), maintenance)
+        wait(lambda: robot.mission is None, "recovered assignment stop acknowledgement")
+        robot_id = next(r["robotId"] for r in api("robots", token=maintenance) if r["robotCode"] == robot.code)
+        recovery = api(f"robots/{robot_id}/recovery", token=maintenance)
+        if recovery["removedFromRoute"]:
+            api(f"robots/{robot_id}/placement", dict(
+                mapRevision=recovery["mapRevision"], arucoId=robot.position,
+                reason="Placed the stopped virtual robot on the confirmed free checkpoint.",
+                robotPlacedOnRoute=True), maintenance)
         robot.relocalize(robot.position, "S")
         wait(lambda: robot.ready, "fresh READY after recovery")
         assert not any(r["assignmentStatus"] == "ACTIVE" for r in api("task-interventions", token=operator))
         assert api("navigation/intersections/1", token=operator).get("activeRobotCode") != robot.code
-        print("PASS: missed checkpoint, backend MAINTENANCE recovery and fresh READY.", flush=True)
+        print("PASS: missed checkpoint, recovery stop ACK, approved placement and fresh READY.", flush=True)
     finally:
         transport.stop()
 

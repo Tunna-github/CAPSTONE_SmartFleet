@@ -62,6 +62,13 @@ class EngineTests(unittest.TestCase):
         robot.set_connection(True)
         self.assertEqual(robot.state, "RECOVERY_HOLD")
         self.assertEqual(self.reports[-1][2]["event"], "MISSION_FAILED")
+        with self.assertRaisesRegex(ValueError, "recovery stop"):
+            robot.relocalize(2, "S")
+        robot.command(2, dict(command="FORCE_CANCEL", commandId="recovery", **robot.identity()))
+        self.assertEqual(robot.pending.body["event"], "CONTROL_STOPPED")
+        with self.assertRaises(ValueError):
+            robot.relocalize(2, "S")
+        robot.receive(3, "status-ack", dict(eventId=robot.pending.body["eventId"], accepted=True))
         robot.relocalize(2, "S")
         self.assertEqual((robot.state, robot.position, robot.heading), ("LOCALIZING", 2, 180))
         self.assertFalse(robot.ready)
@@ -73,6 +80,28 @@ class EngineTests(unittest.TestCase):
         self.assertNotEqual(robot.session, before)
         self.assertEqual(robot.state, "RECOVERY_HOLD")
         self.assertIsNone(robot.pause_context)
+
+    def test_route_replacement_requests_a_new_navigation_grant(self):
+        robot = self.robot
+        robot.route_review = True
+        robot.mission.update(pickupArUcoId=0, deliveryArUcoId=2)
+        self.directive(1)
+        robot.leave_checkpoint(1)
+        robot.tick(1)
+        self.assertEqual(robot.pending.body["event"], "ROUTE_REVIEW")
+        changed = dict(robot.mission, routeVersion=1, rerouteAnchor=0,
+                       waypoints=[{"arucoId": 0}, {"arucoId": 4}, {"arucoId": 2}])
+        robot.receive(1.1, "qr-progress-ack", dict(eventId=robot.pending.body["eventId"], accepted=True,
+                                                  action="REPLACE_ROUTE", route=changed))
+        self.assertEqual(robot.position, 0)
+        self.assertEqual(robot.mission["assignmentId"], 2)
+        self.assertEqual(robot.pending.topic, "scan")
+        self.assertEqual(robot.pending.body["nextArUcoId"], 4)
+        self.assertFalse(robot.has_permission(changed["waypoints"][1]))
+        self.directive(2, intersectionArUcoId=None, intersectionGranted=False, fromArUcoId=0, toArUcoId=1)
+        self.assertFalse(robot.has_permission(changed["waypoints"][1]))
+        self.directive(3, intersectionArUcoId=None, intersectionGranted=False, fromArUcoId=0, toArUcoId=4)
+        self.assertTrue(robot.has_permission(changed["waypoints"][1]))
 
 
 if __name__ == "__main__":

@@ -1,13 +1,12 @@
 """Tk desktop view for the separately backed Fast Simulation mode."""
 import queue
-import socket
 import math
 import threading
 import tkinter as tk
 from tkinter import messagebox, ttk
 import webbrowser
 
-from fast_run import MAX_ROBOTS, MAX_TASKS, WEB, WAREHOUSE, FastRun, Stack
+from fast_run import MAX_ROBOTS, MAX_TASKS, WEB, WAREHOUSE, FastRun, Stack, fast_stack_lock, warehouse_layout
 
 
 def open_window(parent, authorize):
@@ -21,7 +20,7 @@ def open_window(parent, authorize):
 
 
 class FastWindow:
-    COLORS = {"TRAVELLING": "#22d3ee", "WAIT_PERMISSION": "#fbbf24",
+    COLORS = {"TRAVELLING": "#22d3ee", "WAIT_PERMISSION": "#fbbf24", "REVIEW_ROUTE": "#fbbf24",
               "WAIT_VERIFICATION": "#c084fc", "RECOVERY_HOLD": "#fb7185", "OFFLINE": "#64748b"}
 
     def __init__(self, window, authorize):
@@ -31,7 +30,12 @@ class FastWindow:
         self.stop_event = self.worker = None
         self.pending_reset = False
         self.robots = []
+        scene, self.layout = warehouse_layout()
+        self.checkpoints = {anchor["arucoId"]: anchor for anchor in scene["anchors"]}
+        self.corridors = scene["corridors"]
+        self.intersections = set(scene["intersections"])
         self.robot_count, self.task_count = tk.IntVar(value=100), tk.IntVar(value=100)
+        self.rerouting = tk.BooleanVar(value=True)
         self.metrics = tk.StringVar(value="Chưa chạy")
         self.phase = tk.StringVar(value="Chọn số robot và task để bắt đầu.")
         self.follow = tk.StringVar(value="Tự chọn")
@@ -63,6 +67,8 @@ class FastWindow:
         status = ttk.Frame(window, padding=(16, 4, 16, 4))
         status.pack(fill="x")
         ttk.Label(status, textvariable=self.metrics, font=("Segoe UI", 13, "bold")).pack(side="left")
+        self.reroute_button = ttk.Checkbutton(status, text="Định tuyến lại", variable=self.rerouting)
+        self.reroute_button.pack(side="left", padx=12)
         follow = ttk.Combobox(status, state="readonly", textvariable=self.follow, width=12,
                               values=("Tự chọn", "Tất cả", *(f"FAST{i + 1:03}" for i in range(MAX_ROBOTS))))
         follow.pack(side="right")
@@ -81,19 +87,14 @@ class FastWindow:
         if self.worker and self.worker.is_alive():
             return
         self.start_button.configure(state="disabled")
+        self.reroute_button.configure(state="disabled")
         self.reset_button.configure(state="disabled")
         self.stop_button.configure(state="normal" if can_stop else "disabled")
         self.stop_event = threading.Event()
 
         def target():
             try:
-                with socket.socket() as lock:
-                    if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
-                        lock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-                    try:
-                        lock.bind(("127.0.0.1", 18889))
-                    except OSError as exc:
-                        raise RuntimeError("Một cửa sổ Fast Simulation khác đang sử dụng stack tải lớn.") from exc
+                with fast_stack_lock():
                     action()
             except Exception as exc:
                 self.messages.put(("error", str(exc)))
@@ -116,7 +117,8 @@ class FastWindow:
         self.robots = []
         self.metrics.set(f"{count} robot được chọn  ·  {tasks} task dự kiến")
         self.phase.set("Đang chuẩn bị phiên mô phỏng.")
-        self.launch(lambda: FastRun(Stack(), count, tasks, lambda k, v: self.messages.put((k, v)),
+        rerouting = self.rerouting.get()
+        self.launch(lambda: FastRun(Stack(rerouting=rerouting), count, tasks, lambda k, v: self.messages.put((k, v)),
                                     self.stop_event, keep_alive=True).run(), can_stop=True)
 
     def stop(self):
@@ -174,6 +176,7 @@ class FastWindow:
                 self.log.configure(state="disabled")
             elif kind == "done":
                 self.start_button.configure(state="normal")
+                self.reroute_button.configure(state="normal")
                 self.reset_button.configure(state="normal")
                 self.stop_button.configure(state="disabled")
                 if self.pending_reset:
@@ -192,10 +195,11 @@ class FastWindow:
         c = self.canvas
         c.delete("all")
         width, height = max(c.winfo_width(), 500), max(c.winfo_height(), 260)
-        sx, sy = (width - 105) / 27, (height - 79) / 12
+        sx = (width - 100) / (self.layout["columns"] - 1)
+        sy = (height - 87) / (self.layout["rows"] - 1)
 
         def point(col, row):
-            return 47 + sx * col, 38 + sy * (row - 1)
+            return 50 + sx * col, 42 + sy * row
 
         for left, right, title, color in (
             (0.45, 10.65, "KỆ HÀNG & LỐI LẤY", "#11243c"),
@@ -206,18 +210,19 @@ class FastWindow:
             x2, y2 = point(right, 11.6)
             c.create_rectangle(x1, y1, x2, y2, fill=color, outline="#31485e")
             c.create_text((x1 + x2) / 2, 17, text=title, fill="#e2e8f0", font=("Segoe UI", 10, "bold"))
-        c.create_line(*point(12, 2), *point(12, 11), fill="#7294aa", width=4)
-        for first, last in ((2, 6), (7, 11)):
-            c.create_line(*point(15, first), *point(15, last), fill="#7294aa", width=4)
-        c.create_line(*point(15, 6.5), *point(26.65, 6.5), fill="#7294aa", dash=(4, 4))
-        for row in (4, 9):
-            x1, y1 = point(12.6, row - .33)
-            x2, y2 = point(14.4, row + .33)
-            c.create_rectangle(x1, y1, x2, y2, fill="#654c21", outline="#fbbf24")
-            c.create_line(*point(12, row), *point(15, row), fill="#fbbf24", width=2, dash=(2, 3))
-            for col in (12, 15):
-                x, y = point(col, row)
-                c.create_rectangle(x-4, y-4, x+4, y+4, fill="#fbbf24", outline="")
+        for first, last in self.corridors:
+            start, end = self.checkpoints[first], self.checkpoints[last]
+            c.create_line(*point(start["col"], start["row"]), *point(end["col"], end["row"]),
+                          fill="#7294aa", width=2)
+        for qr, anchor in self.checkpoints.items():
+            role = anchor["operationalRole"]
+            x, y = point(anchor["col"], anchor["row"])
+            if role == "CHARGING":
+                c.create_rectangle(x-6, y-6, x+6, y+6, fill="#34d399", outline="")
+                c.create_text(x + 11, y, anchor="w", text=f"QR{qr}", fill="#a7f3d0")
+            elif role == "WAITING" or qr in self.intersections:
+                color = "#fbbf24" if role == "WAITING" else "#fb923c"
+                c.create_rectangle(x-4, y-4, x+4, y+4, fill=color, outline="")
         for row in range(2, 12):
             _, y = point(1, row)
             c.create_text(25, y, text=f"{row - 1:02}", fill="#b6c6dd", font=("Segoe UI", 9))
@@ -229,8 +234,6 @@ class FastWindow:
                 x, _ = point(col, row)
                 c.create_rectangle(x - sx*.36, y + sy*.2, x + sx*.36, y + sy*.35,
                                    fill="#27646d", outline="")
-            c.create_line(*point(1, row), *point(12, row), fill="#6388a9", dash=(3, 4))
-            c.create_line(*point(15, row), *point(26, row), fill="#6388a9", dash=(3, 4))
 
         selected = self.follow.get()
         if selected == "Tự chọn":
@@ -253,7 +256,7 @@ class FastWindow:
             if code == selected:
                 c.create_text(x, y - radius - 10, text=code, fill="#eff6ff", font=("Segoe UI", 8, "bold"))
         c.create_text(16, height - 17, anchor="w", fill="#adc4e0",
-                      text="Ô vàng: vùng đệm   ·   Xanh lá: đang đỗ   ·   Xanh lam: di chuyển   ·   Tím: giao nhận   ·   Vàng: chờ quyền   ·   Đỏ: recovery")
+                      text="Ô vàng: vùng đệm   ·   Ô cam: giao lộ   ·   Ô xanh: sạc   ·   Xe lam: di chuyển   ·   Xe tím: giao nhận   ·   Xe vàng: chờ quyền")
 
 
 if __name__ == "__main__":

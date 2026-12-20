@@ -29,6 +29,8 @@ class Robot:
         self.session = str(uuid4())
         self.travel_seconds = 0.65 if fast else 2
         self.travel_duration = travel_duration
+        self.route_review = fast
+        self.route_changes = 0
         self.segment_elapsed = 0
         self.last_motion_at = None
         self.telemetry_seconds = 4 if fast else 1.5
@@ -71,7 +73,14 @@ class Robot:
     def checkpoint(self, now, event):
         self.request(now, "qr-progress", event, missionId=self.mission["missionId"],
                      waypointIndex=self.index, arucoId=self.position, mapRevision=self.map["mapRevision"],
-                     robotStopped=True, headingDeg=self.heading)
+                     robotStopped=True, headingDeg=self.heading, routeVersion=self.mission.get("routeVersion", 0))
+
+    def leave_checkpoint(self, now):
+        if self.route_review and not self.mission["waypoints"][self.index].get("isIntersection"):
+            self.directive = None
+            self.state, self.next_action = "REVIEW_ROUTE", now
+        else:
+            self.begin_segment(now)
 
     def set_connection(self, connected):
         was_connected = self.connected
@@ -111,6 +120,8 @@ class Robot:
     def relocalize(self, checkpoint, heading):
         if self.state not in ("RECOVERY_HOLD", "LOCALIZING", "IDLE"):
             raise ValueError("Relocalization requires a stopped robot.")
+        if self.mission:
+            raise ValueError("Wait for SmartFleet to acknowledge the recovery stop before relocalizing.")
         if self.map and checkpoint not in {m["arucoId"] for m in self.map["markers"]}:
             raise ValueError("Checkpoint does not belong to the active map.")
         self.position, self.heading = checkpoint, HEADINGS[heading]
@@ -124,6 +135,9 @@ class Robot:
             speed = float(d["maxLinearSpeed"])
         except (AttributeError, KeyError, TypeError, ValueError):
             return False
+        if self.intersection is None and self.mission and self.mission.get("routeVersion", 0) > 0:
+            if d.get("fromArUcoId") != self.position or d.get("toArUcoId") != target["arucoId"]:
+                return False
         crossing = target["arucoId"] if target.get("isIntersection") else self.intersection
         return (self.lidar == "CLEAR" and expiry.tzinfo is not None and expiry > datetime.now(timezone.utc)
                 and 0 < speed <= 5 and d.get("mode") in ("GO", "SLOW")
@@ -162,6 +176,8 @@ class Robot:
                          localizationSource="ARUCO_IMU", reprojectionErrorPx=0.1, stableFrames=5)
         elif self.state == "WAIT_VERIFICATION":
             self.checkpoint(now, "VERIFICATION_STATUS")
+        elif self.state == "REVIEW_ROUTE":
+            self.checkpoint(now, "ROUTE_REVIEW")
         elif self.state in ("WAIT_PERMISSION", "TRAVELLING"):
             self.advance_segment(now)
 
@@ -277,7 +293,11 @@ class Robot:
     def intervene(self, now, kind, data):
         command_id = data["commandId"]
         if command_id in self.control_replies:
-            self.report("status", **self.control_replies[command_id])
+            reply = self.control_replies[command_id]
+            if (kind == "FORCE_CANCEL" and self.mission and self.pending is None and
+                    all(data.get(key) == self.mission[key] for key in COMMAND_KEYS)):
+                self.pending = Pending("status", reply, now, now + 15)
+            self.report("status", **reply)
             return
         if not self.mission or any(data.get(k) != self.mission[k] for k in COMMAND_KEYS):
             return
@@ -299,7 +319,7 @@ class Robot:
             self.pending = None
             self.last_motion_at = None
             event = "CONTROL_STOPPED"
-            if kind == "PAUSE_TASK" and self.state in ("STARTING", "WAIT_VERIFICATION", "WAIT_PERMISSION", "TRAVELLING"):
+            if kind == "PAUSE_TASK" and self.state in ("STARTING", "WAIT_VERIFICATION", "WAIT_PERMISSION", "TRAVELLING", "REVIEW_ROUTE"):
                 self.paused_state = self.state
                 self.paused_pending = paused_pending
                 self.pause_context = dict(controllerSessionId=self.session, resumeToken=str(uuid4()),
@@ -312,15 +332,21 @@ class Robot:
             self.state = "PAUSED" if kind == "PAUSE_TASK" else "RECOVERY_HOLD"
         body = dict(**self.identity(), **fields, event=event, eventId=str(uuid4()))
         self.control_replies[command_id] = body
+        if kind == "FORCE_CANCEL":
+            self.pending = Pending("status", body, now, now + 15)
         self.report("status", **body)
 
     def acknowledge(self, now, pending, data):
         self.pending = None
         event = pending.body.get("event", "SCAN")
         self.log(self.code, "← " + event + " " + str(data.get("action") or data.get("reason") or data.get("accepted")))
+        if event == "CONTROL_STOPPED":
+            if data.get("accepted") is True:
+                self.mission = self.intersection = None
+            return
         if data.get("accepted") is not True:
             reason = str(data.get("reason", ""))
-            if event in ("WAYPOINT_REACHED", "VERIFICATION_STATUS") and "held for safety" in reason:
+            if event in ("WAYPOINT_REACHED", "VERIFICATION_STATUS", "ROUTE_REVIEW") and "held for safety" in reason:
                 # The backend pause can take effect before its MQTT command arrives.
                 self.directive, self.next_action = None, now + 15
             else:
@@ -341,15 +367,38 @@ class Robot:
             if self.index in (self.mission["pickupWaypointIndex"], len(self.mission["waypoints"]) - 1):
                 self.state, self.next_action = "WAIT_VERIFICATION", now
             else:
-                self.begin_segment(now)
+                self.leave_checkpoint(now)
         elif event == "VERIFICATION_STATUS":
             action = data.get("action")
             if action == "CONTINUE" and self.index == self.mission["pickupWaypointIndex"]:
-                self.begin_segment(now)
+                self.leave_checkpoint(now)
             elif action == "COMPLETE" and self.index == len(self.mission["waypoints"]) - 1:
                 self.status(now, "MISSION_COMPLETED")
             else:
                 self.next_action = now + 1.5
+        elif event == "ROUTE_REVIEW":
+            action = data.get("action")
+            if action == "WAIT_ROUTE":
+                self.next_action = now + 1
+                return
+            if action == "REPLACE_ROUTE":
+                route = data.get("route") or {}
+                points = route.get("waypoints", [])
+                if (any(route.get(key) != self.mission[key] for key in COMMAND_KEYS) or
+                        route.get("mapRevision") != self.mission["mapRevision"] or
+                        route.get("routeVersion") != self.mission.get("routeVersion", 0) + 1 or
+                        route.get("rerouteAnchor") != self.index or len(points) <= self.index + 1 or
+                        points[:self.index + 1] != self.mission["waypoints"][:self.index + 1] or
+                        route.get("pickupArUcoId") != self.mission.get("pickupArUcoId") or
+                        points[-1]["arucoId"] != self.mission["waypoints"][-1]["arucoId"]):
+                    self.fail("Route replacement did not match the active mission and checkpoint")
+                    return
+                self.mission = route
+                self.route_changes += 1
+            elif action != "CONTINUE":
+                self.fail("Route review was not acknowledged")
+                return
+            self.begin_segment(now)
         elif event == "MISSION_COMPLETED":
             self.last_completed_task = self.mission["taskId"]
             self.mission, self.state, self.next_action = None, "IDLE", now

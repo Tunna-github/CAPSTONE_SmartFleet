@@ -7,6 +7,7 @@ export default function EnergyEstimateView({ estimate: e }: { estimate: EnergyEs
     <p>Robot → pickup → delivery: {e.distanceMetersMin ?? "?"}–{e.distanceMetersMax ?? "?"} m. Pickup → delivery: up to {e.pickupToDeliveryDistanceMetersMax ?? "?"} m.</p>
     <p>Travel: {duration(e.travelSecondsMin)}–{duration(e.travelSecondsMax)}. Planned task including handovers/traffic: {duration(e.totalSecondsMin)}–{duration(e.totalSecondsMax)} {e.timeBasis === "SIMULATION_SECONDS" ? "(simulation time)" : "(real time)"}.</p>
     {e.timeBasis === "SIMULATION_SECONDS" && <p>At current rendering speed: {duration(e.estimatedWallSecondsMax)} real time.</p>}
+    <p>Estimated consumption: {e.expectedConsumptionPercent == null ? "unknown" : `${e.expectedConsumptionPercent.toFixed(1)} percentage points`}.</p>
     <p>Required: {e.requiredBatteryPercent == null ? "unknown" : `${e.requiredBatteryPercent.toFixed(1)}%`} including {e.reservePercent}% reserve. Predicted arrival: {e.arrivalBatteryPercent == null ? "unknown" : `${e.arrivalBatteryPercent.toFixed(1)}%`}.</p>
     <p>{!e.calibrated && <strong>Provisional / not calibrated. </strong>}{e.reason}</p>
     <p className="sf-muted">Human verification and intersection waits may exceed the planned budgets.</p>

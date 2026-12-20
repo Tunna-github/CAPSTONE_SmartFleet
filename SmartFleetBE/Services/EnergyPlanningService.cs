@@ -22,7 +22,11 @@ public sealed record TaskEnergyEstimate(string Decision, string Reason, string B
     string TimeBasis="WALL_SECONDS", double? EstimatedWallSecondsMax=null, bool BatteryTelemetryFresh=false);
 
 public sealed record MissionEnergyForecast(long MissionId,string State,TaskEnergyEstimate Estimate,
-    TaskEnergyEstimate OriginalEstimate,bool WaitingForOperator,bool Held,double? RemainingSecondsMax,DateTime? EstimatedFinishUtc);
+    TaskEnergyEstimate OriginalEstimate,bool WaitingForOperator,bool Held,double? RemainingSecondsMax,DateTime? EstimatedFinishUtc,
+    string? AssignmentReason = null, decimal? DispatchScore = null, BatteryObservation? Actual = null);
+
+public sealed record BatteryObservation(double StartPercent, decimal EndPercent, double ObservedDropPercent,
+    DateTime StartObservedAt, DateTime EndObservedAt);
 
 public sealed class EnergyPlanningService(SmartFleetDbContext db, IConfiguration config, QrDemoRouteService? routes = null)
 {
@@ -163,7 +167,20 @@ public sealed class EnergyPlanningService(SmartFleetDbContext db, IConfiguration
         var wall=estimate.EstimatedWallSecondsMax;
         DateTime? eta=!held && !waiting && !finished && robot.ConnectionStatus=="ONLINE" && RobotPresencePolicy.IsFresh(robot,DateTime.UtcNow,config) && estimate.Calibrated && wall is >=0 and <=604800
             ? DateTime.UtcNow.AddSeconds(wall.Value) : null;
-        return new(missionId,mission.MissionStatus,estimate,original,waiting,held,seconds,eta);
+        BatteryObservation? actual = null;
+        if (finished && mission.EndExecutionTime is { } end && original.BatteryTelemetryFresh &&
+            original.BatteryPercent is { } startBattery && original.BatteryObservedAt is { } startAt)
+        {
+            var earliest = end.AddSeconds(-Math.Clamp(config.GetValue("Battery:StaleAfterSeconds", 45), 10, 3600));
+            var sample = await db.RobotTelemetryLogs.AsNoTracking().Where(t => t.RobotId == robot.RobotId &&
+                t.RecordedAt > startAt && t.RecordedAt >= mission.StartExecutionTime && t.RecordedAt >= earliest &&
+                t.RecordedAt <= end && t.BatteryPercentage >= 0 && t.BatteryPercentage <= 100)
+                .OrderByDescending(t => t.RecordedAt).Select(t => new { t.BatteryPercentage, t.RecordedAt }).FirstOrDefaultAsync(ct);
+            if (sample?.BatteryPercentage is { } endBattery && (double)endBattery <= startBattery)
+                actual = new(startBattery, endBattery, startBattery - (double)endBattery, startAt, sample.RecordedAt);
+        }
+        return new(missionId,mission.MissionStatus,estimate,original,waiting,held,seconds,eta,
+            mission.Assignment.AssignmentReason, mission.Assignment.DispatchScore, actual);
     }
 
     public async Task Freeze(long missionId, Robot robot, TaskEnergyEstimate? estimate, CancellationToken ct)

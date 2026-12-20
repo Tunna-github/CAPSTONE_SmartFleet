@@ -106,6 +106,8 @@ public sealed class NavigationDirective
     public decimal MaxLinearSpeed { get; init; }
     public bool IntersectionGranted { get; init; }
     public int? IntersectionArUcoId { get; init; }
+    public int? FromArUcoId { get; init; }
+    public int? ToArUcoId { get; init; }
     public string Reason { get; init; } = "";
     public string Epoch { get; init; } = "";
     public long Sequence { get; init; }
@@ -166,6 +168,7 @@ public sealed class NavigationStoredState
     // Last camera checkpoint and any claimed corridor remain occupied across disconnects.
     public Dictionary<string, StoredRobotOccupancy> RobotOccupancies { get; set; } = [];
     public HashSet<string> RobotsRemovedFromTrack { get; set; } = [];
+    public Dictionary<string, int> PendingPlacements { get; set; } = [];
 }
 
 public sealed record StoredRobotOccupancy(int CurrentArUcoId, int? NextArUcoId = null);

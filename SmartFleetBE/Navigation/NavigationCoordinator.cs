@@ -97,6 +97,7 @@ public sealed class NavigationCoordinator
         _stored.IntersectionLocks ??= [];
         _stored.RobotOccupancies = new(_stored.RobotOccupancies ?? [], StringComparer.OrdinalIgnoreCase);
         _stored.RobotsRemovedFromTrack = new(_stored.RobotsRemovedFromTrack ?? [], StringComparer.OrdinalIgnoreCase);
+        _stored.PendingPlacements = new(_stored.PendingPlacements ?? [], StringComparer.OrdinalIgnoreCase);
         var validation = ValidateMap(_stored.Map);
         if (validation != null)
             throw new InvalidDataException("Invalid saved navigation map: " + validation);
@@ -155,7 +156,9 @@ public sealed class NavigationCoordinator
             if (FindQrCell(_stored.Map!, arucoId) == null) return;
             // A robot Maintenance took off the route stays off it, whatever it reports,
             // until Maintenance places it back through PlaceRobotOnTrack.
-            if (_stored.RobotsRemovedFromTrack.Contains(robotCode)) return;
+            if (_stored.RobotsRemovedFromTrack.Contains(robotCode) ||
+                _stored.PendingPlacements.TryGetValue(robotCode, out var placed) && (restoredFromCache || placed != arucoId))
+                return;
             // A replay at the departure QR cannot release a corridor already claimed.
             if (_stored.RobotOccupancies.TryGetValue(robotCode, out var old) && old.CurrentArUcoId == arucoId) return;
             _stored.RobotOccupancies[robotCode] = new(arucoId);
@@ -169,6 +172,16 @@ public sealed class NavigationCoordinator
             .Where(p => !string.Equals(p.Key, robotCode, StringComparison.OrdinalIgnoreCase))
             .SelectMany(p => p.Value.NextArUcoId is int next
                 ? new[] { p.Value.CurrentArUcoId, next } : new[] { p.Value.CurrentArUcoId }).ToHashSet();
+    }
+
+    public bool IsUnreservedCheckpoint(string code, int checkpoint, int revision)
+    {
+        lock (_gate)
+            return _stored.Map!.Revision == revision && FindQrCell(_stored.Map, checkpoint) is { IsIntersection: false } &&
+                !_stored.RobotsRemovedFromTrack.Contains(code) &&
+                _stored.RobotOccupancies.TryGetValue(code, out var position) &&
+                position.CurrentArUcoId == checkpoint && position.NextArUcoId == null &&
+                !_intersections.Values.Any(t => t.HeldRobotCode == code || t.Waiting.ContainsKey(code));
     }
 
     public IReadOnlyDictionary<string, IReadOnlySet<int>> GetCheckpointOccupants()
@@ -198,9 +211,6 @@ public sealed class NavigationCoordinator
     }
 
     public sealed record PlacementOption(int ArucoId, bool Available, string? Reason);
-    // QR where Maintenance put the robot back; its first camera report must match it.
-    private readonly Dictionary<string, int> _placements = new(StringComparer.OrdinalIgnoreCase);
-
     public bool IsRemovedFromTrack(string code)
     {
         lock (_gate) return _stored.RobotsRemovedFromTrack.Contains(code);
@@ -217,7 +227,7 @@ public sealed class NavigationCoordinator
                 taken.TryAdd(occupancy.CurrentArUcoId, $"Occupied by {other}");
                 if (occupancy.NextArUcoId is int next) taken.TryAdd(next, $"Reserved by {other}");
             }
-            foreach (var (other, qr) in _placements)
+            foreach (var (other, qr) in _stored.PendingPlacements)
                 if (!string.Equals(other, code, StringComparison.OrdinalIgnoreCase))
                     taken.TryAdd(qr, $"Placement pending for {other}");
             return _stored.Map!.Cells.SelectMany(row => row)
@@ -244,19 +254,38 @@ public sealed class NavigationCoordinator
             if (!option.Available) throw new InvalidOperationException($"QR{arucoId} cannot be used: {option.Reason}.");
             _stored.RobotsRemovedFromTrack.Remove(code);
             _stored.RobotOccupancies[code] = new(arucoId);
-            _placements[code] = arucoId;
-            SaveLocked();
+            _stored.PendingPlacements[code] = arucoId;
+            try { SaveLocked(); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _stored.RobotOccupancies.Remove(code);
+                _stored.PendingPlacements.Remove(code);
+                _stored.RobotsRemovedFromTrack.Add(code);
+                throw;
+            }
         }
     }
 
     public int? PendingPlacement(string code)
     {
-        lock (_gate) return _placements.TryGetValue(code, out var qr) ? qr : null;
+        lock (_gate) return _stored.PendingPlacements.TryGetValue(code, out var qr) ? qr : null;
     }
 
-    public void ConfirmPlacement(string code)
+    public void ConfirmPlacement(string code, int arucoId)
     {
-        lock (_gate) _placements.Remove(code);
+        lock (_gate)
+        {
+            if (_stored.PendingPlacements.TryGetValue(code, out var placed) && placed == arucoId)
+            {
+                _stored.PendingPlacements.Remove(code);
+                try { SaveLocked(); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    _stored.PendingPlacements[code] = placed;
+                    throw;
+                }
+            }
+        }
     }
 
     // Maintenance confirmed the stopped robot was physically moved off the route
@@ -291,7 +320,7 @@ public sealed class NavigationCoordinator
             // The robot returns to the map only after a fresh camera checkpoint.
             _stored.RobotOccupancies.Remove(code);
             _stored.RobotsRemovedFromTrack.Add(code);
-            _placements.Remove(code);
+            _stored.PendingPlacements.Remove(code);
             SaveLocked();
         }
     }
@@ -313,6 +342,7 @@ public sealed class NavigationCoordinator
                 if(traffic.Waiting.Count==0) traffic.QueueOpenedAtUtc=DateTime.MinValue;
             }
             _robots.Remove(code); _sequence.Remove(code); _stored.RobotOccupancies.Remove(code);
+            _stored.PendingPlacements.Remove(code);
             SaveLocked();
         }
     }
@@ -363,6 +393,8 @@ public sealed class NavigationCoordinator
         lock (_gate)
         {
             PruneStaleApproachesLocked(DateTime.UtcNow);
+            if (_stored.PendingPlacements.Count > 0)
+                return NavigationOperation.Fail("Confirm pending robot placements before changing the map.", true);
             if (HasTraffic())
                 return NavigationOperation.Fail(
                     "Cannot change the map while intersections have active/waiting robots " +
@@ -383,6 +415,8 @@ public sealed class NavigationCoordinator
         lock (_gate)
         {
             PruneStaleApproachesLocked(DateTime.UtcNow);
+            if (_stored.PendingPlacements.Count > 0)
+                return NavigationOperation.Fail("Confirm pending robot placements before editing intersections.", true);
             if (HasTraffic())
                 return NavigationOperation.Fail(
                     "Cannot edit intersections while traffic is active or safety-locked.", true);
@@ -870,6 +904,7 @@ public sealed class NavigationCoordinator
     }
 
     private bool RecoveryBlocksRobot(string code) => _stored.RobotsRemovedFromTrack.Contains(code) ||
+        _stored.PendingPlacements.ContainsKey(code) ||
         _intersections.Values.Any(t => string.Equals(t.Recovery?.RobotCode, code, StringComparison.OrdinalIgnoreCase));
 
     public bool IsRobotRecoveryHeld(string code)
@@ -913,6 +948,8 @@ public sealed class NavigationCoordinator
             MaxLinearSpeed = speed,
             IntersectionGranted = grant,
             IntersectionArUcoId = robot.IntersectionId,
+            FromArUcoId = robot.Motion?.FromArUcoId,
+            ToArUcoId = robot.Motion?.ToArUcoId,
             Reason = reason,
             Epoch = _epoch,
             Sequence = n,

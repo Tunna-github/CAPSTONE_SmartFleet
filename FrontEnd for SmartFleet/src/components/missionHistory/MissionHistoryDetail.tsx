@@ -1,6 +1,7 @@
 import type { Catalog } from "../../api/modules/catalog";
 import type { Task } from "../../data/mockData";
 import MissionVerificationPanel, { type VerificationMission } from "../MissionVerificationPanel";
+import MissionEnergyPanel from "../MissionEnergyPanel";
 
 type Waypoint = { arucoId: number; row: number; col: number; stage: string };
 type StatusEvent = { newStatus: string; previousStatus?: string | null; source: string; changedBy?: number; reason?: string; changedAt: string };
@@ -15,6 +16,11 @@ export interface HistoryMission extends VerificationMission {
     nextWaypointIndex: number;
     lastReachedArUcoId: number | null;
     waypoints: Waypoint[];
+    dispatchScore?: number | null;
+    assignmentReason?: string | null;
+    dispatchCandidates?: { robotCode: string; eligible: boolean; selected: boolean; score: number | null;
+        distanceScore: number | null; batteryScore: number | null; timeScore: number | null; reason: string }[];
+    routeVersion?: number;
     statusHistory?: StatusEvent[];
 }
 
@@ -89,9 +95,24 @@ export default function MissionHistoryDetail({ mission: m, task, catalog, canVer
             <div className="mh-section-heading"><h3>Mission overview</h3><MissionStatus status={m.missionStatus} active={m.assignmentStatus === "ACTIVE"}/></div>
             {recordedReason && <p className="mh-reason" data-tone={terminalFailure ? "danger" : "muted"}>{recordedReason}</p>}
             <dl className="mh-overview">{overview.map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{value}</dd></div>)}</dl>
+            {m.assignmentReason && <p>{m.dispatchScore != null && <strong>Dispatch score {m.dispatchScore.toFixed(3)} · </strong>}
+                {m.assignmentReason}</p>}
+            {!!m.dispatchCandidates?.length && <details>
+                <summary>Robot selection details</summary>
+                <ul>{m.dispatchCandidates.map(candidate => <li key={candidate.robotCode}>
+                    <strong>{candidate.robotCode}</strong> · {candidate.selected ? "Selected" : candidate.eligible ? "Eligible" : "Excluded"}
+                    {candidate.score != null && ` · Score ${candidate.score.toFixed(3)}`}
+                    {candidate.distanceScore != null && ` · Distance ${candidate.distanceScore.toFixed(3)}`}
+                    {candidate.batteryScore != null && ` · Battery ${candidate.batteryScore.toFixed(3)}`}
+                    {candidate.timeScore != null && ` · ETA ${candidate.timeScore.toFixed(3)}`}
+                    <p>{candidate.reason}</p>
+                </li>)}</ul>
+            </details>}
+            <MissionEnergyPanel key={m.missionId} missionId={m.missionId} history />
         </section>
         <section className="mh-card" aria-label="Recorded route">
             <div className="mh-section-heading"><h3>Recorded route</h3><span className="mh-muted">Map revision {m.mapRevision ?? "—"} · {Math.min(next ?? 0, waypoints.length)}/{waypoints.length} reached</span></div>
+            {!!m.routeVersion && <p className="mh-muted">Route replacements {m.routeVersion}</p>}
             {waypoints.length ? <ol className="mh-waypoints">{waypoints.map((w, i) => <li key={i} data-progress={i < next ? "reached" : i === next && m.assignmentStatus === "ACTIVE" ? "next" : "pending"}
                 data-leg={m.pickupWaypointIndex == null ? undefined : i <= m.pickupWaypointIndex ? "pickup" : "delivery"}>
                 <span className="mh-waypoint-number">{i + 1}</span><strong>{qr(w.arucoId)}</strong>

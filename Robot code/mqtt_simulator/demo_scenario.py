@@ -307,7 +307,20 @@ class Scenario:
             self.wait(lambda: (self.latest(task) or {}).get("assignmentStatus") != "ACTIVE", "manual recovery", 600)
         else:
             self.recover(code, task, mission)
-        # Maintenance pushes the stopped robot off the route; it re-localizes on that marker.
+        self.wait(lambda: robot.mission is None, f"{code} recovery stop acknowledgement", 60)
+        robot_id = self.robot_row(code)["robotId"]
+        recovery_path = f"robots/{robot_id}/recovery"
+        recovery = self.call(recovery_path, role="maintenance")
+        if recovery["removedFromRoute"]:
+            if a.manual_recovery:
+                log("WF5", f"Maintenance cần ghi nhận đặt {code} trở lại tại QR{a.park}")
+                self.wait(lambda: self.call(recovery_path, role="maintenance")["pendingPlacementArUcoId"] == a.park,
+                          f"{code} approved placement", 600)
+            else:
+                self.call(f"robots/{robot_id}/placement", dict(
+                    mapRevision=recovery["mapRevision"], arucoId=a.park,
+                    reason="Demo: placed the stopped robot at its verified parking checkpoint.",
+                    robotPlacedOnRoute=True), role="maintenance")
         robot.relocalize(a.park, next(h for h, deg in HEADINGS.items() if deg == robot.heading))
         log("WF5", f"Maintenance đưa {code} ra khỏi tuyến, đỗ tại QR{a.park}")
         log("WF5", f"Task {task} quay lại hàng đợi; AUTO dispatch chờ khoảng giữ ~30 s rồi chọn robot thay thế")

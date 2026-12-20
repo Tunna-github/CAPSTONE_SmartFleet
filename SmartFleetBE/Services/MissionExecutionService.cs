@@ -11,9 +11,10 @@ namespace SmartFleetBE.Services;
 public sealed record VerificationRequest(string RequestId, string Stage, string Type,
     string? ScannedQr, string? ScannedPackageCode, bool PhysicalTransferConfirmed, string? Note);
 public sealed record VerificationResult(bool Accepted, string Result, bool Duplicate = false);
-public sealed record ProgressDecision(bool Accepted, string Reason, string Action = "STOP", bool NotifyWorkspace = false, bool CheckpointAdvanced = false);
+public sealed record ProgressDecision(bool Accepted, string Reason, string Action = "STOP", bool NotifyWorkspace = false,
+    bool CheckpointAdvanced = false, JsonElement? Route = null);
 
-public sealed class MissionExecutionService(SmartFleetDbContext db, QrDemoRouteService routes,
+public sealed partial class MissionExecutionService(SmartFleetDbContext db, QrDemoRouteService routes,
     IConfiguration config)
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { PropertyNameCaseInsensitive = true };
@@ -116,6 +117,10 @@ public sealed class MissionExecutionService(SmartFleetDbContext db, QrDemoRouteS
             await db.MissionStatusHistories.AsNoTracking().Where(h => h.MissionId == id).OrderBy(h => h.ChangedAt).ThenBy(h => h.MissionStatusHistoryId).ToListAsync(ct);
         var held = readHeldTasks?.Contains(e.Mission.Assignment.TaskId) ?? await IsHeld(e.Mission.Assignment.TaskId, ct);
         var packageRequired = !string.IsNullOrWhiteSpace(e.PackageCode);
+        string[] candidateEvidence = e.Mission.Assignment.AssignmentType != "AUTO" || readExecutions != null ? [] :
+            await db.SystemAuditLogs.AsNoTracking().Where(log => log.EntityType == "Mission" && log.EntityId == id.ToString() &&
+                log.ActionName == AutoDispatchService.DispatchEvidence.AuditAction)
+                .Select(log => log.Description).ToArrayAsync(ct);
         return new { route.TaskId, route.MissionId, e.Mission.AssignmentId, route.MapRevision, route.RobotCode,
             WarehouseId = warehouseId, PickupStationId = pickupStationId, DeliveryStationId = deliveryStationId,
             CanVerifyPickup = userId.HasValue && readPermissions!.Any(a => a.StationId == pickupStationId && a.CanPickup &&
@@ -125,6 +130,11 @@ public sealed class MissionExecutionService(SmartFleetDbContext db, QrDemoRouteS
             route.StartArUcoId, route.PickupArUcoId, route.DeliveryArUcoId, route.PickupWaypointIndex,
             route.NextWaypointIndex, route.LastReachedArUcoId, route.PickupReached, route.DeliveryReached, route.Waypoints,
             e.Mission.MissionStatus, e.Mission.FailureReason, e.Mission.Assignment.AssignmentStatus,
+            e.Mission.Assignment.DispatchScore, e.Mission.Assignment.AssignmentReason,
+            DispatchCandidates = candidateEvidence.Select(value => JsonSerializer.Deserialize<AutoDispatchService.DispatchEvidence>(value, Json))
+                .OrderByDescending(item => item?.Selected).ThenByDescending(item => item?.Eligible)
+                .ThenByDescending(item => item?.Score).ToArray(),
+            RouteVersion = RouteVersion(e.RoutePayloadJson),
             PickupVerified = verifications.Any(v => v.VerificationStage == "PICKUP" && v.IsVerified),
             DeliveryVerified = verifications.Any(v => v.VerificationStage == "DELIVERY" && v.IsVerified),
             // Only legacy tasks without a package code use frozen station labels.
@@ -307,6 +317,10 @@ public sealed class MissionExecutionService(SmartFleetDbContext db, QrDemoRouteS
         if (report.WaypointIndex < 0 || report.WaypointIndex >= view.Waypoints.Count ||
             view.Waypoints[report.WaypointIndex].ArucoId != report.ArucoId || report.WaypointIndex > e.NextWaypointIndex)
             return new(false, "Unknown, out-of-order or off-route waypoint.");
+        if (report.Event == "ROUTE_REVIEW")
+            return await ReviewRouteAsync(code, report, e, view, tx, ct);
+        if (ReroutingEnabled(code, a.Robot.RobotType) && report.RouteVersion != RouteVersion(e.RoutePayloadJson))
+            return new(false, "Route version mismatch; stop at the last confirmed waypoint.");
         var now = DateTime.UtcNow;
         var notifyWorkspace = false;
         var checkpointAdvanced = false;

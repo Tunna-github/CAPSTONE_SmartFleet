@@ -237,6 +237,7 @@ public sealed class AutoDispatchService(
                 Robot? robot = null;
                 TaskEnergyEstimate? energyEstimate = null;
                 QrDemoRouteService.MissionView? scoredRoute = null;
+                IReadOnlyList<DispatchEvidence> selectionEvidence = [];
                 var assignmentReason = "";
                 decimal? dispatchScore = null, candidateDistance = null;
                 var enabled = bool.TryParse(configuration["AutoDispatch:WeightedSelection:Enabled"], out var weighted) && weighted;
@@ -253,6 +254,7 @@ public sealed class AutoDispatchService(
                         dispatchScore = (decimal?)choice.Score;
                         candidateDistance = (decimal?)choice.PickupMeters;
                         assignmentReason = choice.Reason;
+                        selectionEvidence = choice.Evidence;
                     }
                 }
                 else
@@ -466,6 +468,13 @@ public sealed class AutoDispatchService(
                 }
                 try { await energy.Freeze(mission.MissionId,robot,energyEstimate,cancellationToken); }
                 catch(InvalidOperationException ex) { logger.LogWarning("Task energy changed before dispatch: {Reason}",ex.Message);return false; }
+                foreach (var evidence in selectionEvidence)
+                    db.SystemAuditLogs.Add(new()
+                    {
+                        ActionCategory = "DISPATCH", ActionName = DispatchEvidence.AuditAction,
+                        EntityType = "Mission", EntityId = mission.MissionId.ToString(), CreatedAt = now,
+                        Description = JsonSerializer.Serialize(evidence, EnergyPlanningService.Json)
+                    });
                 db.RobotCommandOutbox.Add(
                     new RobotCommandOutbox
                     {
@@ -532,8 +541,15 @@ public sealed class AutoDispatchService(
         return false;
     }
 
+    internal sealed record DispatchEvidence(string RobotCode, bool Eligible, bool Selected, string Reason,
+        double? Score = null, double? DistanceScore = null, double? BatteryScore = null, double? TimeScore = null)
+    {
+        public const string AuditAction = "AUTO_CANDIDATE_EVALUATED";
+    }
+
     private sealed record Selection(Robot Robot, TaskEnergyEstimate? Estimate,
-        QrDemoRouteService.MissionView? Route, double? Score, double? PickupMeters, string Reason);
+        QrDemoRouteService.MissionView? Route, double? Score, double? PickupMeters, string Reason,
+        IReadOnlyList<DispatchEvidence> Evidence);
 
     private async Task<Selection?> SelectWeighted(TransportTask task, IReadOnlyList<Robot> robots, SmartFleetDbContext db,
         QrDemoRouteService? routes, IReadOnlyDictionary<int, string> reservations, EnergyPlanningService energy,
@@ -545,6 +561,7 @@ public sealed class AutoDispatchService(
             .ToDictionaryAsync(s => s.RobotId, ct);
         var snapshot = new Dictionary<int, (Robot Robot, TaskEnergyEstimate? Energy, QrDemoRouteService.MissionView? Route)>();
         var candidates = new List<RobotSelectionScoring.Candidate>();
+        var evidence = new List<DispatchEvidence>();
         var revision = routes?.CurrentMapRevision;
         var scale = configuration.GetValue("DemoRoute:MetersPerGridCell", 0.35);
         var now = DateTime.UtcNow;
@@ -554,15 +571,19 @@ public sealed class AutoDispatchService(
             QrDemoRouteService.MissionView? preview = null;
             if (configuration.GetValue<bool>("DemoRoute:Enabled"))
             {
-                if (routes == null || DispatchStationAvailability.BlockReason(routes, task, robot.RobotCode, reservations) != null)
+                var blocked = routes == null ? "Route planning is unavailable." :
+                    DispatchStationAvailability.BlockReason(routes, task, robot.RobotCode, reservations);
+                if (blocked != null)
                 {
                     logger.LogDebug("AUTO task {TaskId} excludes {RobotCode}: station or route unavailable.", task.TaskId, robot.RobotCode);
+                    evidence.Add(new(robot.RobotCode, false, false, LimitReason(blocked)));
                     continue;
                 }
-                try { preview = routes.PreviewTask(task.TaskId, robot.RobotCode, task.WarehouseId); }
+                try { preview = routes!.PreviewTask(task.TaskId, robot.RobotCode, task.WarehouseId); }
                 catch (InvalidOperationException ex)
                 {
                     logger.LogDebug("AUTO task {TaskId} excludes {RobotCode}: {Reason}", task.TaskId, robot.RobotCode, ex.Message);
+                    evidence.Add(new(robot.RobotCode, false, false, LimitReason(ex.Message)));
                     continue;
                 }
                 if (preview.MapRevision != revision) return null;
@@ -573,6 +594,8 @@ public sealed class AutoDispatchService(
             {
                 await energy.Alert(task, robot, estimate, ct);
                 logger.LogDebug("AUTO task {TaskId} excludes {RobotCode}: {EnergyDecision}", task.TaskId, robot.RobotCode, estimate?.Decision);
+                evidence.Add(new(robot.RobotCode, false, false,
+                    LimitReason(estimate?.Reason ?? "Energy estimate did not meet dispatch requirements.")));
                 continue;
             }
             var freshBattery = EnergyPlanningService.BatteryFresh(robot, state, now, staleSeconds);
@@ -602,6 +625,11 @@ public sealed class AutoDispatchService(
                 task.TaskId, entry.Candidate.RobotId, ranking.Mode, entry.Score, entry.DistanceScore, entry.BatteryScore, entry.TimeScore);
         if (ranked.FirstOrDefault() is not { } selected) return null;
         var winner = snapshot[selected.Candidate.RobotId];
+        evidence.AddRange(ranked.Select(entry => new DispatchEvidence(snapshot[entry.Candidate.RobotId].Robot.RobotCode,
+            true, entry.Candidate.RobotId == selected.Candidate.RobotId,
+            entry.Candidate.RobotId == selected.Candidate.RobotId ? "First in the backend ranking." :
+                "Ranked below the selected robot after applying the configured tie-breakers.",
+            entry.Score, entry.DistanceScore, entry.BatteryScore, entry.TimeScore)));
         var metrics = ranking.Mode switch
         {
             RobotSelectionScoring.Full => FormattableString.Invariant(
@@ -612,7 +640,9 @@ public sealed class AutoDispatchService(
         };
         return new(winner.Robot, winner.Energy, winner.Route, selected.Score,
             selected.Score.HasValue ? selected.Candidate.PickupMeters : null,
-            $"AUTO {ranking.Mode} selected {winner.Robot.RobotCode}. {ranking.Reason} {metrics}");
+            $"AUTO {ranking.Mode} selected {winner.Robot.RobotCode}. {ranking.Reason} {metrics}", evidence);
+
+        static string LimitReason(string reason) => reason.Length <= 120 ? reason : reason[..117] + "...";
     }
 
     private static bool MatchesPreview(string payload, QrDemoRouteService.MissionView preview)

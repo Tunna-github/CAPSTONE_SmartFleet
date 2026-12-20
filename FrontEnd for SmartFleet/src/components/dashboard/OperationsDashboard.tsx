@@ -9,6 +9,7 @@ import { useData } from "../../context/DataContext";
 import { useWarehouseMap } from "../../context/WarehouseMapContext";
 import useMissionWorkspace, { type TrackingMission } from "../../hooks/useMissionWorkspace";
 import LiveFleetMap from "../LiveFleetMap";
+import MissionEnergyPanel from "../MissionEnergyPanel";
 import { needsTransfer } from "../MissionOperationsPanel";
 import type { DashboardLocation } from "./DashboardMap";
 import "./dashboard.css";
@@ -184,6 +185,8 @@ export default function OperationsDashboard({ admin }: { admin: boolean }) {
                             <p className="ops-muted">Last {qr(m.lastReachedArUcoId)} · Next {qr(next?.arucoId)} · Battery {fleetFresh ? battery(robot?.batteryPercent) : "—"}{task?.dispatchMode && ` · ${task.dispatchMode}`}</p>
                             {reason && <p className="ops-warning">{reason}</p>}
                             {m.packageRequired && <p className="ops-muted">Package {task?.packageCode || "verification required"}</p>}
+                            {m.missionId === (active.find(item => item.robotCode === selected) ?? active[0])?.missionId &&
+                                <MissionEnergyPanel key={m.missionId} missionId={m.missionId} />}
                         </li>;
                     })}</ul>
                 </Panel>

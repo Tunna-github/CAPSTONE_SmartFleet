@@ -121,6 +121,58 @@ public sealed class MissionVerificationTests
     private static VerificationRequest Request(string stage="PICKUP", string? id=null) => new(id??Guid.NewGuid().ToString(),stage,"QRCODE",
         null,"BOX-1",true,null);
 
+    [Fact]
+    public async Task RouteReviewReplacesTheUntraveledLegAndReplaysTheCommittedVersion()
+    {
+        using var f = new Fixture();
+        var map = f.Nav.GetMap();
+        map.Cells = Enumerable.Range(0, 18).Select(_ => Enumerable.Range(0, 28)
+            .Select(_ => new WarehouseMapCell { Type = "floor" }).ToList()).ToList();
+        foreach (var (id, row, column) in new[] { (0, 5, 10), (3, 5, 11), (1, 5, 12), (2, 5, 13), (4, 6, 10), (5, 6, 12) })
+            map.Cells[row][column] = new() { Type = "qr", ArucoId = id, Label = $"QR{id}", MarkerYawDeg = 0, MarkerSizeM = .04 };
+        map.Links = [["QR0", "QR3"], ["QR3", "QR1"], ["QR1", "QR2"], ["QR0", "QR4"], ["QR4", "QR5"], ["QR5", "QR1"]];
+        Assert.True(f.Nav.ReplaceMap(map).Success);
+        f.Nav.RemoveStoppedSimulationOccupancy("R01");
+        var robot = f.Db.Robots.Single();
+        robot.RobotCode = "FAST001";
+        robot.RobotType = "SIMULATION";
+        f.Config["DynamicRerouting:Enabled"] = "true";
+        f.Db.MissionExecutions.RemoveRange(f.Db.MissionExecutions);
+        f.Db.MissionWaypoints.RemoveRange(f.Db.MissionWaypoints);
+        await f.Db.SaveChangesAsync();
+        Assert.True(f.Routes.ReceiveProgress(robot.RobotCode, new()
+        {
+            Event = "READY", ArucoId = 0, MapRevision = f.Nav.GetMap().Revision, HeadingDeg = 0,
+            LocalizationSource = "ARUCO_IMU", ReprojectionErrorPx = .1, StableFrames = 5
+        }).Accepted);
+        await MissionExecutionService.PrepareAsync(f.Db, f.Routes, f.Db.TaskAssignments.Single(), default);
+        await f.Db.SaveChangesAsync();
+
+        var service = f.Service();
+        Assert.True((await service.ProgressAsync(robot.RobotCode, f.Report(0), default)).Accepted);
+        f.Nav.RecordCameraCheckpoint("FAST002", 3);
+        var request = f.Report(0, kind: "ROUTE_REVIEW");
+        Assert.Equal("WAIT_ROUTE", (await service.ProgressAsync(robot.RobotCode, request, default)).Action);
+        f.Db.Missions.Single().LastProgressAt = DateTime.UtcNow.AddSeconds(-3);
+        await f.Db.SaveChangesAsync();
+        var updated = await service.ProgressAsync(robot.RobotCode, request, default);
+        Assert.Equal("REPLACE_ROUTE", updated.Action);
+        var route = updated.Route!.Value;
+        Assert.Equal(new[] { 0, 4, 5, 1, 2 }, route.GetProperty("waypoints").EnumerateArray()
+            .Select(w => w.GetProperty("arucoId").GetInt32()).ToArray());
+        Assert.Equal(1, route.GetProperty("assignmentId").GetInt64());
+        Assert.Equal(1, f.Db.MissionExecutions.Single().NextWaypointIndex);
+        Assert.Equal("ACTIVE", f.Db.TaskAssignments.Single().AssignmentStatus);
+        Assert.Equal(1, f.Db.MissionWaypoints.Single(w => w.SequenceNumber == 4).StationId);
+        Assert.Equal("REPLACE_ROUTE", (await service.ProgressAsync(robot.RobotCode, request, default)).Action);
+        Assert.Single(f.Db.SystemAuditLogs.Where(l => l.ActionName == "MISSION_REROUTED"));
+        var stale = f.Report(1);
+        stale.ArucoId = 4;
+        Assert.False((await service.ProgressAsync(robot.RobotCode, stale, default)).Accepted);
+        stale.RouteVersion = 1;
+        Assert.True((await service.ProgressAsync(robot.RobotCode, stale, default)).Accepted);
+    }
+
     [Theory]
     [InlineData("QR6","WH1:QR6",6,true)]
     [InlineData("qr06","WH1:QR6",6,true)]

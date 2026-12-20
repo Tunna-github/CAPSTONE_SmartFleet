@@ -52,4 +52,19 @@ BEGIN
  VALUES('WAREHOUSE','COMMISSION_DUAL_LANE_SCENE','Warehouse','1',jsonb_build_object('oldRevision',current_revision-1,'newRevision',current_revision,'sceneId','smartfleet-dual-lane-r2025a-v2','physicalGeometryChanged',true)::text);
  INSERT INTO public.smartfleet_demo_bootstrap VALUES(6);
 END; $$;
+-- The standalone charging preset uses the same four virtual identities as
+-- Map 2. Register the extra controllers without replacing existing robots.
+INSERT INTO public."Robots" ("WarehouseID", "RobotCode", "RobotType", "Model",
+  "ControlSoftware", "MqttClientIdentifier", "MaxPayloadWeightKg")
+SELECT 1, code, 'SIMULATION', 'TurtleBot3', 'WEBOTS_ARUCO_IMU', 'smartfleet-' || code, 10
+FROM (VALUES ('R04'), ('R05')) AS extra(code)
+WHERE EXISTS (
+  SELECT 1 FROM public."MapConfigurations"
+  WHERE "WarehouseID"=1 AND "IsActive" AND "MapVersion"='simulation-dual-lane-v2'
+)
+AND NOT EXISTS (
+  SELECT 1 FROM public."Robots" r
+  WHERE upper(r."RobotCode")=extra.code OR r."MqttClientIdentifier"='smartfleet-' || extra.code
+)
+ON CONFLICT DO NOTHING;
 COMMIT;

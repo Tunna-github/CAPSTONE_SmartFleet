@@ -3,15 +3,19 @@ services:
     ports: !override
       - "127.0.0.1:18888:1883"
   backend:
+    image: smartfleet-backend:fast-8097
     environment:
       Simulation__ManifestPath: /simulation/fast-scene/warehouse.json
       RobotPresence__StaleAfterSeconds: "45"
+      DynamicRerouting__Enabled: ${FAST_REROUTING:-true}
+      FAST_SCENE_HASH: ${FAST_SCENE_HASH:?}
     volumes:
       - type: bind
         source: ${FAST_SCENE_DIR:?}
         target: /simulation/fast-scene
         read_only: true
   web:
+    image: smartfleet-web:fast-8097
     ports: !override
       - "127.0.0.1:8097:80"
 volumes:

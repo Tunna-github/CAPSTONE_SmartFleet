@@ -183,6 +183,6 @@ public sealed class RobotRecoveryService(SmartFleetDbContext db, IConfiguration 
                 // The checklist confirmed the robot stopped OFF the travel route,
                 // so its last checkpoint no longer blocks routing or stations.
                 RobotRemovedFromRouteConfirmed: request.RobotStoppedAndIsolated), maintenanceId, ct);
-        return "Task recovered and requeued. The robot was removed from the route map until it scans a fresh QR. Review the remaining return-to-service checks.";
+        return "Task recovered and requeued. Place the robot at a free checkpoint, record that placement here and wait for its camera to confirm the same QR.";
     }
 }

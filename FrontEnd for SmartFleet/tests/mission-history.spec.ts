@@ -34,6 +34,9 @@ test("Mission history filters the server snapshot and preserves route order and 
         if (request.method() === "POST" && path.startsWith("/api")) writes.push(path);
         const responses: Record<string, unknown> = {
             "/api/v1/users/me": user, "/api/v1/missions": [...finished, failure],
+            "/api/v1/energy-planning/missions/121": { enabled: true, available: true,
+                forecast: { originalEstimate: { expectedConsumptionPercent: 4.5 },
+                    actual: { startPercent: 80, endPercent: 76, observedDropPercent: 4 } } },
             "/api/v1/warehouse-catalog": { warehouses: [], zones: [], stations: [] },
             "/api/v1/transport-tasks": [{ taskId: 45, taskTrackingCode: "TASK-45", dispatchMode: "MANUAL", packageCode: "BOX-45", taskStatus: "FAILED" }],
             "/api/v1/notifications/inbox": { items: [], unreadCount: 0 },
@@ -61,6 +64,8 @@ test("Mission history filters the server snapshot and preserves route order and 
     await expect(route.nth(2)).toContainText("Last confirmed");
     await expect(route.nth(3)).toContainText("Pending");
     await expect(details.getByRole("region", { name: "Mission overview" })).toContainText("Lost the delivery checkpoint");
+    await expect(details.getByLabel("Planned and observed mission energy")).toContainText("Planned consumption 4.5 pp");
+    await expect(details.getByLabel("Planned and observed mission energy")).toContainText("Observed battery drop 4.0 pp");
     await expect(details.getByRole("region", { name: "Execution timeline" }).getByRole("listitem").first()).toContainText("Navigating to pickup");
     await expect(details.getByRole("region", { name: "Verification and audit" })).toContainText("Barcode damaged");
     await expect(details.getByRole("region", { name: "Verification and audit" })).toContainText("Qr or package mismatch");

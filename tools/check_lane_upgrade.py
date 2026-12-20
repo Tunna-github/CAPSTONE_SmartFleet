@@ -60,8 +60,15 @@ for case in ['valid_idempotent','active','failed_hold','berth','custom_corridor'
         sql(db,migration,success=case=='valid_idempotent')
         after=snapshot(db)
         if case=='valid_idempotent':
-            for table in ['Robots','TransportTasks','TaskAssignments','Missions','MissionExecutions','VerificationAttempts','DeliveryVerifications','RobotQrScanEvents','StationBerths']:
+            for table in ['TransportTasks','TaskAssignments','Missions','MissionExecutions','VerificationAttempts','DeliveryVerifications','RobotQrScanEvents','StationBerths']:
                 assert before[table]==after[table],table
+            before_robots = {row['RobotID']: row for row in json.loads(before['Robots'])}
+            after_robots = {row['RobotID']: row for row in json.loads(after['Robots'])}
+            assert all(after_robots[key] == value for key, value in before_robots.items()), 'Existing robots changed'
+            extra = [row for key, row in after_robots.items() if key not in before_robots]
+            present = {row['RobotCode'].upper() for row in before_robots.values()}
+            assert {row['RobotCode'] for row in extra} == {'R04', 'R05'} - present
+            assert all(row['RobotType'] == 'SIMULATION' and row['WarehouseID'] == 1 for row in extra)
             assert sql(db,'SELECT count(*) FROM "Stations" WHERE "StationType"=\'CHARGING\';')=='4'
             assert sql(db,'SELECT "MapMetadataJson"::jsonb->\'navigationMap\'->>\'directedLinks\' FROM "MapConfigurations" WHERE "IsActive";')=='true'
             sql(db,migration);assert snapshot(db)==after,'Repeat upgrade must be idempotent'

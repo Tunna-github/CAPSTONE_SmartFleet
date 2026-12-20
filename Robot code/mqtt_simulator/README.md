@@ -6,7 +6,7 @@
 | `127.0.0.1:8096` | `app.py` · Map 1 với R01/R02, giao nhận thủ công và thử tình huống lỗi | PostgreSQL riêng · MQTT `18886` |
 | `127.0.0.1:8097` | `fast_window.py` · 1–100 robot và 1–500 task, giao nhận tự động | PostgreSQL riêng · MQTT `18888` |
 
-Hai demo dùng chung image backend/web nhưng có project Docker Compose, broker và volume riêng. Có thể chạy cùng cổng 8080. Hai demo tự khởi tạo dữ liệu, chạy với Python và Docker Desktop, không cần file SQL của nhóm, Aiven, Webots hay JetRacer.
+Hai demo dùng project Docker Compose, broker và volume riêng. Cổng 8097 cũng có image backend/web riêng. Có thể chạy song song với cổng 8080. Hai demo tự khởi tạo dữ liệu từ cấu hình của chúng và chạy với Python và Docker Desktop.
 
 ## Chuẩn bị trên máy mới
 
@@ -32,7 +32,7 @@ Mật khẩu mặc định của các tài khoản demo `admin`, `operator` và 
 1. Chọn R01 ở QR0 hướng Bắc. Nếu bật cả hai xe, đặt R02 ở QR4 hướng Đông. Bấm **Bật simulator** và chờ từng xe báo **READY**.
 2. Mở [web demo 8096](http://127.0.0.1:8096) bằng tài khoản `operator`. Tạo task **MANUAL** lấy ở **QR0 · Dairy Area**, giao ở **QR2 · Snacks & Sweets**, rồi giao cho R01. Ở từng trạm, xác minh bằng mã kiện của task và xác nhận lấy/giao khi robot đang chờ. Kiểm tra mission kết thúc ở trạng thái **COMPLETED**.
 3. Để kiểm tra sự cố, chọn robot và nhấn một kịch bản như **Bỏ lỡ mã kế tiếp** khi có task. **Mất MQTT 8 s** áp dụng cho toàn bộ robot trong app vì chúng dùng chung một kết nối. Giao diện ghi các lệnh, báo cáo và ACK để đối chiếu với SmartFleet.
-4. Khi backend còn assignment hoặc khóa giao lộ, hoàn tất recovery bên SmartFleet trước. Sau đó dùng **Định vị lại** để gửi READY mới. Nếu robot vẫn ở Maintenance, kiểm tra các incident và xác nhận đưa robot về Available bằng thao tác Maintenance thông thường. **Tắt simulator** chỉ thực hiện khi tài khoản Admin còn hiệu lực và không có assignment đang chạy.
+4. Hoàn tất recovery của assignment và giao lộ trên SmartFleet. Khi xe đã được thu hồi khỏi đường, Maintenance ghi nhận checkpoint đặt xe trở lại trên web. Sau khi nhận ACK dừng, dùng **Định vị lại** với đúng checkpoint đó để gửi READY mới. Nếu robot vẫn ở Maintenance, kiểm tra incident và xác nhận đưa robot về Available. **Tắt simulator** yêu cầu tài khoản Admin còn hiệu lực và fleet đã hết assignment đang chạy.
 
 ## Phạm vi demo
 
@@ -56,8 +56,23 @@ Chạy `python "Robot code/mqtt_simulator/check_demo.py"` trên stack riêng khi
 
 Giữ stack 8096 chạy để đăng nhập Admin. Trong `app.py`, bấm **Fast Simulation · 100 robot**, hoặc mở cửa sổ riêng bằng `python "Robot code/mqtt_simulator/fast_window.py"`. Dùng tài khoản `admin` của 8096. Chọn số xe và số task, ví dụ **10 xe / 20 task** cho lượt đầu, rồi bấm **Fast Simulation** để khởi động 8097. Script chuẩn bị bản đồ, registry và quyền trạm khi cần.
 
-- Bản đồ có 10 lối kệ, khu đóng gói, trục gom xe và hai hành lang chuyển hàng với bốn checkpoint vùng đệm. Hai nhánh xuất phục vụ hai cụm lối kệ. Mỗi nhiệm vụ đi từ lối kệ qua trục gom và vùng đệm đến trạm giao. Mô phỏng bố trí theo luồng kho từ khu lấy hàng tới đóng gói và xuất hàng. [Mecalux – Warehouse layouts](https://www.interlakemecalux.com/warehouse-manual/warehouse-design/warehouse-layout)
+- Kho 18×28 có 10 lối kệ, 100 vị trí chờ tại các ô lấy hàng trên nhánh bên, các ô đóng gói và giao hàng trên nhánh đối diện, bốn lối nối có vùng đệm và bốn ô sạc. Mỗi đoạn hành lang có một luồng chiếm chỗ tại một thời điểm.
 
 - Ở cửa sổ Fast Simulation, chọn **Theo dõi xe** để thấy tuyến và hướng di chuyển. Ô vàng biểu thị vùng đệm. Cổng **8097** nhận vị trí giữa các checkpoint qua kênh pose MQTT/SignalR có sẵn. Robot vẫn gửi sự kiện tới checkpoint riêng và phải nhận quyền di chuyển từ backend.
 - Mở [web demo 8097](http://127.0.0.1:8097) để xem nhiệm vụ. Script tạo task qua API và tự gửi xác nhận lấy/giao bằng tài khoản `operator` của 8097 khi robot đã tới đúng trạm và hệ thống xác nhận vị trí còn mới. Robot hoàn tất nhiệm vụ thì đỗ ở trạm giao cuối. Cửa sổ vẫn giữ kết nối cho đội xe đã đỗ. Dùng nút **Dừng** nếu cần kết thúc lượt đang chạy.
 - Web 8097 dùng ba tài khoản demo giống cổng 8096, mặc định cùng mật khẩu `12345678`. **Reset database demo** tạo volume database và backend-state trống cho riêng cổng 8097. Volume cũ được giữ, nên có thể lưu lịch sử một lượt demo. Khi hoàn tất reset, bấm **Fast Simulation** để tạo lại map và nhiệm vụ.
+- **Định tuyến lại** bật theo mặc định. Bỏ chọn trước khi bấm Fast Simulation để chạy đối chứng trên cùng bản đồ. Backend dùng phiên bản tuyến riêng và trả tuyến đã lưu qua MQTT khi xe dừng tại checkpoint. Giao lộ và hành lang vẫn cấp quyền qua cơ chế hiện có.
+
+Build riêng cho cổng 8097 trước khi chạy phiên bản mới.
+
+```powershell
+$env:PYTHONPATH = 'Robot code/mqtt_simulator'
+python -c "from fast_run import Stack; stack=Stack(); stack.compose('build','backend','web'); stack.start()"
+python "Robot code/mqtt_simulator/fast_window.py"
+```
+
+Chạy mô hình kiểm thử 10, 25, 50 và 100 robot ở các kịch bản ùn tắc và đóng đường. [Phương pháp và kết quả đo](../../docs/fleet-routing-benchmark.md)
+
+```powershell
+python "Robot code/mqtt_simulator/benchmark_routes.py"
+```

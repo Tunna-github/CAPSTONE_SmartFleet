@@ -252,7 +252,8 @@ class Window:
                 if any(c.get("heldRobotCode") == robot.code or c.get("activeRobotCode") == robot.code
                        or (c.get("recovery") or {}).get("robotCode") == robot.code for c in crossings):
                     raise ValueError("Maintenance cần hoàn tất recovery tại giao lộ trước.")
-                qr = simpledialog.askinteger("Recovery", "Checkpoint đang đứng", initialvalue=robot.position)
+                qr = simpledialog.askinteger("Recovery", "Checkpoint Maintenance đã ghi khi đặt xe trở lại",
+                                             initialvalue=robot.position)
                 if qr is None:
                     return
                 if qr not in self.markers:

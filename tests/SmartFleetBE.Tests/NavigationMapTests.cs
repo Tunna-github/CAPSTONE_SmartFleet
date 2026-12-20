@@ -171,7 +171,27 @@ public sealed class NavigationMapTests
         restarted.RecordCameraCheckpoint("R06", 4, restoredFromCache: true);
         Assert.False(restarted.GetCheckpointOccupants().ContainsKey("R06"));
         restarted.RecordCameraCheckpoint("R06", 3);
-        Assert.Contains(3, restarted.GetCheckpointOccupants()["R06"]);
+        Assert.False(restarted.GetCheckpointOccupants().ContainsKey("R06"));
+
+        restarted.PlaceRobotOnTrack("R06", 3);
+        var afterPlacementRestart = Coordinator(env);
+        Assert.Equal(3, afterPlacementRestart.PendingPlacement("R06"));
+        Assert.True(afterPlacementRestart.IsRobotRecoveryHeld("R06"));
+        Assert.False(afterPlacementRestart.ReplaceMap(afterPlacementRestart.GetMap()).Success);
+        afterPlacementRestart.RecordCameraCheckpoint("R06", 6, restoredFromCache: true);
+        afterPlacementRestart.ConfirmPlacement("R06", 6);
+        Assert.Equal(3, afterPlacementRestart.PendingPlacement("R06"));
+        Assert.Contains(3, afterPlacementRestart.GetCheckpointOccupants()["R06"]);
+        var routeService = Routes(afterPlacementRestart);
+        var readiness = new QrDemoRouteService.RouteProgressReport
+        {
+            Event = "READY", ArucoId = 6, MapRevision = afterPlacementRestart.GetMap().Revision,
+            HeadingDeg = 0, LocalizationSource = "ARUCO_IMU", ReprojectionErrorPx = .1, StableFrames = 5
+        };
+        Assert.False(routeService.ReceiveProgress("R06", readiness).Accepted);
+        readiness.ArucoId = 3;
+        Assert.True(routeService.ReceiveProgress("R06", readiness).Accepted);
+        Assert.Null(Coordinator(env).PendingPlacement("R06"));
     }
 
     [Fact]

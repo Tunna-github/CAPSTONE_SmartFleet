@@ -69,6 +69,35 @@ public sealed class EnergyPlanningTests
         Assert.Equal("UNKNOWN",EnergyPlanningService.Calculate(robot,unacked,p,Route(),DateTime.UtcNow).Decision);
     }
 
+    [Fact]
+    public async Task FinishedMissionShowsOnlyBatterySamplesRecordedDuringTheMission()
+    {
+        using var fixture = new Fixture(simulated: true);
+        var db = fixture.F.Db;
+        var service = fixture.Service;
+        var state = db.RobotEnergyStates.Single();
+        var now = DateTime.UtcNow;
+        state.BatteryObservedAt = now.AddSeconds(-20);
+        var mission = db.Missions.Single();
+        mission.StartExecutionTime = now.AddSeconds(-18);
+        mission.EndExecutionTime = now.AddSeconds(-2);
+        await db.SaveChangesAsync();
+        var robot = db.Robots.Single();
+        var original = EnergyPlanningService.Calculate(robot, state, service.Profile(robot, state,
+            fixture.F.Routes.CurrentMapRevision), Route(), now);
+        await service.Freeze(mission.MissionId, robot, original, default);
+        await db.SaveChangesAsync();
+        Assert.Null((await service.Forecast(mission.MissionId, default))!.Actual);
+        db.RobotTelemetryLogs.AddRange(
+            new RobotTelemetryLog { RobotId = robot.RobotId, RecordedAt = now.AddSeconds(-4), BatteryPercentage = 77 },
+            new RobotTelemetryLog { RobotId = robot.RobotId, RecordedAt = now, BatteryPercentage = 60 });
+        await db.SaveChangesAsync();
+        var forecast = (await service.Forecast(mission.MissionId, default))!;
+        Assert.Equal(3, forecast.Actual!.ObservedDropPercent);
+        Assert.Equal(77, forecast.Actual.EndPercent);
+        Assert.NotNull(forecast.OriginalEstimate.ExpectedConsumptionPercent);
+    }
+
     private sealed class Fixture : IDisposable
     {
         public MissionVerificationTests.Fixture F=new();
@@ -249,8 +278,12 @@ public sealed class EnergyPlanningTests
         if (fault == "ROUTE_CHANGE")
         {
             Assert.Empty(db.RobotCommandOutbox);
-            Assert.Empty(db.TaskAssignments.Where(a => a.AssignmentStatus == "ACTIVE"));
-            Assert.Equal("QUEUED", db.TransportTasks.Single().TaskStatus);
+            // EF InMemory ignores rollback. Only PostgreSQL can verify atomic dispatch here.
+            if (db.Database.IsNpgsql())
+            {
+                Assert.Empty(db.TaskAssignments.Where(a => a.AssignmentStatus == "ACTIVE"));
+                Assert.Equal("QUEUED", db.TransportTasks.Single().TaskStatus);
+            }
             return;
         }
         var selected = db.TaskAssignments.Single(a => a.AssignmentStatus == "ACTIVE");
@@ -265,6 +298,12 @@ public sealed class EnergyPlanningTests
             Assert.Contains(mode, selected.AssignmentReason);
             Assert.NotNull(selected.DispatchScore);
             Assert.NotNull(selected.CandidateDistanceMeters);
+            var scores = db.SystemAuditLogs.Where(l => l.ActionName == AutoDispatchService.DispatchEvidence.AuditAction)
+                .Select(l => l.Description).ToList()
+                .Select(json => JsonSerializer.Deserialize<AutoDispatchService.DispatchEvidence>(json, EnergyPlanningService.Json)!);
+            var winner = Assert.Single(scores, candidate => candidate.Selected);
+            Assert.Equal(db.Robots.Single(robot => robot.RobotId == selected.RobotId).RobotCode, winner.RobotCode);
+            Assert.Equal((double)selected.DispatchScore.Value, winner.Score!.Value, precision: 8);
         }
         Assert.Single(db.RobotCommandOutbox);
         Assert.Single(db.MissionEnergyEstimates);

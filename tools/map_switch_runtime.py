@@ -73,6 +73,7 @@ def clean_virtual_state(data, physical_codes=()):
     validate_navigation(nav, physical_codes)
     for key in CODES:
         nav.get('robotOccupancies', {}).pop(key, None)
+        nav.get('pendingPlacements', {}).pop(key, None)
         cleaned.get('qr-demo-state.json', {}).get('robotPositions', {}).pop(key, None)
     return cleaned
 

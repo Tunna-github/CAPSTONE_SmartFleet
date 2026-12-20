@@ -61,7 +61,7 @@ public sealed class QrDemoProgressWorker(IServiceScopeFactory scopes, IConfigura
                     result=new(false,"Line demo reports require an explicitly enabled registered PHYSICAL robot.");
                 else if (report.Event is "CHARGE_WAYPOINT" or "CHARGE_DOCK_STATUS" or "CHARGE_FAILED" or "CHARGE_STOPPED")
                     result = await scope.ServiceProvider.GetRequiredService<ChargingService>().Progress(parts[2], report, stoppingToken);
-                else if (report.Event is "WAYPOINT_REACHED" or "VERIFICATION_STATUS")
+                else if (report.Event is "WAYPOINT_REACHED" or "VERIFICATION_STATUS" or "ROUTE_REVIEW")
                     result = await scope.ServiceProvider.GetRequiredService<MissionExecutionService>().ProgressAsync(parts[2], report, stoppingToken);
                 else
                 {
@@ -69,7 +69,7 @@ public sealed class QrDemoProgressWorker(IServiceScopeFactory scopes, IConfigura
                     result = new(localization.Accepted, localization.Reason);
                 }                var ack = publisher.PublishAsync($"smartfleet/robot/{parts[2]}/qr-progress-ack", JsonSerializer.Serialize(new
                 { eventId = report.EventId, missionId = report.MissionId, accepted = result.Accepted,
-                    reason = result.Reason, action = result.Action }, Options), stoppingToken);
+                    reason = result.Reason, action = result.Action, route = result.Route }, Options), stoppingToken);
                 try
                 {
                     if (result.CheckpointAdvanced && report.MapRevision is int acceptedRevision)

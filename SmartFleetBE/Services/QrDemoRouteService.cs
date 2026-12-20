@@ -31,6 +31,7 @@ public sealed class QrDemoRouteService
 
     public sealed class RouteProgressReport
     {
+        public int RouteVersion { get; set; }
         public string Event { get; set; } = "";
         public string EventId { get; set; } = "";
         public long MissionId { get; set; }
@@ -539,7 +540,7 @@ public sealed class QrDemoRouteService
                     { _freshRobotPositions.Remove(robotCode);_localizations.Remove(robotCode);return(false,"Invalid or disabled physical line demo checkpoint report."); }
                     _store.RobotPositions[robotCode]=report.ArucoId;_freshRobotPositions.Add(robotCode);
                     _localizations[robotCode]=new(report.ArucoId,null,map.Revision,PhysicalLineDemoPolicy.Source,DateTime.UtcNow);
-                    _navigation.RecordCameraCheckpoint(robotCode,report.ArucoId);_navigation.ConfirmPlacement(robotCode);SaveLocked();
+                    _navigation.RecordCameraCheckpoint(robotCode,report.ArucoId);_navigation.ConfirmPlacement(robotCode, report.ArucoId);SaveLocked();
                     return(true,"Camera checkpoint recorded; metric position and heading are unknown.");
                 }
                 if (report.MapRevision != map.Revision || report.LocalizationSource != "ARUCO_IMU" ||
@@ -555,7 +556,7 @@ public sealed class QrDemoRouteService
                 _freshRobotPositions.Add(robotCode);
                 _localizations[robotCode] = new(report.ArucoId, heading, map.Revision, "ARUCO_IMU", DateTime.UtcNow);
                 _navigation.RecordCameraCheckpoint(robotCode, report.ArucoId);
-                _navigation.ConfirmPlacement(robotCode);
+                _navigation.ConfirmPlacement(robotCode, report.ArucoId);
                 SaveLocked();
                 return (true, "Webots QR and camera/IMU heading recorded");
             }
@@ -672,22 +673,21 @@ public sealed class QrDemoRouteService
 
     // SMARTFLEET_WEIGHTED_ASTAR_V1: snapshot-based estimated-time routing.
     // Costs: grid distance proxy + heading changes + current intersection queue.
-    // This is NOT collision avoidance, real-time rerouting, or physical ETA.
+    // Movement grants still come from the navigation coordinator.
     // All edge costs are nonnegative, so the Euclidean heuristic remains admissible.
     private List<int> FindPath(
         WarehouseMapDocument map,
         Dictionary<int, Node> nodes,
         int start,
         int goal,
-        string? initialHeading = null, string? robotCode = null, bool ignoreOccupancyForPreview = false)
+        string? initialHeading = null, string? robotCode = null, bool ignoreOccupancyForPreview = false,
+        RouteComparison? comparison = null)
     {
         var blocked = ignoreOccupancyForPreview ? new HashSet<int>() : _navigation.GetBlockedQrIds(robotCode).ToHashSet();
         foreach (var n in nodes.Values)
             if (n.Id != start && n.Id != goal && map.Cells[n.Row][n.Col].OperationalRole == "CHARGING")
                 blocked.Add(n.Id); // A charging bay is a destination, never a through-road shortcut.
-        if (blocked.Contains(start) || blocked.Contains(goal))
-            throw new InvalidOperationException("Start or destination QR is occupied by another robot.");
-        if (start == goal) return [start];
+        if (start == goal && !blocked.Contains(start)) return [start];
 
         var graph = nodes.Keys.ToDictionary(id => id, _ => new List<int>());
         foreach (var (from, to) in TraversableQrLinks(map, nodes))
@@ -754,6 +754,32 @@ public sealed class QrDemoRouteService
             return opposite ? uTurnSeconds : turnSeconds;
         }
 
+        bool IsBlocked(int id) => blocked.Contains(id) ||
+            traffic.TryGetValue(id, out var crossing) && crossing.BlockedPendingPhysicalClearance;
+        if (comparison != null)
+        {
+            comparison.ImmediateBlocked = IsBlocked(comparison.OldPath[1]);
+            var heading = initialHeading ?? "";
+            foreach (var (from, to) in comparison.OldPath.Zip(comparison.OldPath.Skip(1)))
+            {
+                var direction = DirectionBetween(nodes[from], nodes[to]);
+                var clearance = traffic.TryGetValue(to, out var crossing) && crossing.BlockedPendingPhysicalClearance;
+                comparison.OldCost += EdgeCost(heading, from, to, direction) + (clearance ? 35 : blocked.Contains(to) ? 4 : 0);
+                heading = direction;
+            }
+        }
+        if (blocked.Contains(start) || blocked.Contains(goal))
+            throw new InvalidOperationException("Start or destination QR is occupied by another robot.");
+
+        double EdgeCost(string heading, int from, int to, string direction)
+        {
+            double delay = 0;
+            if (traffic.TryGetValue(to, out var crossing))
+                delay = crossing.WaitingCount * queueSeconds + crossing.InsideCount * occupiedSeconds +
+                    plannedDemand.GetValueOrDefault(to) * plannedSeconds;
+            return Euclidean(from, to) * cellSeconds + TurnPenalty(heading, direction) + delay;
+        }
+
         // Incoming heading is part of the search state; simply storing the
         // lowest-cost node would give incorrect routes when turns are costly.
         var origin = (Node: start, Heading: initialHeading ?? "");
@@ -793,16 +819,7 @@ public sealed class QrDemoRouteService
                     continue;
 
                 string direction = DirectionBetween(nodes[state.Node], nodes[next]);
-                double delay = 0.0;
-                if (intersection != null)
-                {
-                    delay += intersection.WaitingCount * queueSeconds;
-                    delay += intersection.InsideCount * occupiedSeconds;
-                    if (plannedDemand.TryGetValue(next, out var count))
-                        delay += count * plannedSeconds;
-                }
-                double cost = entry.Cost + Euclidean(state.Node, next) * cellSeconds +
-                    TurnPenalty(state.Heading, direction) + delay;
+                double cost = entry.Cost + EdgeCost(state.Heading, state.Node, next, direction);
                 var nextState = (Node: next, Heading: direction);
                 if (best.TryGetValue(nextState, out var faster) && cost > faster.Cost + 1e-9)
                     continue;
@@ -814,9 +831,61 @@ public sealed class QrDemoRouteService
             }
         }
 
-        if (solution != null) return solution.Path.ToList();
+        if (solution != null)
+        {
+            if (comparison != null) comparison.NewCost = solution.Cost;
+            return solution.Path.ToList();
+        }
         throw new InvalidOperationException(
             $"No usable QR path from QR{start} to QR{goal}. " +
             "Check linked roads and physically blocked intersections in Warehouse Maps.");
+    }
+
+    private sealed class RouteComparison(int[] oldPath)
+    {
+        public int[] OldPath { get; } = oldPath;
+        public bool ImmediateBlocked { get; set; }
+        public double OldCost { get; set; }
+        public double NewCost { get; set; }
+    }
+
+    internal record RouteReview(bool Wait, List<QrWaypoint>? Waypoints = null, int PickupIndex = 0,
+        double OldCost = 0, double NewCost = 0);
+
+    internal RouteReview ReviewRoute(MissionView mission, int anchor, bool blockedLongEnough, bool coolingDown)
+    {
+        if (!_navigation.IsUnreservedCheckpoint(mission.RobotCode, mission.Waypoints[anchor].ArucoId, mission.MapRevision))
+            return new(false);
+        var map = _navigation.GetMap();
+        var nodes = ReadNodes(map);
+        bool beforePickup = anchor < mission.PickupWaypointIndex;
+        int end = beforePickup ? mission.PickupWaypointIndex : mission.Waypoints.Count - 1;
+        if (anchor >= end) return new(false);
+        var oldPath = mission.Waypoints.Skip(anchor).Take(end - anchor + 1).Select(w => w.ArucoId).ToArray();
+        var reference = new RouteComparison(oldPath);
+        List<int> candidate;
+        try { candidate = FindPath(map, nodes, oldPath[0], oldPath[^1], mission.Waypoints[anchor].TravelDirection,
+            mission.RobotCode, comparison: reference); }
+        catch (InvalidOperationException) { return new(reference.ImmediateBlocked); }
+        var oldCost = reference.OldCost + (reference.ImmediateBlocked && blockedLongEnough ? 8 : 0);
+        if (coolingDown || candidate.SequenceEqual(oldPath) || reference.ImmediateBlocked && !blockedLongEnough ||
+            oldCost - reference.NewCost < Math.Max(2, oldCost * 0.15))
+            return new(reference.ImmediateBlocked);
+        var waypoints = mission.Waypoints.Take(anchor + 1).ToList();
+        for (int index = 1; index < candidate.Count; index++)
+        {
+            var node = nodes[candidate[index]];
+            waypoints.Add(new QrWaypoint
+            {
+                ArucoId = node.Id, Row = node.Row, Col = node.Col,
+                IsIntersection = map.Cells[node.Row][node.Col].IsIntersection,
+                TravelDirection = DirectionBetween(nodes[candidate[index - 1]], node),
+                Stage = index == candidate.Count - 1 ? (beforePickup ? "PICKUP" : "DELIVERY") :
+                    (beforePickup ? "TO_PICKUP" : "TO_DELIVERY")
+            });
+        }
+        int pickup = beforePickup ? waypoints.Count - 1 : mission.PickupWaypointIndex;
+        if (beforePickup) waypoints.AddRange(mission.Waypoints.Skip(end + 1));
+        return new(false, waypoints, pickup, oldCost, reference.NewCost);
     }
 }

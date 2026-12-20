@@ -12,19 +12,27 @@ class FastLayoutTests(unittest.TestCase):
     def test_large_layout_fits_backend_and_all_robot_pairs_are_connected(self):
         scene, layout = warehouse_layout()
         self.assertEqual((layout["rows"], layout["columns"]), (18, 28))
-        self.assertEqual(len(scene["anchors"]), 234)
+        self.assertEqual(len(scene["anchors"]), 243)
         ids = {a["arucoId"] for a in scene["anchors"]}
         self.assertEqual(len(ids), len(scene["anchors"]))
         self.assertLess(max(ids), 250)
-        # The connected demo has one route between any two bays. An occupied
-        # wing cannot redirect a mission against traffic on the other wing.
-        self.assertEqual(len(scene["corridors"]), len(ids) - 1)
+        self.assertGreater(len(scene["corridors"]), len(ids) - 1)
+        self.assertEqual(ids, {cell["arucoId"] for row in layout["cells"] for cell in row if cell["type"] == "qr"})
+        coordinates = {p["arucoId"]: (p["row"], p["col"]) for p in scene["anchors"]}
+        for origin, destination in scene["corridors"]:
+            a, b = coordinates[origin], coordinates[destination]
+            for point, (row, column) in coordinates.items():
+                if point in (origin, destination):
+                    continue
+                self.assertFalse(a[0] == b[0] == row and min(a[1], b[1]) < column < max(a[1], b[1]))
+                self.assertFalse(a[1] == b[1] == column and min(a[0], b[0]) < row < max(a[0], b[0]))
         neighbors = {qr: [] for qr in ids}
         for first, second in scene["corridors"]:
             neighbors[first].append(second)
             neighbors[second].append(first)
         buffers = {a["arucoId"] for a in scene["anchors"] if a["operationalRole"] == "WAITING"}
-        self.assertEqual(len(buffers), 4)
+        self.assertEqual(len(buffers), 8)
+        self.assertEqual(sum(p["operationalRole"] == "CHARGING" for p in scene["anchors"]), 4)
         slots = [robot_bays(i) for i in range(MAX_ROBOTS)]
         self.assertEqual(len({qr for pair in slots for qr in pair}), 200)
         for start, end in slots:
@@ -40,6 +48,17 @@ class FastLayoutTests(unittest.TestCase):
             self.assertGreaterEqual(len(paths[end]), 7)
             self.assertTrue(buffers.intersection(paths[end]))
             self.assertTrue(set(scene["intersections"]).intersection(paths[end]))
+
+    def test_a_single_blocked_transfer_corridor_leaves_a_route(self):
+        from benchmark_routes import Warehouse
+        warehouse = Warehouse()
+        start, end = robot_bays(1)
+        _, baseline = warehouse.path(start, end, set(), set(), {})
+        bridge = next(frozenset((a, b)) for a, b in zip(baseline, baseline[1:])
+                      if a in (240, 242, 245, 247) and b == a + 1)
+        _, detour = warehouse.path(start, end, {bridge}, set(), {})
+        self.assertEqual((detour[0], detour[-1]), (start, end))
+        self.assertNotIn(bridge, {frozenset(pair) for pair in zip(detour, detour[1:])})
 
     def test_robot_and_task_bounds(self):
         stack = Mock()

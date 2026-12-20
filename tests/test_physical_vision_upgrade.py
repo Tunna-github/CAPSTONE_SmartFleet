@@ -101,7 +101,8 @@ class PerceptionTests(unittest.TestCase):
     def test_curved_grid_recovers_exact_id_when_both_opencv_passes_fail(self):
         x, y = np.meshgrid(np.arange(640, dtype=np.float32), np.arange(480, dtype=np.float32))
         curved = cv.remap(checkpoint(), x, y+22*np.maximum(0, 1-((x-320)/90)**2), cv.INTER_LINEAR)
-        self.assertIsNone(Detector().run(curved)[1])
+        ids = Detector().run(curved)[1]
+        self.assertTrue(ids is None or ids.size == 0)
         decoder = RobustMarkerDecoder(range(9), Detector(), Detector())
         self.assertEqual(decoder.scan(curved, 1, urgent=True)[1:], ([6], 'CURVE_GRID'))
 

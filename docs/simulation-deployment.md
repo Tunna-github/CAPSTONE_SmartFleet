@@ -53,10 +53,10 @@ The first start creates an empty schema plus additive migrations and seeds only 
 
 Backend navigation locks and per-robot safety latches also have named volumes. A restart during an active mission requires recovery; restarting containers is not a way to clear an occupied intersection. The simulation container runs as an unprivileged user. Software-rendering/minimum-GPU warnings can still appear on Docker Desktop; they do not prove a functional failure.
 
-To run the end-to-end check, first finish all active demo assignments; it creates two AUTO tasks and performs simulated operator transfer confirmations:
+To run the end-to-end check, finish active demo assignments first. In **Station Operators**, select the demo warehouse, create missing station accounts and download their credentials. The check creates an AUTO task and signs in with the Operator responsible for each handover. If the general demo Operator already has both responsibilities, omit the credentials option.
 
 ```sh
-python tools/check_simulation_mission.py
+python tools/check_simulation_mission.py --station-credentials path/to/private-station-credentials.json
 python tools/check_simulation_api.py
 cd "FrontEnd for SmartFleet"
 npm ci
@@ -66,7 +66,7 @@ node tools/check_simulation_browser.mjs
 
 Browser checks use Edge and write screenshots under ignored `test-results/simulation`. The normal frontend/backend/Python regression suites remain separate. A container build and a second browser session on one host do not constitute validation on every operating system or on physical JetRacer hardware.
 
-For the GUI flow on a fresh installation, create an AUTO task using Warehouse 1, Pickup Station 1/P1, Delivery Station 2/D1 and a 1 kg payload. Both task selectors list QR0–QR8; QR1 is disabled as a goods-transfer stop. All eight remaining points support pickup and delivery via explicit TRANSFER stations. P1/QR2 and D1/QR7 remain a smoke-test example, not a task restriction. Older unmodified SIM demo databases receive the same mappings through the one-time `deploy/commission-demo-stations.sql` upgrade. Operators do not need an Admin login to create each task. Customized warehouses still require explicit commissioning once by an Administrator. In **Live tracking & handover**, confirm using the code saved for that mission: new assignments at QR2/QR7 use `QR2`/`QR7`; missions assigned before the code upgrade retain their original `P1`/`D1` codes. Those confirmations represent simulated handling in this demo. The mission check uses available commissioned station pairs (one pair on a fresh seed). `python tools/check_simulation_api.py --map-write-check` explicitly tests save/restore and blocked dispatch for mismatched marker geometry; it requires no active assignments and cancels its own unassigned probe task.
+For the GUI flow, create an AUTO task using Warehouse 1, pickup at QR2, delivery at QR7, a 1 kg payload and a package code. QR1 coordinates intersection traffic. The eight other Map 1 markers support pickup and delivery through commissioned transfer stations. In **Live tracking & handover**, the assigned station Operator confirms each stage with the task's package code. The robot's ArUco reading confirms its location. Historical tasks retain the verification data saved when assigned. The optional `python tools/check_simulation_api.py --map-write-check` verifies save/restore and blocked dispatch for incompatible geometry. Finish active assignments before running it.
 
 On a fresh isolated world, QR2 and QR5 are already commissioned transfer points. Then `python tools/check_simulation_occupancy.py` reproduces the parked-robot regression: R02 stays at QR4 while R01 collects at QR2 and delivers at QR5 using a route around QR4. It creates one MANUAL task and confirms both simulated transfers. Set `SMARTFLEET_DEMO_URL` to select a separate test stack; do not run it on an installation with active user assignments. The script never overrides database station mappings.
 

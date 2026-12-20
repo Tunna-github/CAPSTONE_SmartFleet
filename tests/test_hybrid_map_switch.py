@@ -33,11 +33,13 @@ class RuntimeTests(unittest.TestCase):
 
     def test_physical_checkpoint_and_configuration_survive_virtual_cleanup(self):
         data={'navigation-state.json':{'robotOccupancies':{'R01':{'currentArUcoId':0},'R03':{'currentArUcoId':6}},
+            'pendingPlacements':{'R01':0,'R03':6},
             'robotConfigs':{'R03':{'normalSpeed':0.1}},'intersectionLocks':[]},
             'qr-demo-state.json':{'robotPositions':{'R01':0,'R03':6},'taskRoutes':{'26':{'pickupArUcoId':6}}}}
         before=copy.deepcopy(data); result=clean_virtual_state(data)
         self.assertEqual(before,data)
         self.assertEqual({'R03':{'currentArUcoId':6}},result['navigation-state.json']['robotOccupancies'])
+        self.assertEqual({'R03':6},result['navigation-state.json']['pendingPlacements'])
         self.assertEqual({'R03':6},result['qr-demo-state.json']['robotPositions'])
         self.assertEqual(before['navigation-state.json']['robotConfigs'],result['navigation-state.json']['robotConfigs'])
         self.assertEqual(before['qr-demo-state.json']['taskRoutes'],result['qr-demo-state.json']['taskRoutes'])
