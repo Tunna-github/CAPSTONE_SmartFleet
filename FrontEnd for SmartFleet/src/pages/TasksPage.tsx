@@ -953,7 +953,6 @@ function TaskAssignmentModal({ task, onClose, onAssigned, availabilityVersion }:
     const [error, setError] = useState("");
     const [selected, setSelected] = useState("");
     const [retry, setRetry] = useState(0);
-    const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
     const id = useId();
     const selectedRobot = robots.find(robot => String(robot.robotId) === selected);
     const pendingRobot = robots.find(robot => robot.assignWhenClearPending);
@@ -973,6 +972,9 @@ function TaskAssignmentModal({ task, onClose, onAssigned, availabilityVersion }:
         Number(!!b.canAssignWhenClear) - Number(!!a.canAssignWhenClear) ||
         a.id.localeCompare(b.id, undefined, { numeric: true }));
 
+    const previewRobot = selectedRobot ?? sortedRobots.find(canSelect) ?? sortedRobots.find(robot =>
+        robot.energyEstimate?.decision === "INSUFFICIENT" || robot.energyEstimate?.decision === "RECHARGE_PENDING");
+
     useEffect(() => {
         let active = true;
         setLoading(true);
@@ -991,7 +993,6 @@ function TaskAssignmentModal({ task, onClose, onAssigned, availabilityVersion }:
                 if (active && !inFlight.current) {
                     setRobots(items);
                     setError("");
-                    setUpdatedAt(new Date());
                     setSelected(previous => items.some(r => canSelect(r) && String(r.robotId) === previous) ? previous : "");
                 }
             } catch (err) {
@@ -1017,7 +1018,7 @@ function TaskAssignmentModal({ task, onClose, onAssigned, availabilityVersion }:
     }, [availabilityVersion]);
 
     return (
-        <ModalShell title={`Assign Robot / ${task.id}`} sub={`${task.pickup} to ${task.delivery}`} onClose={onClose} busy={busy} width={680} bounded>
+        <ModalShell title="Assign Robot" sub={`Task ${task.id}`} onClose={onClose} busy={busy} width={720} bounded>
             <form className="flex min-h-0 flex-1 flex-col overflow-hidden" aria-busy={loading || busy} onSubmit={async event => {
                 event.preventDefault();
                 const robotId = Number(selected);
@@ -1047,28 +1048,27 @@ function TaskAssignmentModal({ task, onClose, onAssigned, availabilityVersion }:
                 }
             }}>
                 <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 sm:p-6 space-y-4">
+                <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3 rounded-xl border p-4"
+                    style={{ borderColor: "var(--border-subtle)", background: "var(--surface-3)" }}>
+                    <div className="min-w-0"><span className="sf-muted block text-xs">Pickup</span><strong className="block break-words text-sm">{task.pickup}</strong></div>
+                    <span className="sf-muted" aria-hidden="true">→</span>
+                    <div className="min-w-0 text-right"><span className="sf-muted block text-xs">Delivery</span><strong className="block break-words text-sm">{task.delivery}</strong></div>
+                </div>
+                <dl className="grid grid-cols-3 gap-2" aria-label="Robot availability summary">
+                    {[{ label: "Available now", count: eligibleCount }, { label: "When clear", count: waitingCount },
+                        { label: "Unavailable", count: visibleRobots.length - eligibleCount - waitingCount }].map(stat => (
+                        <div key={stat.label} className="rounded-lg border px-3 py-2" style={{ borderColor: "var(--border-subtle)", background: "var(--surface-3)" }}>
+                            <dt className="sf-muted text-xs">{stat.label}</dt>
+                            <dd className={`mt-0.5 text-lg font-semibold tabular-nums ${stat.label === "Available now" && stat.count ? "text-[var(--primary)]" : ""}`}>{loading ? "—" : stat.count}</dd>
+                        </div>
+                    ))}
+                </dl>
                 <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                        <h3 className="text-sm font-semibold">Choose a robot</h3>
-                        <p className="mt-1 text-xs" style={{ color: "var(--text-muted)" }}>Availability is checked again before assignment.</p>
-                    </div>
+                    <h3 className="text-sm font-semibold">Choose a robot</h3>
                     <button autoFocus type="button" disabled={busy || loading} onClick={() => setRetry(value => value + 1)} className="sf-button text-xs" aria-label="Reload robots">
                         <Icon d={IC.refresh} size={14} />{loading ? "Loading..." : "Reload Robots"}
                     </button>
                 </div>
-                <div className="grid grid-cols-3 gap-2" aria-label="Robot availability summary">
-                    {[{ label: "Available", count: eligibleCount }, { label: "When clear", count: waitingCount },
-                        { label: "Unavailable", count: visibleRobots.length - eligibleCount - waitingCount }].map(stat => (
-                        <div key={stat.label} className="rounded-xl border px-3 py-3" style={{ borderColor: "var(--border-subtle)", background: "var(--surface-3)" }}>
-                            <strong className="block text-xl tabular-nums">{stat.count}</strong>
-                            <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>{stat.label}</span>
-                        </div>
-                    ))}
-                </div>
-                <p className="text-xs" style={{ color: "var(--text-muted)" }}>
-                    {eligibleCount} eligible / {visibleRobots.length} registered robots.
-                    {updatedAt && <> Updated {updatedAt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}.</>}
-                </p>
                 {commonReasons.length > 0 && <div className="sf-notice text-xs break-words" role="status">
                     <strong className="block mb-1">Shared availability blockers</strong>
                     <ul className="space-y-1">{commonReasons.map(reason => <li key={reason}>{reason}</li>)}</ul>
@@ -1100,47 +1100,48 @@ function TaskAssignmentModal({ task, onClose, onAssigned, availabilityVersion }:
                         const selectable = canSelect(robot);
                         const checked = String(robot.robotId) === selected;
                         const reasons = reasonsFor(robot).filter(reason => !commonReasons.includes(reason));
-                        const status = robot.isEligible ? "Available" : robot.canAssignWhenClear ? "When clear" : "Unavailable";
+                        const status = robot.isEligible ? "Available now" : robot.canAssignWhenClear ? "When clear" : "Unavailable";
+                        const showForecast = robot === previewRobot;
                         return <div key={robot.robotId} className="min-w-0 overflow-hidden rounded-xl border transition-colors"
-                            style={{ borderColor: checked ? "var(--primary)" : "var(--border-medium)", background: checked ? "var(--surface-3)" : "var(--surface-2)" }}>
-                            <label className={`flex min-w-0 items-start gap-3 p-4 ${selectable ? "cursor-pointer hover:bg-[var(--surface-3)]" : "cursor-not-allowed"}`}>
+                            style={{ borderColor: checked ? "var(--primary)" : "var(--border-medium)", background: "var(--surface-2)" }}>
+                            <label className={`flex min-w-0 items-start gap-3 px-4 py-3 ${selectable ? "cursor-pointer hover:bg-[var(--surface-3)]" : "cursor-not-allowed"}`}>
                                 <input type="radio" name={id} value={robot.robotId!} checked={checked} disabled={!selectable}
                                     onChange={() => setSelected(String(robot.robotId))} aria-label={`Select robot ${robot.id}`}
-                                    className="mt-1 h-4 w-4 shrink-0 accent-cyan-600 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-500" />
+                                    className="mt-1 h-4 w-4 shrink-0 accent-[var(--primary)]" />
                                 <div className="min-w-0 flex-1">
                                     <div className="flex flex-wrap items-center justify-between gap-2">
-                                        <span className="font-mono text-sm font-bold break-all">{robot.id}</span>
-                                        <span className="rounded-md border px-2 py-1 text-[11px] font-semibold"
-                                            style={{ borderColor: "var(--border-subtle)", color: "var(--text-primary)", background: "var(--surface-3)" }}>
-                                            {robot.isEligible ? "● " : robot.canAssignWhenClear ? "◷ " : "○ "}{status}
-                                        </span>
+                                        <span className="break-words text-base font-bold">{robot.id}</span>
+                                        <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${robot.isEligible
+                                            ? "bg-emerald-500/15 text-emerald-300 [.light_&]:text-emerald-800"
+                                            : robot.canAssignWhenClear ? "bg-amber-500/15 text-amber-200 [.light_&]:text-amber-800"
+                                                : "sf-muted bg-[var(--surface-3)]"}`}>{status}</span>
                                     </div>
-                                    <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs" style={{ color: "var(--text-muted)" }}>
-                                        <span>Battery <strong className="tabular-nums">{robot.battery == null ? "N/A" : `${Math.round(robot.battery)}%`}</strong></span>
-                                        <span className="break-words">{robot.operationalStatus || "Status unknown"}</span>
-                                        {robot.model && <span className="break-all">{robot.model}</span>}
-                                    </div>
-                                    {robot.isEligible && robot.energyEstimate?.decision === "UNKNOWN" &&
-                                        <p className="mt-2 text-xs" style={{ color: "var(--text-muted)" }}>Energy unverified. Review the estimate before assigning.</p>}
+                                    {(!robot.energyEstimate || !showForecast) && <p className="sf-muted mt-1 text-xs">
+                                        {robot.battery == null ? "Battery unknown" : `Battery ${Math.round(robot.battery)}%`}
+                                        {robot.energyEstimate?.decision === "SUFFICIENT" && " · Enough for this task"}
+                                    </p>}
                                 </div>
                             </label>
-                            {!robot.isEligible && <details className="border-t px-4 py-3 text-xs" style={{ borderColor: "var(--border-subtle)" }}>
-                                <summary className="cursor-pointer font-medium focus-visible:outline-2 focus-visible:outline-cyan-500">View reasons for {robot.id}</summary>
-                                <ul className="mt-2 space-y-2 break-words" style={{ color: "var(--text-muted)" }}>
-                                    {(reasons.length ? reasons : [commonReasons.length ? "Shared blockers above apply to this robot." : "Unavailable"]).map(reason => <li key={reason}>{reason}</li>)}
-                                </ul>
-                            </details>}
-                            {robot.energyEstimate && <details className="border-t px-4 py-3 text-xs" style={{ borderColor: "var(--border-subtle)" }}>
-                                <summary className="cursor-pointer font-medium focus-visible:outline-2 focus-visible:outline-cyan-500">Battery &amp; time estimate for {robot.id}</summary>
-                                <div className="mt-3 min-w-0 break-words"><EnergyEstimateView estimate={robot.energyEstimate} /></div>
-                            </details>}
+                            {!robot.isEligible && <div className="px-4 pb-3 text-xs break-words">
+                                <p className="sf-muted">{reasons[0] ?? (commonReasons.length ? "The shared reason above applies to this robot." : "Robot is currently unavailable for this task.")}</p>
+                                {reasons.length > 1 && <details className="mt-1">
+                                    <summary className="cursor-pointer font-medium">More reasons for {robot.id}</summary>
+                                    <ul className="sf-muted mt-1 list-disc space-y-1 pl-4">{reasons.slice(1).map(reason => <li key={reason}>{reason}</li>)}</ul>
+                                </details>}
+                            </div>}
+                            {robot.energyEstimate && (showForecast ? <EnergyEstimateView estimate={robot.energyEstimate} /> : selectable &&
+                                <details className="border-t px-4 py-2.5 text-xs" style={{ borderColor: "var(--border-subtle)" }}>
+                                    <summary className="cursor-pointer font-medium">View task estimate</summary>
+                                    <EnergyEstimateView estimate={robot.energyEstimate} />
+                                </details>)}
+                            {showForecast && !robot.energyEstimate && selectable && <p className="sf-muted px-4 pb-3 text-xs">Battery and time estimate unavailable.</p>}
                         </div>;
                     })}
                 </fieldset>
                 </div>
                 <div className="shrink-0 border-t p-4 sm:px-6 space-y-3" style={{ borderColor: "var(--border-subtle)", background: "var(--surface-1)" }}>
                     <p className="text-xs break-words" style={{ color: "var(--text-muted)" }}>
-                        {selectedRobot ? selectedRobot.isEligible ? `${selectedRobot.id} selected. Ready to confirm.` :
+                        {selectedRobot ? selectedRobot.isEligible ? `Assign this task to ${selectedRobot.id}.` :
                             `${selectedRobot.id} selected. Task stays queued until stations are clear and the robot is eligible.` : "Select an available robot to continue."}
                     </p>
                     <div className="flex flex-wrap justify-end gap-3">
