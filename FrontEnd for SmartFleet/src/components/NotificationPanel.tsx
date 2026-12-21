@@ -22,6 +22,8 @@ interface Inbox {
 }
 
 const urgentSeverities = new Set(["ERROR", "FATAL", "HIGH", "CRITICAL"]);
+const isTaskCompleted = (notice: Notice) => notice.severity === "INFO" && notice.relatedMissionId != null &&
+    notice.title.endsWith(" · Task completed");
 const missionLink = (id: number) => "/missions/" + id;
 const inboxPath = "/api/v1/notifications";
 const severityLabels: Record<string, string> = {
@@ -74,8 +76,10 @@ export default function NotificationPanel({ collapsed }: { collapsed: boolean })
                     newest.current = latest;
                     if (previous != null) {
                         const incoming = data.items.filter(item => item.notificationId > previous &&
-                            !item.isRead && urgentSeverities.has(item.severity));
-                        if (incoming.length) setAlerts(current => [...incoming, ...current].slice(0, 3));
+                            !item.isRead && (urgentSeverities.has(item.severity) || isTaskCompleted(item)));
+                        if (incoming.length) setAlerts(current => [...incoming, ...current]
+                            .sort((a, b) => Number(urgentSeverities.has(b.severity)) - Number(urgentSeverities.has(a.severity)))
+                            .slice(0, 3));
                     }
                     setInbox(data);
                     setLoadedFilter(unreadOnly);
@@ -118,18 +122,23 @@ export default function NotificationPanel({ collapsed }: { collapsed: boolean })
         <div className="px-3 pb-3">
             {alerts.length > 0 && !open && createPortal(
                 <div className="fixed z-[100] inset-x-3 top-3 ml-auto w-auto max-w-md space-y-2">
-                    {alerts.map(item => <article key={item.notificationId}
-                        className="rounded-xl border border-red-600 bg-red-950 p-4 text-sm text-red-50 shadow-lg">
-                        <div role="alert">
-                            <p className="font-semibold">{item.title}</p>
-                            <p className="mt-1 break-words">{item.message}</p>
-                        </div>
-                        <div className="mt-2 flex flex-wrap items-center gap-3">
-                            {item.relatedMissionId != null && <Link className="underline font-semibold"
-                                to={missionLink(item.relatedMissionId)} onClick={() => dismiss(item.notificationId)}>Open mission</Link>}
-                            <button className="ml-auto underline" type="button" onClick={() => dismiss(item.notificationId)}>Dismiss alert</button>
-                        </div>
-                    </article>)}
+                    {alerts.map(item => {
+                        const completed = isTaskCompleted(item);
+                        return <article key={item.notificationId} className={`rounded-xl border p-4 text-sm shadow-lg ${completed
+                            ? "border-emerald-600 bg-emerald-950 text-emerald-50" : "border-red-600 bg-red-950 text-red-50"}`}>
+                            <div role={completed ? "status" : "alert"}>
+                                <p className="font-semibold">{item.title}</p>
+                                <p className="mt-1 break-words">{item.message}</p>
+                            </div>
+                            <div className="mt-2 flex flex-wrap items-center gap-3">
+                                {item.relatedMissionId != null && <Link className="font-semibold underline"
+                                    to={missionLink(item.relatedMissionId)} onClick={() => dismiss(item.notificationId)}>Open mission</Link>}
+                                <button className="ml-auto underline" type="button" onClick={() => dismiss(item.notificationId)}>
+                                    {completed ? "Dismiss completion" : "Dismiss alert"}
+                                </button>
+                            </div>
+                        </article>;
+                    })}
                 </div>, document.body)}
             <button type="button" className="sf-button w-full !gap-1.5 !px-1"
                 aria-label={`Notifications, ${unreadCount} unread`} title="Notifications"
