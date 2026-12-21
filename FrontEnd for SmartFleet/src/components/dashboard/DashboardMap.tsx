@@ -20,11 +20,11 @@ const unit = 50;
 const pixels = ({ x, y }: Point) => ({ x: x * unit, y: y * unit });
 const qr = (id: number | null | undefined) => id == null ? "—" : `QR${id}`;
 
-export default memo(function DashboardMap({ grid, links, directed, showDirections, scale, pan, markers, robots, missions, routes, traffic, selected, onSelect, catalog, fleetFresh }: {
+export default memo(function DashboardMap({ grid, links, directed, showDirections, scale, pan, markers, robots, missions, routes, traffic, selected, onSelect, catalog, fleetFresh, compactLabels = false }: {
     grid: WarehouseLayout; links: [string, string][]; directed: boolean; showDirections: boolean; scale: number; pan: Point;
     markers: Marker[]; robots: RobotInfo[]; missions: { robotCode: string; missionStatus: string; taskId: number; missionId: number }[];
     routes: Route[]; traffic: TrafficSnapshot | null; selected: string; onSelect: (code: string) => void;
-    catalog: Catalog | null; fleetFresh: boolean;
+    catalog: Catalog | null; fleetFresh: boolean; compactLabels?: boolean;
 }) {
     const [inspected, setInspected] = useState<number | null>(null);
     const { nodes, edges, byId } = useMemo(() => {
@@ -62,6 +62,7 @@ export default memo(function DashboardMap({ grid, links, directed, showDirection
     const stationName = (id: number) => byId.get(id)?.cell.displayName?.trim() || stationById.get(id)?.name;
     const waiting = new Set(traffic?.intersections.flatMap(i => i.waitingRobotCodes));
     const activeQr = new Set(traffic?.intersections.filter(i => i.activeRobotCode || i.waitingRobotCodes.length || i.blockedPendingPhysicalClearance).map(i => i.intersectionArUcoId));
+    const denseMap = compactLabels && nodes.length > 80 && scale < 2;
     const arrow = (from: Point, to: Point, fraction: number, direction: number) => {
         const angle = Math.atan2(to.y - from.y, to.x - from.x) * 180 / Math.PI + (direction < 0 ? 180 : 0);
         return <path className="ops-direction" d="M-3 -3 1 0-3 3" transform={`translate(${from.x + (to.x - from.x) * fraction},${from.y + (to.y - from.y) * fraction}) rotate(${angle})`}/>;
@@ -84,7 +85,7 @@ export default memo(function DashboardMap({ grid, links, directed, showDirection
                     const name = stationName(node.id);
                     const label = [qr(node.id), name, node.cell.isIntersection ? "Intersection" : node.cell.operationalRole?.toLowerCase()].filter(Boolean).join(" · ");
                     const inspect = () => { setInspected(inspected === node.id ? null : node.id); onSelect(""); };
-                    const showName = name && node.cell.operationalRole !== "NAVIGATION";
+                    const showName = !compactLabels && name && node.cell.operationalRole !== "NAVIGATION";
                     return <g key={node.id} role="button" tabIndex={0} aria-label={label} aria-pressed={inspected === node.id}
                         transform={`translate(${node.x},${node.y})`} className="ops-checkpoint" onClick={inspect}
                         onKeyDown={event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); inspect(); } }}>
@@ -93,7 +94,7 @@ export default memo(function DashboardMap({ grid, links, directed, showDirection
                             width={showName ? 64 : 22} height={showName ? 26 : 15}/>
                         {activeQr.has(node.id) && <circle r="17" className="ops-crossing-active"/>}
                         <rect x="-7" y="-7" width="14" height="14" rx={node.cell.isIntersection ? 2 : 5} className={node.cell.isIntersection ? "ops-junction" : ""}/>
-                        <text className="ops-qr-label" y="-13">{qr(node.id)}</text>
+                        {(!denseMap || activeQr.has(node.id) || inspected === node.id) && <text className="ops-qr-label" y="-13">{qr(node.id)}</text>}
                         {showName && <text y="-25" className="ops-station-name">{name.length > 18 ? name.slice(0, 17) + "…" : name}</text>}
                     </g>;
                 })}

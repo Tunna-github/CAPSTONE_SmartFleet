@@ -29,14 +29,9 @@
 
 .admin-tracking .tracking-stage { min-height: 0; }
 .admin-tracking .tracking-toolbar { padding: 12px 16px; }
-.admin-tracking .tracking-toolbar h2 { flex: 1 1 120px; font-size: 16px; font-weight: 600; }
-.admin-tracking .tracking-toolbar .sf-segmented button { min-height: 38px; }
 .admin-tracking .tracking-viewport { min-height: 0; background: var(--surface-1); }
-.admin-tracking .tracking-view { position: static; }
-.admin-tracking .tracking-view-3d { height: clamp(320px, 47vh, 520px); }
 .admin-tracking .fleet-map-canvas { flex: none; height: clamp(280px, 39vh, 500px); }
 .admin-tracking-map-empty { height: 100%; display: grid; place-items: center; padding: 16px; font-size: 13px; background: var(--surface-3); }
-.admin-tracking .tracking-placeholder p { margin-bottom: 0; }
 
 .admin-tracking-legend {
     border-top: 1px solid var(--border-subtle);
@@ -85,6 +80,4 @@
     .admin-tracking-summary > div { padding: 10px 8px; }
     .admin-tracking-summary dd { font-size: 20px; }
     .admin-tracking-filters { display: grid; }
-    .admin-tracking .tracking-toolbar .sf-segmented { flex: 1 1 auto; }
-    .admin-tracking .tracking-toolbar .sf-segmented button { flex: 1; padding-inline: 8px; }
 }

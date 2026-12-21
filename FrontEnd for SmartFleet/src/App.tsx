@@ -87,8 +87,7 @@ function ProtectedLayout() {
       />
 
       <div className="flex flex-col flex-1 min-w-0 overflow-hidden relative">
-        {/* The viewer belongs to the authenticated shell, not to a route/tab lifecycle.
-            Leaving tracking hides it; logout still disposes the entire session. */}
+        {/* Retain the handover draft when the operator opens another page. */}
         {(trackingOpened || trackingVisible) && <div style={{ display: trackingVisible ? "flex" : "none" }} className="flex-1 min-h-0 min-w-0 flex-col" aria-hidden={!trackingVisible}>
           <SimulationPage visible={trackingVisible} />
         </div>}

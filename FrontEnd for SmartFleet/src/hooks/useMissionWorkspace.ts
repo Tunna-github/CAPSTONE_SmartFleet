@@ -11,6 +11,7 @@ export interface TrackingMission extends VerificationMission {
     deliveryArUcoId: number;
     lastReachedArUcoId: number | null;
     nextWaypointIndex: number;
+    routeVersion?: number;
     waypoints: { arucoId: number; stage: string; row: number; col: number }[];
 }
 

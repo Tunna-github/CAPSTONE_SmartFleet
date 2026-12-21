@@ -31,7 +31,6 @@ async function setup(page: Page, role: string, enabled=true) {
 for(const role of ["Administrator","Warehouse Operator","Maintenance Technician"]) {
   test(`${role} sees live robot status and battery on the 2D map`,async({page})=>{
     await setup(page,role);
-    await page.getByRole("button",{name:"Fleet map 2D",exact:true}).click();
     const fleet=role==="Administrator"?page.getByRole("region",{name:"Fleet status",exact:true}):page.getByLabel("Live robot status");
     await expect(page.locator('[data-robot-code="R01"]')).toBeVisible();
     await expect(fleet).toContainText(role==="Administrator"?"85%":"Battery 85%");
@@ -42,13 +41,14 @@ for(const role of ["Administrator","Warehouse Operator","Maintenance Technician"
   });
 }
 
-test("Unconfigured server explains 3D availability and disables connecting",async({page})=>{
-  await setup(page,"Warehouse Operator",false);
-  await expect(page.getByRole("button",{name:"Connect 3D",exact:true})).toBeDisabled();
-  await expect(page.getByRole("main").getByRole("status")).toContainText("not configured");
+test("Tracking is available with the simulator disabled", async ({ page }) => {
+  await setup(page, "Warehouse Operator", false);
+  await expect(page.getByRole("heading", { name: "Fleet map 2D" })).toBeVisible();
+  await expect(page.getByLabel("Live QR robot map")).toBeVisible();
+  await expect(page.locator("iframe")).toHaveCount(0);
 });
 
-test("Physical odometry pose remains visible when Webots 3D is disabled and is labelled as an estimate",async({page})=>{
+test("Physical odometry pose remains visible without a simulator and is labelled as an estimate",async({page})=>{
   await setup(page,"Warehouse Operator",false);
   await page.route("https://localhost:7166/api/v1/simulation/poses",route=>route.fulfill({json:{
     mapRevision:5,serverTimeUtc:new Date().toISOString(),poses:[{
@@ -56,29 +56,6 @@ test("Physical odometry pose remains visible when Webots 3D is disabled and is l
       frame:"GRID_COL_ROW",x:4.25,y:3,yaw:-90,capturedAtUtc:new Date().toISOString()
     }]}}));
   await page.reload();
-  await page.getByRole("button",{name:"Fleet map 2D",exact:true}).click();
   await expect(page.locator('[data-robot-code="R01"] title')).toContainText("Live physical pose estimate");
   await expect(page.getByLabel("Live robot status")).toContainText("Battery 85%");
-  await page.getByRole("button",{name:"Webots 3D",exact:true}).click();
-  await expect(page.getByRole("button",{name:"Connect 3D",exact:true})).toBeDisabled();
-});
-
-test("Unresponsive simulator reports a useful error instead of opening a stuck viewer",async({page})=>{
-  await setup(page,"Warehouse Operator");
-  await page.route("https://localhost:7166/api/v1/simulation/session",route=>route.fulfill({status:503,json:{
-    message:"Webots is not reporting fresh positions. Check simulator logs."}}));
-  await page.getByRole("button",{name:"Connect 3D",exact:true}).click();
-  await expect(page.getByRole("alert")).toContainText("not reporting fresh positions");
-  await expect(page.locator('iframe')).toHaveCount(0);
-});
-
-test("Viewer failure closes the stalled iframe and permits a new connection",async({page})=>{
-  await setup(page,"Warehouse Operator");
-  await page.route("https://localhost:7166/api/v1/simulation/session",route=>route.fulfill({json:{viewerPath:"/simulation-viewer.html"}}));
-  await page.route("**/simulation-viewer.html?*",route=>route.fulfill({contentType:"text/html",body:
-    '<script>parent.postMessage({type:"smartfleet-simulation-error",message:"Webots connection timed out"},location.origin)</script>'}));
-  await page.getByRole("button",{name:"Connect 3D",exact:true}).click();
-  await expect(page.getByRole("alert")).toContainText("timed out");
-  await expect(page.locator('iframe')).toHaveCount(0);
-  await expect(page.getByRole("button",{name:"Connect 3D",exact:true})).toBeEnabled();
 });

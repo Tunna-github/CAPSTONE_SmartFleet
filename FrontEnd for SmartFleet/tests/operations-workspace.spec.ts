@@ -8,7 +8,7 @@ async function setup(page: Page, role = "Warehouse Operator", beforeNavigate?: (
         localStorage.setItem("smartfleet-theme", "dark");
     }, user);
     const mission = { missionId: 101, taskId: 5, robotCode: "R01", missionStatus: "AT_PICKUP", assignmentStatus: "ACTIVE",
-        pickupArUcoId: 2, deliveryArUcoId: 7, lastReachedArUcoId: 2, nextWaypointIndex: 2, mapRevision: 5,
+        pickupArUcoId: 2, deliveryArUcoId: 7, routeVersion: 0, lastReachedArUcoId: 2, nextWaypointIndex: 2, mapRevision: 5,
         pickupVerified: false, deliveryVerified: false, packageRequired: true, pickupVerificationCode: "P1", deliveryVerificationCode: "D1", maxQrAttempts: 3,
         pickupQrAttempts: 0, deliveryQrAttempts: 0, held: false, stationPresenceFresh: true, canVerifyPickup: true, canVerifyDelivery: true, attempts: [], verifications: [],
         waypoints: [0, 2, 7].map((arucoId, i) => ({ arucoId, row: 2, col: i + 2, stage: i === 1 ? "PICKUP" : "DELIVERY" })) };
@@ -22,7 +22,7 @@ async function setup(page: Page, role = "Warehouse Operator", beforeNavigate?: (
         if (path.endsWith("/users/me")) return route.fulfill({ json: user });
         if (path === "/api/v1/notifications/inbox") return route.fulfill({ json: { items: inbox, unreadCount: inbox.length } });
         if (path === "/api/v1/simulation") return route.fulfill({ status: state.failScene ? 503 : 200, json: { enabled: true, mapCompatible: true, streamReady: true } });
-        if (path.endsWith("/simulation/session")) { state.sessionRequests++; return route.fulfill({ json: { viewerPath: "/simulation-viewer.html" } }); }
+        if (path.endsWith("/simulation/session")) { state.sessionRequests++; return route.fulfill({ status: 503 }); }
         if (path === "/api/v1/missions/101") return route.fulfill({ json: mission });
         if (path === "/api/v1/missions") return route.fulfill({ status: state.failRead ? 503 : 200, json: state.failRead ? { message: "Mission state unavailable" } : missions });
         if (path.endsWith("/verifications")) {
@@ -47,7 +47,6 @@ async function setup(page: Page, role = "Warehouse Operator", beforeNavigate?: (
         if (path === "/api/v1/robots") return route.fulfill({ status: state.failFleet ? 503 : 200, json: robots });
         return route.fulfill({ json: path.endsWith("/positions") ? { R01: 2 } : path.endsWith("/simulation/poses") ? { mapRevision: 5, poses: [], serverTimeUtc: new Date().toISOString() } : [] });
     });
-    await page.route("**/simulation-viewer.html?*", route => route.fulfill({ contentType: "text/html", body: '<body style="background:#142b3b;color:white">Test world<canvas width="600" height="400"></canvas><script>parent.postMessage({type:"smartfleet-simulation-ready"},location.origin)</script>' }));
     await beforeNavigate?.();
     await page.goto("/simulation");
     return { mission, state, robots, missions };
@@ -73,7 +72,6 @@ test("Physical odometry animates each robot independently and returns to the cam
     mission.missionStatus = "NAVIGATING_TO_DELIVERY";
     const second = { ...mission, missionId: 102, robotCode: "R02", nextWaypointIndex: 1, lastReachedArUcoId: 0 };
     missions.push(second);
-    await page.getByRole("button", { name: "Fleet map 2D", exact: true }).click();
     await expect.poll(() => sockets.size).toBeGreaterThanOrEqual(2);
     const r1 = page.locator('g[data-robot-code="R01"]');
     const r2 = page.locator('g[data-robot-code="R02"]');
@@ -107,7 +105,6 @@ test("Physical odometry animates each robot independently and returns to the cam
     await expect(r1.locator("title")).toContainText("Last confirmed QR2");
     const previousConnections = connections;
     await page.reload();
-    await page.getByRole("button", { name: "Fleet map 2D", exact: true }).click();
     await expect.poll(() => connections).toBeGreaterThan(previousConnections + 1);
     let sequence = 5;
     await expect(async () => {
@@ -126,63 +123,34 @@ test("Physical odometry animates each robot independently and returns to the cam
     await expect(r1.locator("title")).not.toContainText("Odometry estimate");
 });
 
-test("3D iframe and unfinished handover survive view switches and internal navigation", async ({ page }) => {
+test("Tracking opens directly in 2D and preserves the handover draft across navigation", async ({ page }) => {
     const { state } = await setup(page);
-    await page.getByRole("button", { name: "Connect 3D", exact: true }).click();
-    const iframe = page.locator('iframe[title="Live Webots 3D simulation"]');
-    await expect(iframe).toBeVisible();
-    await iframe.evaluate(el => (window as any).keptViewer = el);
-    await page.getByLabel("Package code").fill("BOX-1");
-    await page.getByRole("button", { name: "Fleet map 2D", exact: true }).click();
-    await expect(iframe).toBeHidden();
-    await expect(page.getByRole("form", { name: "PICKUP verification" })).toBeVisible();
-    await page.getByRole("button", { name: "Transport tasks", exact: true }).click();
-    await expect(page.getByRole("heading", { name: "Transport Task Management" })).toBeVisible();
-    await expect(iframe).toHaveCount(1);
-    await page.getByRole("button", { name: "Live tracking & handover", exact: true }).click();
-    await expect(page.getByLabel("Package code")).toHaveValue("BOX-1");
-    await page.getByRole("button", { name: "Webots 3D", exact: true }).click();
-    await expect(iframe).toBeVisible();
-    expect(await iframe.evaluate(el => el === (window as any).keptViewer)).toBe(true);
-    expect(state.sessionRequests).toBe(1);
-    await expect(page.getByRole("link", { name: "Open tracking in new tab" })).toHaveAttribute("target", "_blank");
-    await page.getByRole("button", { name: "Sign Out", exact: true }).click();
-    await expect(iframe).toHaveCount(0);
-});
-
-test("Expired viewing session reconnects without losing an unfinished transfer or submitting it", async ({ page }) => {
-    const { state } = await setup(page);
-    await page.getByRole("button", { name: "Connect 3D", exact: true }).click();
-    await expect(page.getByText("3D connected", { exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Fleet map 2D", exact: true })).toBeVisible();
+    const map = page.getByLabel("Live QR robot map");
+    await expect(map).toBeVisible();
+    await expect(map.locator("text.ops-station-name")).toHaveCount(0);
+    const checkpoint = map.getByRole("button", { name: /^QR2 · Transfer point QR2/ });
+    await checkpoint.press("Enter");
+    await expect(page.locator(".ops-map-inspect")).toHaveText("QR2 · Transfer point QR2");
+    await expect(page.getByRole("link", { name: "Intersection traffic", exact: true })).toHaveAttribute("href", "/dashboard/navigation");
     const form = page.getByRole("form", { name: "PICKUP verification" });
     await form.getByLabel("Package code").fill("BOX-1");
     await form.getByRole("checkbox").check();
-    await page.frameLocator('iframe').locator('body').evaluate(() => {
-        parent.postMessage({ type: "smartfleet-simulation-error", message: "Viewing session expired", recoverable: true }, location.origin);
-    });
-    await expect.poll(() => state.sessionRequests).toBe(2);
-    await expect(page.getByText("3D connected", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Transport tasks", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Transport Task Management" })).toBeVisible();
+    await expect(page.getByLabel("Live QR robot map")).toHaveCount(0);
+    await page.getByRole("button", { name: "Live tracking & handover", exact: true }).click();
+    await expect(page.getByLabel("Live QR robot map")).toBeVisible();
     await expect(form.getByLabel("Package code")).toHaveValue("BOX-1");
     await expect(form.getByRole("checkbox")).toBeChecked();
+    await expect(page.locator("iframe")).toHaveCount(0);
+    expect(state.sessionRequests).toBe(0);
     expect(state.posts).toHaveLength(0);
+    await expect(page.getByRole("link", { name: "Open tracking in new tab" })).toHaveAttribute("target", "_blank");
 });
 
-test("Repeated stream failures stop automatic reconnection after three retries", async ({ page }) => {
-    const { state } = await setup(page);
-    await page.route("**/simulation-viewer.html?*", route => route.fulfill({ contentType: "text/html", body:
-        '<script>parent.postMessage({type:"smartfleet-simulation-error",message:"Connection lost",recoverable:true},location.origin)</script>' }));
-    await page.getByRole("button", { name: "Connect 3D", exact: true }).click();
-    await expect.poll(() => state.sessionRequests, { timeout: 15000 }).toBe(4);
-    await expect(page.locator('iframe')).toHaveCount(0);
-    await expect(page.getByRole("alert")).toContainText("Connection lost");
-    await page.waitForTimeout(1500);
-    expect(state.sessionRequests).toBe(4);
-    expect(state.posts).toHaveLength(0);
-});
-
-test("Operator verifies pickup beside 2D and delivery beside 3D using one package code at both stops", async ({ page }, info) => {
+test("Operator verifies pickup and delivery beside the 2D map using one package code", async ({ page }, info) => {
     const { mission, state } = await setup(page);
-    await page.getByRole("button", { name: "Fleet map 2D", exact: true }).click();
     expect(await page.getByLabel("Live robot status").evaluate(el => {
         const area = el.getBoundingClientRect();
         return [...el.querySelectorAll("button")].every(card => {
@@ -204,13 +172,17 @@ test("Operator verifies pickup beside 2D and delivery beside 3D using one packag
     await page.screenshot({ path: info.outputPath("operations-2d-pickup.png"), fullPage: true });
     await button.click();
     await expect(form).toHaveCount(0); expect(state.posts[1].stage).toBe("PICKUP");
-    mission.missionStatus = "AT_DELIVERY"; mission.nextWaypointIndex = 3;
-    await page.getByRole("button", { name: "Webots 3D", exact: true }).click();
-    await page.getByRole("button", { name: "Connect 3D", exact: true }).click();
+    mission.routeVersion = 1;
+    mission.waypoints.splice(2, 0, { arucoId: 4, row: 3, col: 3, stage: "TO_DELIVERY" });
+    await expect(panel.getByText("Route updates · 1", { exact: true })).toBeVisible();
+    await expect(panel.getByText("Next planned checkpoint · QR4", { exact: true })).toBeVisible();
+    await expect(panel.getByText("R01 · Task #5 · Mission M101", { exact: true })).toBeVisible();
+    mission.missionStatus = "AT_DELIVERY";
+    mission.nextWaypointIndex = 4;
     const delivery = page.getByRole("form", { name: "DELIVERY verification" });
     await delivery.getByLabel("Package code").fill("BOX-1");
     await delivery.getByRole("checkbox").check();
-    await page.screenshot({ path: info.outputPath("operations-3d-delivery.png"), fullPage: true });
+    await page.screenshot({ path: info.outputPath("operations-2d-delivery.png"), fullPage: true });
     await delivery.getByRole("button", { name: "Confirm delivery", exact: true }).click();
     await expect(delivery).toHaveCount(0); expect(state.posts[2]).toMatchObject({ stage: "DELIVERY", scannedQr: null, scannedPackageCode: "BOX-1", physicalTransferConfirmed: true });
 });
@@ -227,7 +199,7 @@ test("Admin starts with 2D tracking and can find a robot's handover from the fle
     const { state, robots } = await setup(page, "Administrator");
     for (const i of [3, 4, 5, 6, 7, 8, 9, 10]) robots.push({ ...robots[1], robotId: i, robotCode: `R${String(i).padStart(2, "0")}` });
     await page.reload();
-    await expect(page.getByRole("button", { name: "Fleet map 2D", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByRole("heading", { name: "Fleet map 2D", exact: true })).toBeVisible();
     await expect(page.locator("[data-robot-code=R01]")).toBeVisible();
     const handover = page.getByRole("complementary", { name: "Mission operations" });
     await expect(handover.getByText("Transfer point QR2", { exact: true })).toBeVisible();
@@ -253,21 +225,16 @@ test("Admin starts with 2D tracking and can find a robot's handover from the fle
     await page.getByRole("button", { name: "Switch to Light", exact: true }).click();
     await expect(page.locator("html")).toHaveClass(/light/);
     await page.screenshot({ path: info.outputPath("tracking-admin-mobile.png"), animations: "disabled" });
-    await page.getByRole("button", { name: "Webots 3D", exact: true }).click();
-    await page.getByRole("button", { name: "Connect 3D", exact: true }).click();
-    await expect(page.getByText("3D connected", { exact: true })).toBeVisible();
-    expect(state.sessionRequests).toBe(1);
+    expect(state.sessionRequests).toBe(0);
     expect(state.posts).toHaveLength(0);
 });
 
-test("Admin can load fleet status while the 3D status endpoint fails", async ({ page }) => {
+test("Admin can load fleet status while the simulation status endpoint fails", async ({ page }) => {
     const { state } = await setup(page, "Administrator");
     state.failScene = true;
     await page.reload();
     await expect(page.getByRole("region", { name: "Fleet status", exact: true }).getByText("TurtleBot3")).toBeVisible();
-    await page.getByRole("button", { name: "Webots 3D", exact: true }).click();
-    await expect(page.getByRole("button", { name: "Connect 3D", exact: true })).toBeDisabled();
-    await expect(page.getByText("3D availability could not be refreshed. Retrying automatically.")).toBeVisible();
+    await expect(page.getByLabel("Live QR robot map")).toBeVisible();
 });
 
 test("Admin sees an unavailable robot list when the fleet request fails", async ({ page }) => {
@@ -375,7 +342,6 @@ test("The 2D map distinguishes held corridors from the planned route and shows c
         intersections: [{ intersectionArUcoId: 2, activeRobotCode: "R01", activeRobotEntered: false,
             blockedPendingPhysicalClearance: false, waitingRobotCodes: ["R02"] }],
     } }));
-    await page.getByRole("button", { name: "Fleet map 2D", exact: true }).click();
     const traffic = page.getByLabel("Traffic permissions and corridor holds");
     await expect(traffic.getByText("R01 holds QR0 → QR2")).toBeVisible();
     await expect(traffic).toContainText("R01 has permission to enter");
@@ -420,7 +386,6 @@ test("A confirmed checkpoint moves the map marker without waiting for the positi
             });
         });
     });
-    await page.getByRole("button", { name: "Fleet map 2D", exact: true }).click();
     await expect.poll(() => sockets.size).toBeGreaterThanOrEqual(2);
     const robot = page.locator('g[data-robot-code="R01"]');
     await expect(robot).toBeVisible();
@@ -515,7 +480,6 @@ test("Missing frozen verification code never falls back to the mutable station c
 
 test("Tracking fits narrow screens and remains readable in both themes", async ({ page }, info) => {
     await page.setViewportSize({ width: 390, height: 844 }); await setup(page);
-    await page.getByRole("button", { name: "Fleet map 2D", exact: true }).click();
     await expect(page.getByRole("form", { name: "PICKUP verification" })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await page.screenshot({ path: info.outputPath("operations-mobile-dark.png"), fullPage: true });
