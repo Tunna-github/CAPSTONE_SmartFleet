@@ -477,7 +477,7 @@ class FastRun:
             self.snapshot(bus)
             if not self.stop.is_set():
                 ending = (f"{self.failed} task lỗi. Kiểm tra trạng thái và recovery trên SmartFleet."
-                          if self.failed else "Robot đã đỗ tại trạm giao cuối theo chế độ sạc thủ công.")
+                          if self.failed else "Robot đã đỗ tại trạm giao cuối và có thể sạc tại chỗ.")
                 self.emit("log", f"Đã hoàn tất {self.completed}/{self.total} task. {ending}")
                 if self.keep_alive:
                     self.emit("parked", None)

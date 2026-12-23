@@ -1,11 +1,18 @@
-"""Webots-only battery model. No motors, ROS, physical battery writes or mission logic."""
+"""Battery model shared by the SmartFleet simulators."""
 import json
 import math
 import os
 import uuid
 
 
+def is_charging_checkpoint(marker, verified_delivery=False):
+    return bool(marker and not marker.get('isIntersection') and
+                (verified_delivery or marker.get('operationalRole') in ('WAITING', 'CHARGING')))
+
+
 class SimulatedBattery:
+    CHARGE_PERCENT_PER_MINUTE = 12.0
+
     def __init__(self, path, robot_code, initial=85.0):
         self.path = path
         self.robot_code = robot_code
@@ -18,7 +25,7 @@ class SimulatedBattery:
         self.previous = None
         self.saved_at = None
         self.distance_m = 0.0
-        if os.path.exists(path):
+        if path is not None and os.path.exists(path):
             with open(path) as f:
                 saved = json.load(f)
             if saved['robotCode'] != robot_code:
@@ -31,7 +38,7 @@ class SimulatedBattery:
             self.applied_recharges = saved.get('appliedRecharges', [])
         if not all(math.isfinite(v) for v in (self.percent, self.percent_per_meter, self.idle_percent_per_minute)) or not 0 <= self.percent <= 100:
             raise ValueError('Invalid battery journal; refusing to reset it silently')
-        if not os.path.exists(path):
+        if path is not None and not os.path.exists(path):
             self.save()
 
     @property
@@ -39,6 +46,8 @@ class SimulatedBattery:
         return self.applied_recharges[-1] if self.applied_recharges else None
 
     def save(self):
+        if self.path is None:
+            return
         parent = os.path.dirname(self.path)
         if parent:
             os.makedirs(parent, exist_ok=True)
@@ -52,7 +61,13 @@ class SimulatedBattery:
             os.fsync(f.fileno())
         os.replace(temp, self.path)
 
-    def step(self, sim_time, left_encoder, right_encoder, radius=.033):
+    def update(self, seconds, distance, *, charging=False):
+        self.distance_m += distance
+        moving = distance > .002 * seconds
+        rate = self.CHARGE_PERCENT_PER_MINUTE if charging and not moving else -self.idle_percent_per_minute
+        self.percent = min(100., max(0., self.percent + seconds / 60 * rate - distance * self.percent_per_meter))
+
+    def step(self, sim_time, left_encoder, right_encoder, radius=.033, *, charging=False):
         current = (sim_time, left_encoder, right_encoder)
         if not all(math.isfinite(v) for v in current):
             raise ValueError('Invalid simulated encoder/time sample')
@@ -61,8 +76,7 @@ class SimulatedBattery:
             if dt < 0:
                 raise ValueError('Simulation time moved backwards; restart controller to reset encoder origin')
             distance = (abs(left_encoder-self.previous[1])+abs(right_encoder-self.previous[2]))*.5*radius
-            self.distance_m += distance
-            self.percent = max(0., self.percent-distance*self.percent_per_meter-dt/60*self.idle_percent_per_minute)
+            self.update(dt, distance, charging=charging)
         self.previous = current
         if self.saved_at is None or sim_time-self.saved_at >= 5:
             self.save()

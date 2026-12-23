@@ -20,7 +20,7 @@ export default function ChargingPanel({visible=true, robotCode, onChange}:{
     catch(e) {setMessage((e as {message?:string}).message??"Charging control failed.");}finally{try { await onChange?.(); } finally { setBusy(""); }}
   }
   if(!available&&!manualChargingOnly&&!error)return null;
-  if(manualChargingOnly && jobs.length===0)return <section className="sf-card p-4 mt-3" aria-label="Manual charging policy"><h2 className="font-semibold">Manual charging</h2><p className="sf-muted text-xs mt-1">Maintenance recharges robots after a safe stop. No automatic return to a charger. Use Battery &amp; energy planning in Fleet Status; physical battery values come from actual telemetry.</p>{error&&<p role="alert">{error}</p>}</section>;
+  if(manualChargingOnly && jobs.length===0)return <section className="sf-card p-4 mt-3" aria-label="Battery charging policy"><h2 className="font-semibold">Battery charging</h2><p className="sf-muted text-xs mt-1">Simulated robots can charge while parked at a waiting or charging station, or after completing a delivery. Maintenance handles physical charging. View battery levels in Fleet Status.</p>{error&&<p role="alert">{error}</p>}</section>;
   return <section className="sf-card p-4 mt-3" aria-label="Charging and return to service"><h2 className="font-semibold">Return to charging &amp; readiness</h2><p className="sf-muted text-xs mt-1">Four separate bays · Finish return, stop safely, battery ≥20% before the next task. Reservations remain until camera-confirmed departure.</p>
     {(error||message)&&<p role="status" className="sf-notice mt-2">{error||message}</p>}
     {jobs.length===0&&<p className="sf-muted text-sm mt-3">No robots returning or charging.</p>}

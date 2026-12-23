@@ -202,7 +202,7 @@ public sealed class QrDemoRouteService
         }
     }
 
-    public object GetLocalizationMap()
+    public object GetLocalizationMap(IReadOnlyDictionary<int, string>? chargingStations = null)
     {
         var map = _navigation.GetMap();
         return new { protocolVersion = 1, mapRevision = map.Revision, markerDictionary = map.MarkerDictionary, frame = "MAP_N_W_UP",
@@ -213,7 +213,9 @@ public sealed class QrDemoRouteService
             markers = map.Cells.SelectMany((row, r) => row.Select((cell, c) => new { cell, r, c }))
                 .Where(p => p.cell.Type == "qr" && p.cell.ArucoId.HasValue)
                 .Select(p => new { arucoId = p.cell.ArucoId, label = p.cell.Label, row = p.r, col = p.c,
-                    markerYawDeg = p.cell.MarkerYawDeg, markerSizeM = p.cell.MarkerSizeM, p.cell.IsIntersection }).ToArray() };
+                    markerYawDeg = p.cell.MarkerYawDeg, markerSizeM = p.cell.MarkerSizeM, p.cell.IsIntersection,
+                    operationalRole = p.cell.OperationalRole == "NAVIGATION" ? p.cell.OperationalRole :
+                        chargingStations?.GetValueOrDefault(p.cell.ArucoId!.Value) ?? p.cell.OperationalRole }).ToArray() };
     }
 
     public bool SupportsWarehouse(int warehouseId) => !_navigation.WarehouseId.HasValue || _navigation.WarehouseId == warehouseId;

@@ -26,7 +26,7 @@ import paho.mqtt.client as mqtt
 from controller import Robot, Keyboard
 from aruco_localization import PoseEstimator, HeadingFusion
 from task_resume import PausedMission
-from simulation_battery import SimulatedBattery
+from simulation_battery import SimulatedBattery, is_charging_checkpoint
 
 # ============================================================
 # TEST CONFIGURATION - verify before a mission
@@ -69,10 +69,10 @@ SF_NAV_ACK_RETRY = 1.5
 SF_LIDAR_INTERVAL = 0.8
 SF_TEST_HOLD_SECONDS = max(0.0, min(30.0, float(_sf_controller_arg("traffic-test-hold", "0"))))
 READY_HEARTBEAT_SECONDS = 10.0
-SIMULATED_BATTERY_PERCENT = 85.0  # Webots demo telemetry, NOT a real battery measurement
 SIMULATED_BATTERY_VOLTAGE = 11.6
 simulation_battery = SimulatedBattery(os.path.join(os.environ.get("SMARTFLEET_STATE_DIR", os.path.dirname(__file__)),
     '.smartfleet-battery-' + ROBOT_CODE + '.json'), ROBOT_CODE)
+SIMULATED_BATTERY_PERCENT = simulation_battery.percent
 BATTERY_CONFIG_TOPIC = "smartfleet/robot/{}/battery-config".format(ROBOT_CODE)
 MAX_SIM_SECONDS_PER_WAYPOINT = 150.0
 READY_RETRY_SECONDS = 4.0
@@ -211,9 +211,11 @@ is_running = True
 incoming = queue.Queue()
 connected = False
 mission = None
+delivery_charge_checkpoint = None
 pending = None
 ready_event_id = None
 ready_acknowledged = False
+can_charge_in_place = False
 ready_last_sent = 0.0
 last_telemetry_at = -100.0
 mission_camera_lost_since = None
@@ -745,7 +747,7 @@ def fail_mission(reason, notify_backend=True):
 
 def start_mission(data):
     global mission, current_state, pending, path_queue, current_target
-    global charging_dock
+    global charging_dock, delivery_charge_checkpoint, can_charge_in_place
     if charging_saved.get("state") in ("ACTIVE", "PAUSED", "FAILED"):
         raise ValueError("Charging recovery is held; Maintenance must safely resume it")
     if mission is not None:
@@ -759,6 +761,8 @@ def start_mission(data):
     validate_command(data)
     if INTERSECTION_PILOT and sf_active_intersection is not None:
         raise ValueError("Previous intersection reservation still active; investigate/clear physically")
+    delivery_charge_checkpoint = None
+    can_charge_in_place = False
     mission = dict(data)
     if charging_dock is not None:
         save_charging(charging_dock, "COMPLETED")
@@ -1026,6 +1030,7 @@ def charging_fault(data, reason):
 
 def handle_charging_command(data):
     global mission, pending, charging_dock, charging_fault_report, current_state, sf_nav_request, sf_nav_directive
+    global delivery_charge_checkpoint
     gen = data.get('generation')
     same = data.get('chargingJobId') == charging_saved.get('chargingJobId') and gen == charging_saved.get('generation')
     if data.get('command') == 'CHARGE_STOP':
@@ -1051,6 +1056,7 @@ def handle_charging_command(data):
     points = validate_charging_route(data,current_marker,localization_map['mapRevision'])
     sf_validate_intersection_waypoints(points,allow_stationary=True)
     if sf_active_intersection is not None: raise ValueError('Intersection reservation requires physical recovery')
+    delivery_charge_checkpoint = None
     mission = dict(data)
     mission.update({'missionId':0,'mapRevision':data['route']['mapRevision'],'waypoints':points,
                     'deliveryArUcoId':data['route']['homeArUcoId'],'next_index':0})
@@ -1061,8 +1067,22 @@ def handle_charging_command(data):
     send_charging_progress(mission,0)
 
 
+def can_charge_at_checkpoint():
+    if (not connected or mission is not None or safety_hold or not localization_valid or not ready_acknowledged
+            or not can_charge_in_place
+            or sf_active_intersection is not None or localization_map is None or current_marker is None
+            or abs(left_motor.getVelocity()) >= .001 or abs(right_motor.getVelocity()) >= .001):
+        return False
+    if charging_dock is not None:
+        return current_marker == charging_dock['waypoints'][-1]['arucoId']
+    if charging_saved.get('state') in ('ACTIVE', 'PAUSED', 'FAILED', 'DOCKED'):
+        return False
+    marker = next((m for m in localization_map['markers'] if m['arucoId'] == current_marker), None)
+    return is_charging_checkpoint(marker, delivery_charge_checkpoint == (localization_map['mapRevision'], current_marker))
+
+
 def tick_charging():
-    global charging_last_report, SIMULATED_BATTERY_PERCENT
+    global charging_last_report
     if not connected or time.monotonic()-charging_last_report < 2: return
     charging_last_report=time.monotonic()
     if charging_fault_report is not None:
@@ -1073,17 +1093,13 @@ def tick_charging():
         return
     if visible_marker(current_marker) is None: return
     stop_robot()
-    # Explicit Webots-only model: physical charging needs a real dock/BMS handshake.
-    simulation_battery.percent=min(100.,simulation_battery.percent+.1)
-    simulation_battery.save()
-    SIMULATED_BATTERY_PERCENT=simulation_battery.percent
     body=charging_body(charging_dock,len(charging_dock['waypoints'])-1,'CHARGE_DOCK_STATUS')
     body['eventId']=str(uuid.uuid4())
     publish(QR_PROGRESS_TOPIC,body)
 
 
 def handle_incoming():
-    global ready_acknowledged, ready_event_id, ready_last_sent, pending
+    global ready_acknowledged, ready_event_id, ready_last_sent, pending, can_charge_in_place
     while True:
         try:
             topic, data = incoming.get_nowait()
@@ -1135,6 +1151,7 @@ def handle_incoming():
                 data.get("eventId") == ready_event_id:
             if data.get("accepted") is True:
                 ready_acknowledged = True
+                can_charge_in_place = data.get("canChargeInPlace") is True
                 ready_event_id = None
                 print("[READY ACK] Backend recorded current QR", current_marker)
             else:
@@ -1575,7 +1592,7 @@ def reached_marker(data, detected_id):
 def tick_mission():
     global mission, current_state, stable_counter, last_detected_id
     global missing_align_frames, target_yaw_deg, ready_acknowledged
-    global ready_event_id, ready_last_sent, safety_hold
+    global ready_event_id, ready_last_sent, safety_hold, delivery_charge_checkpoint
     if globals().get('resume_transition') is not None:
         tick_task_resume()
         return
@@ -1654,6 +1671,7 @@ def tick_mission():
             return
         if kind == "MISSION_COMPLETED":
             print("[SUCCESS] Backend ACKed MISSION_COMPLETED for Mission", data["missionId"])
+            delivery_charge_checkpoint = (data["mapRevision"], data["deliveryArUcoId"])
             mission = None
             current_state = STATE_IDLE
             stop_robot()
@@ -1741,7 +1759,7 @@ def tick_mission():
 
 def invalidate_localization(reason):
     global localization_valid, is_first_checkin, current_marker
-    global ready_acknowledged, ready_event_id, localization_reason
+    global ready_acknowledged, ready_event_id, localization_reason, can_charge_in_place
     if localization_valid:
         publish(QR_PROGRESS_TOPIC, {"event": "LOCALIZATION_LOST", "eventId": str(uuid.uuid4()),
                                    "arucoId": current_marker or 0, "missionId": 0})
@@ -1749,6 +1767,7 @@ def invalidate_localization(reason):
     is_first_checkin = True
     current_marker = None
     ready_acknowledged = False
+    can_charge_in_place = False
     ready_event_id = None
     localization_reason = reason
     heading_fusion.reset()
@@ -1884,7 +1903,7 @@ def tick_telemetry():
     # Webots-only energy model; do not fabricate physical location from a
     # camera that currently only reports discrete ArUco checkpoints.
     publish(TELEMETRY_TOPIC, {
-        "batteryPercent": SIMULATED_BATTERY_PERCENT,
+        "batteryPercent": round(SIMULATED_BATTERY_PERCENT, 2),
         "batteryVoltage": SIMULATED_BATTERY_VOLTAGE,
         "simulationBatteryModelRevision": simulation_battery.model_revision,
         "simulationRechargeId": simulation_battery.recharge_id,
@@ -1913,12 +1932,13 @@ try:
     diagnostic_at = 0.0
     while robot.step(timestep) != -1 and is_running:
         handle_incoming()
-        SIMULATED_BATTERY_PERCENT = simulation_battery.step(robot.getTime(), left_encoder.getValue(), right_encoder.getValue())
+        tick_localization()
+        SIMULATED_BATTERY_PERCENT = simulation_battery.step(robot.getTime(), left_encoder.getValue(), right_encoder.getValue(),
+                                                           charging=can_charge_at_checkpoint())
         if SIMULATED_BATTERY_PERCENT <= 0:
             stop_robot()
             if mission is not None and not safety_hold:
                 fail_mission('Simulated battery depleted; manual Maintenance recharge required')
-        tick_localization()
         tick_telemetry()
         sf_tick_lidar()
         tick_ready()
