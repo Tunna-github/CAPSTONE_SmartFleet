@@ -10,7 +10,7 @@ Hai demo dùng project Docker Compose, broker và volume riêng. Cổng 8097 cũ
 
 ## Chuẩn bị trên máy mới
 
-Checkout nhánh `feat/aiven-warehouses-task-resume` mới nhất. Mở PowerShell ở thư mục gốc repo, bật Docker Desktop và dùng Python có Tkinter. Tạo image từ source của nhánh như sau.
+Checkout nhánh `feat/dynamic-rerouting-100-robot-qa` để chạy Warehouse Layout V2. Mở PowerShell ở thư mục gốc repo, bật Docker Desktop và dùng Python có Tkinter. Tạo image từ source của nhánh như sau.
 
 ```powershell
 python -m pip install paho-mqtt==2.1.0
@@ -56,11 +56,12 @@ Chạy `python "Robot code/mqtt_simulator/check_demo.py"` trên stack riêng khi
 
 Giữ stack 8096 chạy để đăng nhập Admin. Trong `app.py`, bấm **Fast Simulation · 100 robot**, hoặc mở cửa sổ riêng bằng `python "Robot code/mqtt_simulator/fast_window.py"`. Dùng tài khoản `admin` của 8096. Chọn số xe và số task, ví dụ **10 xe / 20 task** cho lượt đầu, rồi bấm **Fast Simulation** để khởi động 8097. Script chuẩn bị bản đồ, registry và quyền trạm khi cần.
 
-- Kho 18×28 có 10 lối kệ, 100 vị trí chờ tại các ô lấy hàng trên nhánh bên, các ô đóng gói và giao hàng trên nhánh đối diện, bốn lối nối có vùng đệm và bốn ô sạc. Mỗi đoạn hành lang có một luồng chiếm chỗ tại một thời điểm.
+- **Warehouse Layout V2** là bản đồ 18×28 với 12 khu lưu trữ A–L, khu nhận hàng, đóng gói/phân loại, xuất hàng, chờ, sạc và dịch vụ. Bản đồ có 100 cặp ô nhận/giao ngoài trục chính và ba điểm sạc trong giới hạn 250 mã ArUco. Trục chính dùng làn một chiều và 16 giao lộ có điều phối. Các nhánh cụt có thể đi vào và đi ra, mỗi nhánh chỉ cho một robot của nhóm thực hiện task tại một thời điểm. Bộ chạy demo có tối đa sáu task đang hoạt động để giữ chỗ trống trên các vòng đường.
 
-- Ở cửa sổ Fast Simulation, chọn **Theo dõi xe** để thấy tuyến và hướng di chuyển. Ô vàng biểu thị vùng đệm. Cổng **8097** nhận vị trí giữa các checkpoint qua kênh pose MQTT/SignalR có sẵn. Robot vẫn gửi sự kiện tới checkpoint riêng và phải nhận quyền di chuyển từ backend.
+- Ở cửa sổ Fast Simulation, chọn **Theo dõi xe** để thấy tuyến và hướng di chuyển. Cổng **8097** nhận vị trí giữa các checkpoint qua kênh pose MQTT/SignalR có sẵn. Robot vẫn gửi sự kiện tới checkpoint riêng và phải nhận quyền di chuyển từ backend.
 - Mở [web demo 8097](http://127.0.0.1:8097) để xem nhiệm vụ và pin. Script tạo task qua API và tự gửi xác nhận lấy/giao bằng tài khoản `operator` của 8097 khi robot đã tới đúng trạm và hệ thống xác nhận vị trí còn mới. Pin giảm khi robot đi theo tuyến. Sau khi hoàn tất nhiệm vụ, robot đỗ tại trạm giao cuối và sạc tại chỗ. Cửa sổ giữ kết nối cho đội xe đã đỗ. Dùng nút **Dừng** nếu cần kết thúc lượt đang chạy.
 - Web 8097 dùng ba tài khoản demo giống cổng 8096, mặc định cùng mật khẩu `12345678`. **Reset database demo** tạo volume database và backend-state trống cho riêng cổng 8097. Volume cũ được giữ, nên có thể lưu lịch sử một lượt demo. Khi hoàn tất reset, bấm **Fast Simulation** để tạo lại map và nhiệm vụ.
+- Nếu phiên 8097 đang lưu bản đồ cũ, dừng phiên trước rồi bấm **Reset database demo** một lần để nạp V2 vào database riêng. Stack 8080, map Webots và dữ liệu 8096 dùng cấu hình riêng.
 - **Định tuyến lại** bật theo mặc định. Bỏ chọn trước khi bấm Fast Simulation để chạy đối chứng trên cùng bản đồ. Backend dùng phiên bản tuyến riêng và trả tuyến đã lưu qua MQTT khi xe dừng tại checkpoint. Giao lộ và hành lang vẫn cấp quyền qua cơ chế hiện có.
 
 Build riêng cho cổng 8097 trước khi chạy phiên bản mới.

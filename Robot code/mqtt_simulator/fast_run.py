@@ -2,7 +2,6 @@
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -16,6 +15,7 @@ from uuid import uuid4
 
 from demo_stack import HERE, PRIVATE, ROOT, SECRET_NAMES, write_demo_credentials
 from engine import Robot
+from fast_layout import LAYOUT_NAME, MAX_ACTIVE_MISSIONS, MAX_ROBOTS, SCHEDULE, robot_bays, warehouse_layout
 
 
 WEB = "http://127.0.0.1:8097"
@@ -25,13 +25,8 @@ DIRECTORY = PRIVATE / "fast"
 GENERATION = DIRECTORY / "generation"
 ENV = DIRECTORY / "demo.env"
 MANIFEST = DIRECTORY / "fulfillment-scene" / "warehouse.json"
-WAREHOUSE = "Kho phân loại đơn thương mại điện tử"
-MAX_ROBOTS = 100
 MAX_TASKS = 500
-AISLES = 10
-BAYS = 10
-FIRST_LEFT = 20
-FIRST_RIGHT = 120
+WAREHOUSE = LAYOUT_NAME
 
 
 @contextmanager
@@ -44,79 +39,6 @@ def fast_stack_lock():
         except OSError as exc:
             raise RuntimeError("Một phiên Fast Simulation khác đang sử dụng stack tải lớn.") from exc
         yield
-
-
-def robot_bays(number):
-    aisle, depth = number % AISLES, number // AISLES
-    return FIRST_LEFT + aisle * BAYS + BAYS - 1 - depth, FIRST_RIGHT + aisle * BAYS + BAYS - 1 - depth
-
-
-def warehouse_layout():
-    cells = [[{"type": "wall"} for _ in range(28)] for _ in range(18)]
-    anchors, links, intersections = [], [], [1]
-
-    def checkpoint(qr, row, col, role, title, crossing=False):
-        anchor = dict(arucoId=qr, row=row, col=col, markerYawDeg=0, markerSizeM=0.04, operationalRole=role)
-        anchors.append(anchor)
-        cells[row][col] = {key: value for key, value in anchor.items() if key not in ("row", "col")}
-        cells[row][col].update(type="qr", label=f"QR{qr}", isIntersection=crossing, displayName=title)
-        if crossing and qr != 1:
-            intersections.append(qr)
-
-    for aisle in range(AISLES):
-        row = aisle + 2
-        left, right = FIRST_LEFT + aisle * BAYS, FIRST_RIGHT + aisle * BAYS
-        inbound, outbound = 220 + aisle, 230 + aisle
-        bridges = {1: 240, 3: 242, 6: 245, 8: 247}
-        buffer = bridges.get(aisle)
-        bridge = buffer is not None
-        for slot in range(BAYS):
-            checkpoint(left + slot, row, slot + 1, "TRANSFER", f"Kệ {aisle + 1:02} / {slot + 1:02}")
-            checkpoint(right + slot, row, slot + 17, "TRANSFER", f"Đóng gói {aisle + 1:02} / {slot + 1:02}")
-            if slot:
-                links.extend([[left + slot - 1, left + slot], [right + slot - 1, right + slot]])
-        checkpoint(inbound, row, 12, "NAVIGATION", f"Trục lấy hàng {aisle + 1:02}", bridge)
-        checkpoint(outbound, row, 15, "NAVIGATION", f"Trục xuất hàng {aisle + 1:02}", bridge)
-        links.extend([[left + BAYS - 1, inbound], [outbound, right]])
-        if aisle:
-            links.append([inbound - 1, inbound])
-            links.append([outbound - 1, outbound])
-        if bridge:
-            checkpoint(buffer, row, 13, "WAITING", "Đệm chờ lấy hàng")
-            checkpoint(buffer + 1, row, 14, "WAITING", "Đệm chờ đóng gói")
-            links.extend([[inbound, buffer], [buffer, buffer + 1], [buffer + 1, outbound]])
-    for qr, row, col, main in ((9, 0, 12, 220), (10, 0, 15, 230),
-                              (11, 13, 12, 229), (12, 13, 15, 239)):
-        checkpoint(qr, row, col, "CHARGING", f"Trạm sạc {qr - 8}")
-        links.append([main, qr])
-    # Keep the nine seeded checkpoints mapped in the stock demo warehouse.
-    legacy = (0, 2, 3, 4, 5, 6, 7, 8, 1)
-    for col, qr in enumerate(legacy, 2):
-        checkpoint(qr, 15, col, "NAVIGATION" if qr == 1 else "TRANSFER", f"Trạm kiểm thử QR{qr}", qr == 1)
-        if col > 2:
-            links.append([legacy[col - 3], qr])
-    checkpoint(244, 15, 14, "NAVIGATION", "Nối khu kiểm thử")
-    checkpoint(13, 11, 14, "NAVIGATION", "Tiếp cận khu kiểm thử")
-    links.extend([[1, 244], [244, 13], [13, 239]])
-    by_id = {a["arucoId"]: a for a in anchors}
-    for first, second in links:
-        a, b = by_id[first], by_id[second]
-        if a["row"] == b["row"]:
-            for col in range(min(a["col"], b["col"]) + 1, max(a["col"], b["col"])):
-                if cells[a["row"]][col]["type"] == "wall":
-                    cells[a["row"]][col] = {"type": "floor"}
-        else:
-            for row in range(min(a["row"], b["row"]) + 1, max(a["row"], b["row"])):
-                if cells[row][a["col"]]["type"] == "wall":
-                    cells[row][a["col"]] = {"type": "floor"}
-    scene_hash = hashlib.sha256(json.dumps([anchors, links], sort_keys=True).encode()).hexdigest()
-    manifest = dict(sceneId="smartfleet-fulfillment-warehouse", worldSha256=scene_hash, warehouseId=1, anchors=anchors,
-                    corridors=links, directedLinks=False, intersections=intersections,
-                    markerDictionary="DICT_4X4_250", robots=[])
-    document = dict(rows=18, columns=28, cells=cells,
-                    links=[[f"QR{a}", f"QR{b}"] for a, b in links], directedLinks=False,
-                    markerDictionary=manifest["markerDictionary"])
-    return manifest, document
 
 
 def write_atomic(path, text):
@@ -213,8 +135,10 @@ class FastRun:
         self.stations, self.registry, self.robots, self.jobs = {}, {}, {}, {}
         self.assigned_counts = dict.fromkeys(self.codes, 0)
         self.bays = {code: robot_bays(index) for index, code in enumerate(self.codes)}
-        self.aisles = [[code for index, code in enumerate(self.codes) if index % AISLES == aisle]
-                       for aisle in range(AISLES)]
+        groups = {}
+        for code, (group, _) in zip(self.codes, SCHEDULE):
+            groups.setdefault(group, []).append(code)
+        self.bay_groups = tuple(groups.values())
         self.verified = set()
         self.completed = self.failed = 0
         self.finished_at = None
@@ -262,7 +186,7 @@ class FastRun:
             station = stations.get(qr)
             if not station:
                 station = self.api("warehouse-catalog/stations", dict(
-                    zoneId=1, code=f"FAST-{qr:03}", name=self.title_for(qr), type="TRANSFER",
+                    zoneId=1, code=f"FAST-{qr:03}", name=template["cells"][marker["row"]][marker["col"]]["displayName"], type="TRANSFER",
                     coordX=marker["col"] * 0.5, coordY=marker["row"] * 0.5, coordZ=0, yawAngle=0,
                     qrCodePayload=f"FAST-QR{qr}", arucoId=qr, isActive=True, capacity=1, revision=0,
                 ), self.admin)["id"]
@@ -334,24 +258,20 @@ class FastRun:
         job.assigned = True
         self.assigned_counts[job.code] += 1
 
-    def title_for(self, qr):
-        offset = qr - (FIRST_LEFT if qr < FIRST_RIGHT else FIRST_RIGHT)
-        zone = "Lấy hàng" if qr < FIRST_RIGHT else "Đóng gói"
-        aisle, slot = divmod(offset, BAYS)
-        return f"{zone} · Lối {aisle + 1:02} / Ô {slot + 1:02}"
-
     def dispatch_candidates(self):
         active = {job.code for job in self.jobs.values() if not job.reported}
+        if len(active) >= MAX_ACTIVE_MISSIONS:
+            return
         generation = min(self.assigned_counts.values())
         if any(not job.reported and job.wave < generation for job in self.jobs.values()):
             return
-        for aisle in self.aisles:
-            if not aisle or active.intersection(aisle):
+        for group in self.bay_groups:
+            if active.intersection(group):
                 continue
-            rounds = min(self.assigned_counts[code] for code in aisle)
+            rounds = min(self.assigned_counts[code] for code in group)
             if rounds != generation:
                 continue
-            ordered = aisle if rounds % 2 == 0 else reversed(aisle)
+            ordered = group if rounds % 2 == 0 else reversed(group)
             next_robot = next(code for code in ordered if self.assigned_counts[code] == rounds)
             robot = self.robots[next_robot]
             if robot.ready and robot.state == "IDLE":

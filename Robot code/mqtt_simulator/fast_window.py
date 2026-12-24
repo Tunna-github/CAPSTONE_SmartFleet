@@ -6,6 +6,7 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 import webbrowser
 
+from fast_layout import ROAD_COLUMNS, ROAD_ROWS
 from fast_run import MAX_ROBOTS, MAX_TASKS, WEB, WAREHOUSE, FastRun, Stack, fast_stack_lock, warehouse_layout
 
 
@@ -33,6 +34,7 @@ class FastWindow:
         scene, self.layout = warehouse_layout()
         self.checkpoints = {anchor["arucoId"]: anchor for anchor in scene["anchors"]}
         self.corridors = scene["corridors"]
+        self.ordered_corridors = {tuple(link) for link in self.corridors}
         self.intersections = set(scene["intersections"])
         self.robot_count, self.task_count = tk.IntVar(value=100), tk.IntVar(value=100)
         self.rerouting = tk.BooleanVar(value=True)
@@ -201,39 +203,46 @@ class FastWindow:
         def point(col, row):
             return 50 + sx * col, 42 + sy * row
 
-        for left, right, title, color in (
-            (0.45, 10.65, "KỆ HÀNG & LỐI LẤY", "#11243c"),
-            (11.35, 15.65, "TRỤC GIAO THÔNG", "#192737"),
-            (16.35, 26.65, "ĐÓNG GÓI & CHỜ XUẤT", "#102d36"),
-        ):
-            x1, y1 = point(left, 1.45)
-            x2, y2 = point(right, 11.6)
+        def zone(left, top, right, bottom, title, color):
+            x1, y1 = point(left, top)
+            x2, y2 = point(right, bottom)
             c.create_rectangle(x1, y1, x2, y2, fill=color, outline="#31485e")
-            c.create_text((x1 + x2) / 2, 17, text=title, fill="#e2e8f0", font=("Segoe UI", 10, "bold"))
+            c.create_text((x1 + x2) / 2, y1 + 9, text=title, fill="#e2e8f0", font=("Segoe UI", 8, "bold"))
+
+        for left, right, title, color in (
+            (-.45, 6.4, "INBOUND / RECEIVING", "#11536b"),
+            (6.45, 19.4, "PACKING & SORTING", "#432b75"),
+            (19.45, 27.45, "OUTBOUND / SHIPPING", "#115649"),
+        ):
+            zone(left, -.4, right, 2.55, title, color)
+        for band, (top, bottom) in enumerate(zip(ROAD_ROWS, ROAD_ROWS[1:])):
+            for block, (left, right) in enumerate(zip(ROAD_COLUMNS, ROAD_COLUMNS[1:])):
+                zone(left + .4, top + .4, right - .4, bottom - .4,
+                     f"STORAGE {chr(65 + band * 4 + block)}", "#172e45")
+        zone(-.45, 15.45, 19.4, 17.45, "ROBOT STAGING / PARKING", "#24354a")
+        zone(19.45, 15.45, 22.55, 17.45, "CHARGING", "#145338")
+        zone(22.6, 15.45, 27.45, 17.45, "SERVICE", "#633b18")
+
         for first, last in self.corridors:
+            shared = (last, first) in self.ordered_corridors
+            if shared and first > last:
+                continue
             start, end = self.checkpoints[first], self.checkpoints[last]
-            c.create_line(*point(start["col"], start["row"]), *point(end["col"], end["row"]),
-                          fill="#7294aa", width=2)
+            x1, y1 = point(start["col"], start["row"])
+            x2, y2 = point(end["col"], end["row"])
+            c.create_line(x1, y1, x2, y2, fill="#54697e" if shared else "#7294aa", width=1 if shared else 3)
+            if not shared:
+                c.create_line((x1 + x2) / 2, (y1 + y2) / 2, .42 * x1 + .58 * x2, .42 * y1 + .58 * y2,
+                              fill="#c7ddeb", arrow="last", arrowshape=(4, 6, 2))
         for qr, anchor in self.checkpoints.items():
             role = anchor["operationalRole"]
             x, y = point(anchor["col"], anchor["row"])
             if role == "CHARGING":
-                c.create_rectangle(x-6, y-6, x+6, y+6, fill="#34d399", outline="")
-                c.create_text(x + 11, y, anchor="w", text=f"QR{qr}", fill="#a7f3d0")
-            elif role == "WAITING" or qr in self.intersections:
-                color = "#fbbf24" if role == "WAITING" else "#fb923c"
-                c.create_rectangle(x-4, y-4, x+4, y+4, fill=color, outline="")
-        for row in range(2, 12):
-            _, y = point(1, row)
-            c.create_text(25, y, text=f"{row - 1:02}", fill="#b6c6dd", font=("Segoe UI", 9))
-            for col in range(1, 11):
-                x, _ = point(col, row)
-                c.create_rectangle(x - sx*.38, y - sy*.37, x + sx*.38, y - sy*.19,
-                                   fill="#416589", outline="")
-            for col in range(17, 27):
-                x, _ = point(col, row)
-                c.create_rectangle(x - sx*.36, y + sy*.2, x + sx*.36, y + sy*.35,
-                                   fill="#27646d", outline="")
+                c.create_rectangle(x-5, y-5, x+5, y+5, fill="#34d399", outline="")
+            elif qr in self.intersections:
+                c.create_rectangle(x-4, y-4, x+4, y+4, fill="#fb923c", outline="")
+            elif role == "TRANSFER":
+                c.create_rectangle(x-3, y-3, x+3, y+3, fill="#7f9cb4", outline="")
 
         selected = self.follow.get()
         if selected == "Tự chọn":
@@ -256,7 +265,7 @@ class FastWindow:
             if code == selected:
                 c.create_text(x, y - radius - 10, text=code, fill="#eff6ff", font=("Segoe UI", 8, "bold"))
         c.create_text(16, height - 17, anchor="w", fill="#adc4e0",
-                      text="Ô vàng: vùng đệm   ·   Ô cam: giao lộ   ·   Ô xanh: sạc   ·   Xe lam: di chuyển   ·   Xe tím: giao nhận   ·   Xe vàng: chờ quyền")
+                      text="Mũi tên: làn một chiều   ·   Ô cam: giao lộ   ·   Ô xanh: sạc   ·   Xe lam: di chuyển   ·   Xe tím: giao nhận")
 
 
 if __name__ == "__main__":

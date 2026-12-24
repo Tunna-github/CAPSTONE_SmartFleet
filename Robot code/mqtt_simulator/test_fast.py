@@ -4,61 +4,93 @@ import unittest
 from unittest.mock import Mock, patch
 
 from engine import Robot
+from fast_layout import CENTRAL_CROSSING, MAX_ACTIVE_MISSIONS, SCHEDULE, central_closure
 from fast_run import MAX_ROBOTS, FastRun, Job, robot_bays, warehouse_layout
 from fast_window import FastWindow
 
 
 class FastLayoutTests(unittest.TestCase):
-    def test_large_layout_fits_backend_and_all_robot_pairs_are_connected(self):
+    def test_layout_matches_v2_and_keeps_all_100_robots_off_main_lanes(self):
         scene, layout = warehouse_layout()
         self.assertEqual((layout["rows"], layout["columns"]), (18, 28))
-        self.assertEqual(len(scene["anchors"]), 243)
-        ids = {a["arucoId"] for a in scene["anchors"]}
-        self.assertEqual(len(ids), len(scene["anchors"]))
-        self.assertLess(max(ids), 250)
-        self.assertGreater(len(scene["corridors"]), len(ids) - 1)
-        self.assertEqual(ids, {cell["arucoId"] for row in layout["cells"] for cell in row if cell["type"] == "qr"})
-        coordinates = {p["arucoId"]: (p["row"], p["col"]) for p in scene["anchors"]}
-        for origin, destination in scene["corridors"]:
-            a, b = coordinates[origin], coordinates[destination]
-            for point, (row, column) in coordinates.items():
-                if point in (origin, destination):
-                    continue
-                self.assertFalse(a[0] == b[0] == row and min(a[1], b[1]) < column < max(a[1], b[1]))
-                self.assertFalse(a[1] == b[1] == column and min(a[0], b[0]) < row < max(a[0], b[0]))
-        neighbors = {qr: [] for qr in ids}
-        for first, second in scene["corridors"]:
-            neighbors[first].append(second)
-            neighbors[second].append(first)
-        buffers = {a["arucoId"] for a in scene["anchors"] if a["operationalRole"] == "WAITING"}
-        self.assertEqual(len(buffers), 8)
-        self.assertEqual(sum(p["operationalRole"] == "CHARGING" for p in scene["anchors"]), 4)
-        slots = [robot_bays(i) for i in range(MAX_ROBOTS)]
-        self.assertEqual(len({qr for pair in slots for qr in pair}), 200)
-        for start, end in slots:
-            paths = {start: (start,)}
-            queue = deque([start])
-            while queue:
-                current = queue.popleft()
-                for target in neighbors[current]:
-                    if target not in paths:
-                        paths[target] = (*paths[current], target)
-                        queue.append(target)
-            self.assertEqual(paths.keys(), ids)
-            self.assertGreaterEqual(len(paths[end]), 7)
-            self.assertTrue(buffers.intersection(paths[end]))
-            self.assertTrue(set(scene["intersections"]).intersection(paths[end]))
+        self.assertTrue(scene["directedLinks"])
+        self.assertEqual(layout["cells"][11][13]["displayName"], CENTRAL_CROSSING)
+        markers = {a["arucoId"]: a for a in scene["anchors"]}
+        self.assertEqual(len(markers), len(scene["anchors"]))
+        self.assertLess(max(markers), 250)
+        self.assertEqual(len(scene["intersections"]), 16)
+        self.assertEqual(sum(a["operationalRole"] == "CHARGING" for a in markers.values()), 3)
+        self.assertEqual(set(markers), {c["arucoId"] for row in layout["cells"] for c in row if c["type"] == "qr"})
+        bays = {qr for _, pair in SCHEDULE for qr in pair}
+        self.assertEqual(len(bays), 200)
+        self.assertTrue(all(markers[qr]["operationalRole"] == "TRANSFER"
+                            and markers[qr]["row"] not in (3, 7, 11, 15) for qr in bays))
+        edges = {tuple(edge) for edge in scene["corridors"]}
+        roads = {qr for qr, a in markers.items() if a["operationalRole"] == "NAVIGATION"}
+        for a, b in edges:
+            self.assertFalse(a in roads and b in roads and (b, a) in edges)
+            self.assertFalse(a in scene["intersections"] and b in scene["intersections"])
+        for reverse in (False, True):
+            neighbors = {qr: [] for qr in markers}
+            for u, v in edges:
+                a, b = (v, u) if reverse else (u, v)
+                neighbors[a].append(b)
+            seen, pending = {1}, deque([1])
+            while pending:
+                for node in neighbors[pending.popleft()]:
+                    if node not in seen:
+                        seen.add(node)
+                        pending.append(node)
+            self.assertEqual(seen, markers.keys())
 
-    def test_a_single_blocked_transfer_corridor_leaves_a_route(self):
+    def test_both_waves_reach_each_bay_with_other_robots_parked(self):
         from benchmark_routes import Warehouse
         warehouse = Warehouse()
-        start, end = robot_bays(1)
-        _, baseline = warehouse.path(start, end, set(), set(), {})
-        bridge = next(frozenset((a, b)) for a, b in zip(baseline, baseline[1:])
-                      if a in (240, 242, 245, 247) and b == a + 1)
-        _, detour = warehouse.path(start, end, {bridge}, set(), {})
-        self.assertEqual((detour[0], detour[-1]), (start, end))
-        self.assertNotIn(bridge, {frozenset(pair) for pair in zip(detour, detour[1:])})
+        starts = {start for _, (start, _) in SCHEDULE}
+        ends = set()
+        for _, (start, end) in SCHEDULE:
+            _, route = warehouse.path(start, end, set(), (starts | ends) - {start}, {})
+            self.assertTrue(route, (start, end))
+            starts.remove(start)
+            ends.add(end)
+        for _, (start, end) in reversed(SCHEDULE):
+            _, route = warehouse.path(end, start, set(), (starts | ends) - {end}, {})
+            self.assertTrue(route, (end, start))
+            ends.remove(end)
+            starts.add(start)
+
+    def test_central_closure_leaves_a_directed_detour(self):
+        from benchmark_routes import Warehouse
+        warehouse = Warehouse()
+        blocked = central_closure()
+        affected = 0
+        for start, end in (pair for _, pair in SCHEDULE):
+            _, original = warehouse.path(start, end, set(), set(), {})
+            if not blocked.intersection(frozenset(edge) for edge in zip(original, original[1:])):
+                continue
+            affected += 1
+            _, detour = warehouse.path(start, end, blocked, set(), {})
+            self.assertEqual((detour[0], detour[-1]), (start, end))
+            self.assertFalse(blocked.intersection(frozenset(edge) for edge in zip(detour, detour[1:])))
+        self.assertGreater(affected, 0)
+
+    def test_admission_limit_leaves_room_on_the_shortest_road_circuit(self):
+        scene, _ = warehouse_layout()
+        roads = {a["arucoId"]: [] for a in scene["anchors"] if a["operationalRole"] == "NAVIGATION"}
+        for start, end in scene["corridors"]:
+            if start in roads and end in roads:
+                roads[start].append(end)
+        for start in roads:
+            pending = deque([(start, 0)])
+            seen = {start}
+            while pending:
+                current, distance = pending.popleft()
+                for end in roads[current]:
+                    if end == start:
+                        self.assertGreater(distance + 1, MAX_ACTIVE_MISSIONS)
+                    if end not in seen:
+                        seen.add(end)
+                        pending.append((end, distance + 1))
 
     def test_robot_and_task_bounds(self):
         stack = Mock()
@@ -85,23 +117,26 @@ class FastLayoutTests(unittest.TestCase):
         emit, bus = Mock(), Mock()
         run = FastRun(Mock(), 1, 1, emit)
         code = "FAST001"
-        robot = Robot(code, 29, "E", 85, Mock(), Mock(), fast=True)
+        start, _ = robot_bays(0)
+        first_road = next(b for a, b in warehouse_layout()[0]["corridors"] if a == start
+                          and run.markers[b]["operationalRole"] == "NAVIGATION")
+        robot = Robot(code, start, "N", 85, Mock(), Mock(), fast=True)
         run.revision, robot.map, robot.connected = 6, {"mapRevision": 6}, True
         robot.state = "TRAVELLING"
-        robot.mission = {"waypoints": [run.markers[29], run.markers[220]]}
+        robot.mission = {"waypoints": [run.markers[start], run.markers[first_road]]}
         robot.index = 1
         robot.travel_seconds, robot.segment_elapsed = 0.8, 0.3
         run.robots[code] = robot
 
         run.snapshot(bus)
         pose = bus.publish.call_args.args[2]
-        self.assertEqual((pose["x"], pose["y"], pose["mapRevision"]), (10.75, 2, 6))
-        self.assertEqual(robot.position, 29)
+        self.assertEqual((pose["x"], pose["y"], pose["mapRevision"]), (3, 3.625, 6))
+        self.assertEqual(robot.position, start)
 
         robot.state = "PAUSED"
         run.snapshot()
         paused_pose = emit.call_args.args[1][0][0]
-        self.assertEqual(paused_pose[2:4], (10.75, 2))
+        self.assertEqual(paused_pose[2:4], (3, 3.625))
 
 
 class FastWindowTests(unittest.TestCase):
