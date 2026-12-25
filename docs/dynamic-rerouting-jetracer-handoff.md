@@ -21,6 +21,19 @@ Nếu laptop đã có nhánh cục bộ, dùng `git switch feat/dynamic-reroutin
 
 Các lệnh Docker ở trên dùng cấu hình PostgreSQL local mà laptop đã import. Giữ file `.env`, volume PostgreSQL và volume trạng thái Map 1 của laptop. Laptop chưa có database local dùng [hướng dẫn import SQL](local-database.md). Nếu vừa import hoặc broker chưa mở ra hotspot, làm mục **Kết nối lại R03 sau khi import trên Windows** để bật MQTT workers và kiểm tra IP/cổng broker. Giữ overlay `compose.physical-line.yaml` đang dùng cho hai xe thật.
 
+## Cập nhật giao diện 2D khi stack 8080 đã chạy
+
+Nếu laptop đã chạy phiên bản Dynamic Rerouting trên nhánh này và backend đang hoạt động, tải commit mới và build riêng web.
+
+```powershell
+git switch feat/dynamic-rerouting-100-robot-qa
+git pull --ff-only origin feat/dynamic-rerouting-100-robot-qa
+docker compose up -d --build --no-deps --wait web
+Invoke-RestMethod http://localhost:8080/healthz
+```
+
+Mở [Live tracking & handover](http://localhost:8080/simulation). Bản đồ 2D mở trực tiếp, hiển thị tuyến do backend tính, đoạn đường đang giữ quyền và xe đang chờ qua giao lộ. Chọn robot để xem checkpoint kế tiếp, số lần đổi tuyến và tiến độ giao nhận. Nếu máy chưa chạy stack hoặc chưa cập nhật bản Dynamic Rerouting, dùng quy trình cập nhật đầy đủ ở trên.
+
 ## Kiểm thử trên Map 1
 
 1. Mở [SmartFleet 8080](http://localhost:8080) và kiểm tra Map 1 đang hoạt động. Bật hotspot nếu cấu hình xe dùng hotspot. Mỗi JetRacer dùng `robotCode` và MQTT client ID riêng. `brokerHost` trỏ tới IP hotspot của laptop điều phối. Dùng controller ROS Melodic và cấu hình camera đã xác minh cho từng xe.

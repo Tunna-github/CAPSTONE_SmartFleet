@@ -2,7 +2,7 @@ import { test, expect, type Page } from "@playwright/test";
 
 async function setup(page: Page, role = "Administrator") {
   const user = { userId: 42, fullName: role, roles: [role] };
-  const state = { available: true, mapKey: "map1", warehouseId: 2, mapRevision: 5, revision: 0, blockedReason: "", blockedQrIds: [] as number[],
+  const state = { available: true, mapKey: "map1", warehouseId: 2, mapRevision: 5, revision: 0, activeMode: "HYBRID", blockedReason: "", blockedQrIds: [] as number[],
     robots: [{ robotCode: "R01", enabled: true, arucoId: 0, headingDeg: 0 }, { robotCode: "R02", enabled: true, arucoId: 4, headingDeg: -90 }],
     physicalRobots: [{ robotCode: "R03", connectionStatus: "ONLINE", arucoId: 6 }], checkpoints: [0, 2, 3, 4, 5, 6, 7, 8].map(arucoId => ({ arucoId })),
     operation: null as null | { id: string; state: string; message: string; backupReady: boolean } };
@@ -75,7 +75,7 @@ test("Admin selects one virtual robot at QR4 without editing physical camera pos
   expect(requests[0].robots).toEqual([{ robotCode: "R01", enabled: true, arucoId: 4, headingDeg: -90 }, { robotCode: "R02", enabled: false, arucoId: 4, headingDeg: -90 }]);
 });
 
-test("zero virtual robots switches every viewer to the physical 2D map after completion", async ({ page }) => {
+test("Tracking stays in 2D after enabling physical-only mode", async ({ page }) => {
   const { state, requests } = await setup(page); await page.goto("/simulation");
   const panel = page.getByRole("region", { name: "Simulation robot setup" });
   await panel.getByRole("checkbox", { name: "Enable simulated R01" }).uncheck();
@@ -84,10 +84,11 @@ test("zero virtual robots switches every viewer to the physical 2D map after com
   await panel.getByRole("checkbox", { name: /I confirm/ }).check();
   await panel.getByRole("button", { name: "Apply simulation setup" }).click();
   state.robots.forEach(r => { r.enabled = false; });
+  state.activeMode = "PHYSICAL_ONLY";
   state.operation = { id: String(requests[0].requestId), state: "SUCCEEDED", message: "Camera verified", backupReady: true };
   await page.clock.fastForward(4100);
-  await expect(page.getByText(/Physical-only demo selected/)).toBeVisible();
-  await expect(page.getByRole("button", { name: "Fleet map 2D" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByText(/Active mode: PHYSICAL ONLY/)).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Fleet map 2D" })).toBeVisible();
 });
 
 for (const role of ["Warehouse Operator", "Maintenance Technician"]) test(`${role} does not see simulation setup`, async ({ page }) => {

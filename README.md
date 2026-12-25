@@ -48,8 +48,8 @@ work before this explicit physical scene upgrade. See
 [dual-lane charging](docs/dual-lane-charging.md) for the workflow, map editor,
 recovery and acceptance tests.
 
-For a portable isolated demo with PostgreSQL, MQTT, two Webots robots, live 2D
-tracking and shared 3D viewing, run `python tools/setup_demo.py` then
+For a portable isolated demo with PostgreSQL, MQTT, two Webots robots and live
+2D fleet tracking, run `python tools/setup_demo.py` then
 `docker compose up -d --build`. Open http://localhost:8080. See
 [simulation deployment](docs/simulation-deployment.md) for accounts, LAN viewing,
 deployment and map/world commissioning constraints.
@@ -184,7 +184,7 @@ Deploy the matching `Webots_Full_Mission_Controller` driver/module/calibration i
 the Webots project and reload the world. The legacy JetRacer CIRCLE adapter does
 not implement this handshake and still needs its separate hardware integration.
 
-Live tracking, persistent Webots viewer and pickup/delivery handover workflow: [workspace guide](docs/live-tracking-workspace.md).
+See the [workspace guide](docs/live-tracking-workspace.md) for live 2D tracking and pickup and delivery handover.
 
 Task endpoints: both selectors show all saved QR points. The SIM preset enables QR0, QR2–QR8 for both pickup and delivery via TRANSFER stations; QR1 remains visible and transit-only. P1/QR2 and D1/QR7 are examples, not exclusive choices. See [FE-02 scope clarification](docs/warehouse-station-management.md#scope-clarification-any-eligible-qr-can-be-a-task-endpoint).
 

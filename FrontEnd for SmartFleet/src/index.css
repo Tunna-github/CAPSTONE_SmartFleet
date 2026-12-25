@@ -276,19 +276,15 @@ html, body, #root {
 .tracking-workspace { display: grid; grid-template-columns: minmax(0, 1fr) 350px; gap: 16px; flex: 1; min-height: 640px; }
 .tracking-stage { display: flex; min-width: 0; min-height: 0; flex-direction: column; overflow: hidden; }
 .tracking-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 12px; border-bottom: 1px solid var(--border-subtle); }
+.tracking-toolbar h2 { font-size: 16px; font-weight: 600; }
+.tracking-traffic-link { color: var(--primary); font-size: 12px; text-decoration: underline; text-underline-offset: 3px; }
 .sf-segmented { display: inline-flex; gap: 3px; background: var(--surface-3); border: 1px solid var(--border-subtle); border-radius: 9px; padding: 3px; }
 .sf-segmented button { padding: 8px 12px; border-radius: 6px; font-size: 12px; font-weight: 600; color: var(--text-muted); white-space: nowrap; }
 .sf-segmented button[aria-pressed=true] { background: var(--surface-2); color: var(--text-primary); box-shadow: 0 1px 4px #00000012; }
 .tracking-robot-filter { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 .tracking-robot-filter .sf-input { width: 116px; min-height: 36px; padding: 6px 9px; }
-.tracking-viewport { flex: 1; min-height: 380px; position: relative; background: var(--surface-3); }
-.tracking-view { position: absolute; inset: 0; flex-direction: column; }
-.tracking-stage-footer { display: flex; flex-wrap: wrap; gap: 8px 18px; padding: 10px 14px; border-top: 1px solid var(--border-subtle); color: var(--text-muted); font-size: 10px; line-height: 1.6; }
-.tracking-stage-footer > span:first-child { white-space: nowrap; }
-.tracking-placeholder { display: flex; flex: 1; flex-direction: column; align-items: center; justify-content: center; padding: 32px; text-align: center; background-image: radial-gradient(var(--border-subtle) 1px, transparent 1px); background-size: 24px 24px; }
-.tracking-placeholder h2 { font-size: 18px; font-weight: 600; margin: 16px 0 8px; }
-.tracking-placeholder p { color: var(--text-muted); font-size: 13px; max-width: 330px; line-height: 1.8; margin-bottom: 20px; }
-.tracking-placeholder-symbol { border: 1px solid var(--border-medium); border-radius: 20px; width: 68px; height: 68px; line-height: 68px; font-size: 36px; background: var(--surface-1); color: var(--primary); }
+.tracking-viewport { display: flex; flex: 1; min-height: 380px; background: var(--surface-3); }
+.tracking-viewport > .ops-tracking-map { flex: 1; height: auto; min-width: 0; }
 .operations-panel { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
 .operations-panel-heading { display: flex; align-items: center; justify-content: space-between; padding: 18px 20px; border-bottom: 1px solid var(--border-subtle); }
 .operations-panel-heading h2 { font-weight: 600; font-size: 16px; letter-spacing: -.02em; }
@@ -450,7 +446,6 @@ html, body, #root {
     .is-collapsed .sidebar-links button { min-height: 42px; padding: 9px; }
     .is-collapsed .sidebar-account { padding: 8px 5px; }
     .is-collapsed .sidebar-safety { padding: 0 5px 8px; }
-    .tracking-toolbar .sf-segmented button { padding-inline: 8px; }
     .tracking-robot-filter { flex-wrap: wrap; }
 }
 .admin-overview section[aria-label="Operational summary"] .grid > div { background: var(--surface-1) !important; border-top: 2px solid var(--primary); }

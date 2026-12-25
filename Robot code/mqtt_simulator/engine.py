@@ -1,7 +1,12 @@
 """Virtual checkpoint controller for the isolated SmartFleet MQTT demo."""
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
+import sys
 from uuid import uuid4
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from Webots_Full_Mission_Controller.simulation_battery import SimulatedBattery, is_charging_checkpoint
 
 
 HEADINGS = {"N": 0, "E": -90, "S": 180, "W": 90}
@@ -24,7 +29,10 @@ class Robot:
         allowed_fast = fast and code.startswith("FAST") and code[4:].isdigit() and 1 <= int(code[4:]) <= 100
         if (code not in IDENTITIES and not allowed_fast) or heading not in HEADINGS or not 0 <= battery <= 100:
             raise ValueError("Invalid demo robot, heading or battery.")
-        self.code, self.position, self.heading, self.battery = code, start, HEADINGS[heading], battery
+        self.code, self.position, self.heading = code, start, HEADINGS[heading]
+        self.battery = SimulatedBattery(None, code, battery)
+        self.battery_updated_at = None
+        self.delivery_checkpoint = None
         self.send, self.log = send, log
         self.session = str(uuid4())
         self.travel_seconds = 0.65 if fast else 2
@@ -32,6 +40,7 @@ class Robot:
         self.route_review = fast
         self.route_changes = 0
         self.segment_elapsed = 0
+        self.segment_distance = 0
         self.last_motion_at = None
         self.telemetry_seconds = 4 if fast else 1.5
         self.map = self.mission = self.pending = self.directive = self.intersection = None
@@ -40,10 +49,9 @@ class Robot:
         self.index = 0
         self.connected = False
         self.ready = False
+        self.can_charge_in_place = False
         self.lidar = "CLEAR"
         self.map_request = None
-        self.model_revision = 0
-        self.recharge_id = None
         self.next_heartbeat = self.next_lidar = self.next_action = 0
         self.last_completed_task = None
         self.progress_fault = None
@@ -87,6 +95,7 @@ class Robot:
         self.connected = connected
         self.ready = False
         if not connected:
+            self.battery_updated_at = None
             self.directive = self.pending = self.pause_context = None
             self.state = "OFFLINE"
         elif not was_connected and self.mission:
@@ -98,6 +107,7 @@ class Robot:
 
     def restart(self):
         self.session = str(uuid4())
+        self.battery_updated_at = None
         if self.mission:
             self.fail("Simulated controller restart during mission; recovery required")
         else:
@@ -125,6 +135,7 @@ class Robot:
         if self.map and checkpoint not in {m["arucoId"] for m in self.map["markers"]}:
             raise ValueError("Checkpoint does not belong to the active map.")
         self.position, self.heading = checkpoint, HEADINGS[heading]
+        self.delivery_checkpoint = None
         self.mission = self.pending = self.directive = self.intersection = self.map_request = None
         self.ready, self.state, self.next_action = False, "LOCALIZING", 0
 
@@ -144,13 +155,26 @@ class Robot:
                 and d.get("intersectionArUcoId") == crossing
                 and (crossing is None or (d["mode"] == "GO" and d.get("intersectionGranted") is True)))
 
+    def stopped_idle(self):
+        return (self.connected and self.ready and self.state == "IDLE"
+                and self.mission is None and self.intersection is None)
+
+    def at_charging_checkpoint(self):
+        if not self.stopped_idle() or not self.can_charge_in_place or not self.map:
+            return False
+        marker = next((m for m in self.map["markers"] if m["arucoId"] == self.position), None)
+        return is_charging_checkpoint(marker, self.delivery_checkpoint == (self.map["mapRevision"], self.position))
+
     def tick(self, now):
         if not self.connected:
             return
+        if self.battery_updated_at is not None:
+            self.battery.update(now - self.battery_updated_at, 0, charging=self.at_charging_checkpoint())
+        self.battery_updated_at = now
         if now >= self.next_heartbeat:
-            self.report("telemetry", batteryPercent=self.battery, heading=self.heading,
+            self.report("telemetry", batteryPercent=round(self.battery.percent, 2), heading=self.heading,
                         localizationStatus="LOCALIZED" if self.ready else "LOCALIZING",
-                        simulationBatteryModelRevision=self.model_revision, simulationRechargeId=self.recharge_id)
+                        simulationBatteryModelRevision=self.battery.model_revision, simulationRechargeId=self.battery.recharge_id)
             self.next_heartbeat = now + self.telemetry_seconds
         if now >= self.next_lidar:
             self.report("lidar", status=self.lidar, distanceCm=12 if self.lidar == "CRITICAL" else None,
@@ -193,12 +217,15 @@ class Robot:
             else:
                 self.start_travelling(now)
             return
-        if self.travel_duration:
-            if self.last_motion_at is not None:
-                self.segment_elapsed += min(now - self.last_motion_at, 0.2)
-            self.last_motion_at = now
-            if self.segment_elapsed < self.travel_seconds:
-                return
+        elapsed = min(self.travel_seconds - self.segment_elapsed, now - self.last_motion_at, 0.2)
+        self.segment_elapsed += elapsed
+        self.last_motion_at = now
+        self.battery.update(0, self.segment_distance * elapsed / self.travel_seconds)
+        if self.battery.percent <= 0:
+            self.fail("Simulated battery depleted; Maintenance recovery required")
+            return
+        if self.segment_elapsed < self.travel_seconds:
+            return
         if self.progress_fault == "MISSED_CHECKPOINT":
             self.progress_fault = None
             self.lose_localization()
@@ -214,7 +241,8 @@ class Robot:
     def begin_segment(self, now):
         self.index += 1
         points = self.mission["waypoints"]
-        target = points[self.index]
+        origin, target = points[self.index - 1:self.index + 1]
+        self.segment_distance = (abs(origin["row"] - target["row"]) + abs(origin["col"] - target["col"])) * self.map["metersPerGridCell"]
         self.segment_elapsed = 0
         self.last_motion_at = None
         if self.travel_duration:
@@ -233,7 +261,7 @@ class Robot:
     def start_travelling(self, now):
         self.state = "TRAVELLING"
         self.last_motion_at = now
-        self.next_action = now if self.travel_duration else now + self.travel_seconds
+        self.next_action = now
 
     def receive(self, now, topic, data):
         if topic == "localization-map" and self.state == "LOCALIZING" and data.get("eventId") == self.map_request:
@@ -243,10 +271,11 @@ class Robot:
             else:
                 self.state, self.next_action = "IDLE", now
         elif topic == "battery-config" and self.map and data.get("mapRevision") == self.map["mapRevision"]:
-            self.model_revision = data["modelRevision"]
-            request_id = data.get("rechargeRequestId")
-            if request_id and not self.mission and request_id != self.recharge_id:
-                self.battery, self.recharge_id = data["rechargeTargetPercent"], request_id
+            try:
+                if self.battery.configure(data, self.map["mapRevision"], self.stopped_idle()):
+                    self.next_heartbeat = now
+            except (ValueError, TypeError) as ex:
+                self.log(self.code, "Rejected battery configuration: " + str(ex))
         elif topic == "nav-control":
             epoch, sequence = data.get("epoch"), data.get("sequence")
             if data.get("robotCode") != self.code or not isinstance(epoch, str) or not epoch or type(sequence) is not int:
@@ -277,12 +306,13 @@ class Robot:
     def command(self, now, data):
         kind = data.get("command")
         if kind == "EXECUTE_TASK":
-            if self.mission or not self.ready or self.state != "IDLE":
+            if not self.stopped_idle() or self.battery.percent <= 0:
                 return
             points = data.get("waypoints", [])
             if not points or points[0]["arucoId"] != self.position or data["mapRevision"] != self.map["mapRevision"]:
                 self.log(self.code, "Rejected route: start checkpoint or map revision mismatch")
                 return
+            self.delivery_checkpoint = None
             self.mission, self.index, self.ready, self.state = data, 0, False, "STARTING"
             self.status(now, "MISSION_STARTED")
         elif kind in ("PAUSE_TASK", "CANCEL_STOP", "FORCE_CANCEL", "RESUME_TASK"):
@@ -353,6 +383,7 @@ class Robot:
                 self.fail(event + " rejected: " + reason)
         elif event == "READY":
             self.ready, self.next_action = True, now + 5
+            self.can_charge_in_place = data.get("canChargeInPlace") is True
         elif event == "MISSION_STARTED":
             self.checkpoint(now, "WAYPOINT_REACHED")
         elif event in ("SCAN", "APPROACH"):
@@ -401,7 +432,9 @@ class Robot:
             self.begin_segment(now)
         elif event == "MISSION_COMPLETED":
             self.last_completed_task = self.mission["taskId"]
+            self.delivery_checkpoint = (self.map["mapRevision"], self.position)
             self.mission, self.state, self.next_action = None, "IDLE", now
+            self.next_heartbeat = now
         elif event == "CONTROL_RESUMED":
             self.control_replies[pending.body["commandId"]] = pending.body
             self.state, self.pause_context, self.next_action = self.paused_state, None, now

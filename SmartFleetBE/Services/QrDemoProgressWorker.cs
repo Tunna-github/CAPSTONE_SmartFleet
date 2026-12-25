@@ -27,7 +27,7 @@ public sealed class QrDemoProgressWorker(IServiceScopeFactory scopes, IConfigura
                 using var scope = scopes.CreateScope();
                 var db = scope.ServiceProvider.GetRequiredService<SmartFleetDbContext>();
                 var robot=await db.Robots.Where(r=>r.RobotCode==parts[2] && r.IsActive)
-                    .Select(r=>new {r.RobotType,r.WarehouseId}).SingleOrDefaultAsync(stoppingToken);
+                    .Select(r=>new {r.RobotType,r.WarehouseId,r.OperationalStatus}).SingleOrDefaultAsync(stoppingToken);
                 if(robot==null) return;
                 var robotType=robot.RobotType;
                 if (!routes.SupportsWarehouse(robot.WarehouseId))
@@ -47,10 +47,16 @@ public sealed class QrDemoProgressWorker(IServiceScopeFactory scopes, IConfigura
                             .CanReleasePhysicalJournalAsync(parts[2], recovery.TaskId, recovery.AssignmentId,
                                 recovery.MissionId, stoppingToken);
                     if (released) routes.RequireFreshLocalization(parts[2]);
+                    var chargingStations = robotType != "SIMULATION" ? null : await db.StationCheckpoints
+                        .Where(p => p.WarehouseId == robot.WarehouseId &&
+                            p.Station.IsActive && p.Station.Zone.IsActive && p.Station.Zone.Warehouse.IsActive &&
+                            (p.Station.StationType == "WAITING" || p.Station.StationType == "CHARGING"))
+                        .Select(p => new { p.ArucoId, p.Station.StationType })
+                        .ToDictionaryAsync(p => p.ArucoId, p => p.StationType, stoppingToken);
                     await publisher.PublishAsync($"smartfleet/robot/{parts[2]}/localization-map",
                         JsonSerializer.Serialize(new { eventId = report.EventId, serverTimeUtc = DateTime.UtcNow,
                             lineDemoAllowed = robotType=="PHYSICAL" && PhysicalLineDemoPolicy.Allows(configuration,parts[2]),
-                            map = routes.GetLocalizationMap(), recoveredJournal = released ? recovery : null }, Options), stoppingToken);
+                            map = routes.GetLocalizationMap(chargingStations), recoveredJournal = released ? recovery : null }, Options), stoppingToken);
                     return;
                 }
                 var tracksLocalization = report.Event is "READY" or "LOCALIZATION_LOST" or "CHARGE_WAYPOINT";
@@ -67,9 +73,12 @@ public sealed class QrDemoProgressWorker(IServiceScopeFactory scopes, IConfigura
                 {
                     var localization = routes.ReceiveProgress(parts[2], report);
                     result = new(localization.Accepted, localization.Reason);
-                }                var ack = publisher.PublishAsync($"smartfleet/robot/{parts[2]}/qr-progress-ack", JsonSerializer.Serialize(new
+                }
+                var canChargeInPlace = report.Event == "READY" && result.Accepted && robotType == "SIMULATION"
+                    && robot.OperationalStatus is "AVAILABLE" or "CHARGING";
+                var ack = publisher.PublishAsync($"smartfleet/robot/{parts[2]}/qr-progress-ack", JsonSerializer.Serialize(new
                 { eventId = report.EventId, missionId = report.MissionId, accepted = result.Accepted,
-                    reason = result.Reason, action = result.Action, route = result.Route }, Options), stoppingToken);
+                    reason = result.Reason, action = result.Action, route = result.Route, canChargeInPlace }, Options), stoppingToken);
                 try
                 {
                     if (result.CheckpointAdvanced && report.MapRevision is int acceptedRevision)

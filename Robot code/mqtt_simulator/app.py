@@ -235,7 +235,7 @@ class Window:
             elif action in ("block", "scan", "clear"):
                 robot.lidar = {"block": "CRITICAL", "scan": "NO_SCAN_DATA", "clear": "CLEAR"}[action]
             elif action == "battery":
-                robot.battery = 9
+                robot.battery.percent = 9
             elif action in ("drop_ack", "duplicate"):
                 robot.ack_fault = "DROP" if action == "drop_ack" else "DUPLICATE"
             elif action == "restart":

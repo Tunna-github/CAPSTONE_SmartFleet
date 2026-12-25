@@ -8,7 +8,8 @@ from pathlib import Path
 from statistics import mean
 import time
 
-from fast_run import FastRun, Stack, fast_stack_lock, robot_bays, warehouse_layout
+from fast_layout import MAX_ACTIVE_MISSIONS, SCHEDULE, central_closure, robot_bays, warehouse_layout
+from fast_run import FastRun, Stack, fast_stack_lock
 
 
 @dataclass
@@ -33,7 +34,8 @@ class Warehouse:
         self.links = {p: [] for p in self.points}
         for a, b in layout["corridors"]:
             self.links[a].append(b)
-            self.links[b].append(a)
+            if not layout["directedLinks"]:
+                self.links[b].append(a)
         self.intersections = set(layout["intersections"])
 
     def distance(self, origin, destination):
@@ -78,20 +80,22 @@ def cycles(waiting_for):
     return result
 
 
-def run(warehouse, count, rerouting, scenario, timeout=450):
+def run(warehouse, count, rerouting, scenario, timeout=None):
+    timeout = timeout or max(450, count * 15)
     robots = []
     for index in range(count):
         start, end = robot_bays(index)
         _, path = warehouse.path(start, end, set(), set(), Counter())
         robots.append(RobotRun(start, end, path))
-    closed = set()
+    incident_edges = central_closure() if scenario == "closure" else set()
     active_cycles = set()
     deadlocks = 0
     real_changes = 0
+    admitted = set()
+    pending = list(range(count))
     for second in range(1, timeout + 1):
-        if scenario == "closure":
-            # Incident starts after all initial routes have been frozen.
-            closed = {frozenset((240, 241)), frozenset((242, 243))} if 2 <= second < 55 else set()
+        # Incident starts after all initial routes have been frozen.
+        closed = incident_edges if 2 <= second < 140 else set()
         for robot in robots:
             if robot.next_point is not None and robot.arrival == second:
                 robot.position = robot.next_point
@@ -101,15 +105,26 @@ def run(warehouse, count, rerouting, scenario, timeout=450):
                     robot.completed = second + 2  # fixed simulated delivery handover
         if all(r.completed > 0 for r in robots):
             break
+        admitted.difference_update(i for i, robot in enumerate(robots) if 0 < robot.completed <= second)
+        active_groups = {SCHEDULE[i][0] for i in admitted}
+        for i in pending[:]:
+            if len(admitted) >= MAX_ACTIVE_MISSIONS:
+                break
+            group = SCHEDULE[i][0]
+            if group in active_groups:
+                continue
+            admitted.add(i)
+            active_groups.add(group)
+            pending.remove(i)
         # Both directions share one segment. Its source and destination remain
         # reserved until the cart confirms arrival.
         occupied = {r.position: i for i, r in enumerate(robots)}
         occupied.update({r.next_point: i for i, r in enumerate(robots) if r.next_point is not None})
-        queues = Counter(r.path[1] for r in robots if r.next_point is None and len(r.path) > 1
-                         and r.path[1] in warehouse.intersections)
+        queues = Counter(robots[i].path[1] for i in admitted if robots[i].next_point is None
+                         and len(robots[i].path) > 1 and robots[i].path[1] in warehouse.intersections)
         waiting_for = {}
         for i, r in enumerate(robots):
-            if r.completed or r.next_point is not None or len(r.path) < 2:
+            if i not in admitted or r.completed or r.next_point is not None or len(r.path) < 2:
                 continue
             target = r.path[1]
             blocked = target in occupied or frozenset((r.position, target)) in closed

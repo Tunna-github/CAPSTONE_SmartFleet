@@ -35,6 +35,7 @@ export default function MissionOperationsPanel({ missions, selectedRobot, onSele
         .sort((a, b) => Number(canConfirm(b)) - Number(canConfirm(a)) ||
             Number(needsTransfer(b)) - Number(needsTransfer(a)) || b.missionId - a.missionId);
     const current = selectedRobot ? active.find(m => m.robotCode === selectedRobot) : active[0];
+    const nextCheckpoint = current?.waypoints?.[current.nextWaypointIndex];
     const station = (id: number, type: string, stationId?: number | null, warehouseId?: number) => {
         const s = catalog?.stations.find(s => (stationId != null ? s.stationId === stationId : s.arucoId === id &&
             (warehouseId == null || s.warehouseId === warehouseId)) && (s.type === type || s.type === "TRANSFER"));
@@ -64,6 +65,8 @@ export default function MissionOperationsPanel({ missions, selectedRobot, onSele
                     <h3 className="sf-muted text-xs font-medium">{missionLabels[current.missionStatus] ?? current.missionStatus.replace(/_/g, " ")}</h3>
                     {needsTransfer(current) && <span className="sf-badge sf-badge-amber">{canConfirm(current) ? "Action required" : "Awaiting confirmation"}</span>}
                 </div>
+                {!!current.routeVersion && <p className="mt-2 text-xs font-medium text-[var(--primary)]">Route updates · {current.routeVersion}</p>}
+                {nextCheckpoint && <p className="mt-1 text-xs sf-muted">Next planned checkpoint · QR{nextCheckpoint.arucoId}</p>}
                 <details className="mission-route-details mt-3" open={admin || !needsTransfer(current)}>
                 <summary className="text-xs sf-muted">QR{current.pickupArUcoId} → QR{current.deliveryArUcoId} <span className="float-right">Route details</span></summary>
                 <div className="handover-route">

@@ -11,9 +11,11 @@ Tính năng phát triển ngày 29/11/2026. Bản kiểm thử dùng Docker/Post
 
 ## Robot mô phỏng
 
-Webots không còn gửi pin cố định 85%. Mô hình giảm pin theo quãng đường bánh xe đo bằng encoder và thời gian simulation đang hoạt động. Đứng chờ cũng có hao pin nhỏ. Trạng thái lưu tại `/state/.smartfleet-battery-R01.json` và tương tự cho R02; restart controller không tự nạp đầy.
+Webots đo quãng đường bằng encoder. MQTT Simulator (8096) và Fast Simulation (8097) dùng chiều dài đoạn trên bản đồ và tiến độ di chuyển của robot. Cả hai gửi mức pin thực của mô hình qua MQTT. Webots lưu pin tại `/state/.smartfleet-battery-R01.json` (tương tự cho R02). Phiên Fast Simulation mới bắt đầu với 85%. Trên 8096 có thể chọn pin khởi tạo.
 
 Mô hình mặc định: 0,35 điểm phần trăm/mét và 0,03 điểm phần trăm/phút idle. Đây là thông số demo, không phải đặc tính pin JetRacer. Khi đổi mô hình, backend chờ controller xác nhận revision mới trước khi giao task. Hết pin mô phỏng thì controller dừng; không giả hoàn thành nhiệm vụ.
+
+Robot mô phỏng sạc tại chỗ với tốc độ 12 điểm phần trăm/phút đến tối đa 100%. Robot phải đứng yên, đã xác nhận vị trí và đang rảnh tại mốc có vai trò `WAITING` hoặc `CHARGING`, hoặc tại trạm giao cuối sau khi backend xác nhận nhiệm vụ hoàn tất. Webots tính bằng thời gian mô phỏng. Khi chờ xác nhận hàng, chờ giao lộ, Pause, hoặc Recovery, robot chưa đủ điều kiện sạc tại chỗ.
 
 Maintenance bấm **Simulate manual recharge**, nhập mức pin mong muốn, lý do và xác nhận xe ảo dừng. Backend không ghi ngay một giá trị pin giả vào Robots: yêu cầu được lưu, gửi qua MQTT và chỉ hoàn tất khi controller đứng yên/không có mission hoặc safety hold xác nhận. Không cho sạc khi còn assignment ACTIVE hoặc chu kỳ sạc chưa xong. Gửi lại cùng request ID và nội dung không nạp đầy lần nữa.
 

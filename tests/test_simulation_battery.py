@@ -38,6 +38,15 @@ class SimulationBatteryTests(unittest.TestCase):
         self.battery.step(60, 0, 0)
         self.assertAlmostEqual(84.97, self.battery.percent)
 
+    def test_charging_needs_a_stationary_encoder_sample_and_caps_at_full(self):
+        self.battery.step(0, 0, 0)
+        self.battery.step(30, 0, 0, charging=True)
+        self.assertAlmostEqual(91, self.battery.percent)
+        self.battery.step(35, 1/.033, 1/.033, charging=True)
+        self.assertAlmostEqual(91 - .35 - 5/60*.03, self.battery.percent)
+        self.battery.step(120, 1/.033, 1/.033, charging=True)
+        self.assertAlmostEqual(100, self.battery.percent)
+
     def test_restart_keeps_battery_without_refill_or_old_encoder_jump(self):
         self.battery.step(0, 0, 0)
         self.battery.step(10, 10/.033, 10/.033)

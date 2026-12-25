@@ -39,7 +39,7 @@ async function confirm(page: Page) {
 for (const role of ["Warehouse Operator", "Maintenance Technician"]) test(`${role} cannot switch maps`, async ({ page }) => {
   const state = await setup(page, role); await page.goto("/simulation");
   await expect(page.getByRole("button", { name: "Map 1", exact: true })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Fleet map 2D", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Fleet map 2D", exact: true })).toBeVisible();
   expect(state.requests).toEqual([]);
 });
 test("Admin sees backup progress across server restart and the new active map", async ({ page }) => {

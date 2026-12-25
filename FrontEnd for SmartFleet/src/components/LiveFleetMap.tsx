@@ -201,8 +201,9 @@ export default function LiveFleetMap({ robots, selectedRobot, onSelectRobot, sho
         {!compact && !mapPresentation && legend}
         {!dashboard && <div className="px-3 pb-2 text-xs space-y-1" aria-label="Traffic permissions and corridor holds">
             <p className="sf-muted">Dashed lines show the planned route. Solid red shows a reserved corridor.</p>
-            {tracking && <p className="sf-muted">Green light: online · Dashed ring: last QR checkpoint · Gray: offline or stale position</p>}
+            {tracking && <p className="sf-muted">Select a checkpoint for its station name. Gray markers show offline robots or stale positions.</p>}
             {trafficUnavailable && <p className="sf-muted">Live traffic snapshot unavailable.</p>}
+            <div className={tracking ? "max-h-28 overflow-y-auto space-y-1" : "space-y-1"}>
             {segments.length > 0 && <ul className="flex flex-wrap gap-x-4">{segments.map(segment =>
                 <li key={segment.label}>{segment.label}</li>)}</ul>}
             {crossings.map(crossing => <p key={crossing.intersectionArUcoId}>
@@ -213,6 +214,7 @@ export default function LiveFleetMap({ robots, selectedRobot, onSelectRobot, sho
                         : "No entry grant"}
                 {crossing.waitingRobotCodes.length > 0 && " · Waiting: " + crossing.waitingRobotCodes.join(", ")}
             </p>)}
+            </div>
         </div>}
         <div className="flex flex-wrap items-center gap-2 px-3 py-2 border-y border-[var(--border-subtle)]" aria-label="Map view controls">
             <div className="inline-flex items-center gap-1">
@@ -248,7 +250,7 @@ export default function LiveFleetMap({ robots, selectedRobot, onSelectRobot, sho
                 {mapError ? "Warehouse map unavailable." : "Waiting for the saved warehouse map…"}
             </div> : mapPresentation ? <DashboardMap grid={warehouseLayout} links={links} directed={directedLinks} showDirections={directions}
                 scale={zoom} pan={pan} markers={markers} robots={robots} missions={active} routes={routes} traffic={liveTraffic}
-                selected={selected} onSelect={setSelected} catalog={mapPresentation.catalog} fleetFresh={mapPresentation.fleetFresh} />
+                selected={selected} onSelect={setSelected} catalog={mapPresentation.catalog} fleetFresh={mapPresentation.fleetFresh} compactLabels={!!tracking} />
             : <WarehouseGrid robots={markers} grid={warehouseLayout} links={links} focusQrNetwork showStationLabels={!compact}
             directedLinks={directedLinks}
             scale={zoom} panOffset={pan} showDirections={directions}

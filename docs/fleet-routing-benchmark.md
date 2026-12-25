@@ -1,6 +1,6 @@
 # Điều phối giao thông trên kho 100 robot
 
-Fast Simulation chạy trên cổng **8097** với PostgreSQL, broker MQTT và image riêng. Bản đồ cũ của các stack khác dùng cấu hình hiện tại của từng stack. Bản đồ kho mới gồm 243 checkpoint trên lưới 18×28, với 100 ô chờ tại nhánh lấy hàng, khu đóng gói và giao hàng, 4 ô sạc và 4 hành lang nối có vùng đệm. Mỗi robot có một ô chờ và một ô giao riêng.
+Fast Simulation chạy trên cổng **8097** với PostgreSQL, broker MQTT và image riêng. Warehouse Layout V2 có 250 checkpoint trên lưới 18×28, 16 giao lộ, 100 cặp ô ngoài luồng chính và ba ô sạc. Bốn trục ngang, năm trục dọc và các nhánh bay dùng chung tạo thành các vòng một chiều. Demo nhận tối đa sáu task đồng thời và mỗi nhóm chỉ xử lý một task để tránh lấp kín vòng ngắn nhất.
 
 ## Định tuyến lại trên backend
 
@@ -16,9 +16,11 @@ Dashboard hiển thị dự báo của mission đang chọn trong danh sách nhi
 python "Robot code/mqtt_simulator/benchmark_routes.py" --json routing-results.json
 ```
 
-Mô hình thời gian rời rạc dùng đúng đồ thị 8097 và cùng một task mỗi robot trong hai chế độ. Mỗi giây mô phỏng cập nhật tài nguyên hành lang và kiểm tra chu trình chờ. Kịch bản đóng đường khóa hai đoạn cầu QR240–QR241 và QR242–QR243 từ giây 2 đến giây 55, sau khi tuyến xuất phát đã được xác định. Kết quả này đo mô hình giao thông, còn lượt demo MQTT ở 8097 đi qua API và backend thật.
+Mô hình thời gian rời rạc dùng đồ thị V2 có hướng, cùng một task mỗi robot và cùng giới hạn nhận task trong hai chế độ. Kịch bản đóng đường khóa hai liên kết dọc qua giao lộ trung tâm QR1 từ giây 2 đến trước giây 140. Các xe còn đường vòng qua trục khác. Lượt mô hình 10, 25, 50 và 100 robot hoàn thành toàn bộ task với 0 chu trình chờ. Bộ kịch bản này chưa cho thấy sự khác biệt giữa bật và tắt định tuyến lại trên V2.
 
-Các số bên dưới theo thứ tự **tuyến cố định → định tuyến lại**. Thời gian chờ và hoàn thành tính trung bình. Throughput là số task hoàn thành mỗi phút mô phỏng. Cả hai chế độ hoàn thành toàn bộ task trong các lượt này.
+### Kết quả lịch sử trên bản đồ V1
+
+Các số bên dưới là của bản đồ V1 theo thứ tự **tuyến cố định → định tuyến lại**. Thời gian chờ và hoàn thành tính trung bình. Throughput là số task hoàn thành mỗi phút mô phỏng.
 
 | Kịch bản | Robot | Chờ (s) | Hoàn thành (s) | Quãng đường (m) | Task/phút | Deadlock | Đổi tuyến |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -39,7 +41,7 @@ Các số bên dưới theo thứ tự **tuyến cố định → định tuyế
 python "Robot code/mqtt_simulator/benchmark_routes.py" --live --robots 10 25 50 100 --json mqtt-results.json
 ```
 
-Mỗi lượt lưu volume của phiên 8097 trước khi tạo database demo mới. Chạy phép đo khi cửa sổ Fast Simulation đang dừng. Các điểm lấy/giao, số robot và thứ tự theo từng lối giống nhau trong hai chế độ. Thời gian live gồm API, MQTT, dừng xin quyền và xác minh hàng mô phỏng. Cột deadlock đếm chu trình chờ giữa các xe đứng yên kéo dài từ hai giây.
+Mỗi lượt lưu volume của phiên 8097 trước khi tạo database demo mới. Chạy phép đo khi cửa sổ Fast Simulation đang dừng. Các điểm lấy/giao, số robot và thứ tự theo từng lối giống nhau trong hai chế độ. Thời gian live gồm API, MQTT, dừng xin quyền và xác minh hàng mô phỏng. Cột deadlock đếm chu trình chờ giữa các xe đứng yên kéo dài từ hai giây. Bảng dưới đây ghi kết quả trên V1.
 
 | Robot | Hoàn tất | Chờ (s) | Hoàn thành (s) | Quãng đường (m) | Task/phút | Deadlock | Đổi tuyến |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |

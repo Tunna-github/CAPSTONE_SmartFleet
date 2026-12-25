@@ -10,7 +10,7 @@ const base = `http://127.0.0.1:${env.WEB_PORT || 8080}`;
 const out = process.env.SMARTFLEET_EVIDENCE_DIR; if (!out) throw Error("Set a private SMARTFLEET_EVIDENCE_DIR"); fs.mkdirSync(out, { recursive: true });
 const login = await fetch(base + "/api/v1/auth/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ usernameOrEmail: "admin", password: env.DEMO_ADMIN_PASSWORD }) });
 assert.equal(login.status, 200); const session = await login.json();
-const browser = await chromium.launch({ channel: "msedge", headless: true, args: ["--enable-webgl", "--ignore-gpu-blocklist"] });
+const browser = await chromium.launch({ channel: "msedge", headless: true });
 const results = [];
 const quick = process.argv.includes("--quick");
 const tasks = process.env.SMARTFLEET_QUICK_TASKS_FILE ? JSON.parse(fs.readFileSync(process.env.SMARTFLEET_QUICK_TASKS_FILE, "utf8")) : null;
@@ -23,7 +23,7 @@ try {
  await context.addInitScript(session => { localStorage.setItem("smartfleet_access_token", session.accessToken); localStorage.setItem("smartfleet_user", JSON.stringify(session.user)); }, session);
  const page = await context.newPage(); await page.goto(base + "/simulation");
  if (quick && targets[0] === "map2") {
-  await page.getByRole("button", { name: "Fleet map 2D", exact: true }).click();
+  await page.getByLabel("Live QR robot map").waitFor();
   await page.locator('[data-robot-code="R02"]').waitFor({ timeout: 30000 });
   await page.screenshot({ path: path.join(out, "verified-map1-2d.png"), fullPage: true });
  }
@@ -64,19 +64,10 @@ try {
    console.log("Independent Warehouse 1 route is eligible; Current Warehouse task remains blocked.");
   }
   await page.getByRole("button", { name: target === "map1" ? "Map 1 · Active" : "Map 2 · Active", exact: true }).waitFor();
-  await page.getByRole("button", { name: "Fleet map 2D", exact: true }).click();
+  await page.getByLabel("Live QR robot map").waitFor();
   await page.locator('[data-robot-code="R02"]').waitFor({ timeout: 30000 });
   await page.screenshot({ path: path.join(out, target + "-2d.png"), fullPage: true });
-  if (!quick) {
-  await page.getByRole("button", { name: "Webots 3D", exact: true }).click();
-  const connect = page.getByRole("button", { name: "Connect 3D", exact: true });
-  if (await connect.isVisible()) await connect.click();
-  await page.getByText("3D connected", { exact: true }).waitFor({ timeout: 180000 });
-  const frame = await (await page.locator('iframe[title="Live Webots 3D simulation"]').elementHandle()).contentFrame();
-  await frame.waitForFunction(() => document.body.innerText.trim() === "", undefined, { timeout: 180000 });
-  await page.screenshot({ path: path.join(out, target + "-3d.png"), fullPage: true });
-  }
-  results.push({ target, id: request.requestId, states, passed: true, backupVerified: true, rendered2DAnd3D: !quick });
+  results.push({ target, id: request.requestId, states, passed: true, backupVerified: true, rendered2D: true });
  }
  if (quick && tasks) {
   const auth = { Authorization: "Bearer " + operator.accessToken };

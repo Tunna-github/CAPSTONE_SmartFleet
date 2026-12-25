@@ -7,7 +7,7 @@ python tools/setup_demo.py
 docker compose up -d --build
 ```
 
-Open http://localhost:8080, sign in, and select **Simulation / Live Map** in the sidebar. **Fleet map 2D** shows measured positions, headings, planned mission routes, task state, connection and battery. **Connect 3D** opens the live Webots scene. You can pan/zoom the 3D camera; browser viewers cannot reset, pause or drive the simulation. Use the application's task and robot safety controls for authorized commands.
+Open [SmartFleet](http://localhost:8080), sign in and select **Live tracking & handover**. The 2D map opens directly with robot positions, planned routes, held corridors and intersection permissions. Use the mission panel to follow task progress and complete pickup and delivery.
 
 Usernames are `admin`, `operator`, `maintenance`. Each installation generates separate random passwords in its ignored `.env` (`DEMO_ADMIN_PASSWORD`, `DEMO_OPERATOR_PASSWORD`, `DEMO_MAINTENANCE_PASSWORD`). Do not commit or share the whole file. The demo uses its own PostgreSQL volume, MQTT network and two `SIMULATION` robots. It does not connect to the private Aiven database or the native broker on port 1883. Battery is a fixed Webots test value, not a physical battery measurement.
 
@@ -39,7 +39,7 @@ Set `SIMULATION_SECURE_COOKIES=true` in the server's private `.env` when TLS is 
 * Gray markers mean stale position. Yellow markers mean only a camera-confirmed QR is known. The frontend does not invent motion between checkpoints.
 * Routing excludes another robot's camera-confirmed QR and claimed corridor endpoints, including idle/offline robots. Losing heartbeat does not prove a road is physically clear. Runtime navigation also holds a robot before a destination claimed by another robot; a new camera checkpoint releases the previous corridor. These guards do not replace physical obstacle sensing.
 * Compose uses a single-thread LLVMpipe renderer with 128-bit vectors and bounded OpenCV/BLAS threads. During regression the default renderer reproducibly stopped all simulation steps on QR8 → QR7; limiting it to two threads alone did not resolve that case. The single-thread/128-bit run completed the problematic leg. Heartbeat and mission safety timeouts remain enforced, and failed load holds are preserved. This is a software-renderer workaround, not a hardware certification. `SIMULATION_RENDER_THREADS` can override the default `0`; validate stability before enabling parallel rendering. See the [Mesa environment settings](https://docs.mesa3d.org/envvars.html) and [LLVMpipe vector settings](https://docs.mesa3d.org/drivers/llvmpipe.html).
-* If Webots stops advancing, the viewer refuses new sessions without fresh pose reports and reports connection timeouts instead of loading forever. Check `docker compose logs --tail 100 webots backend`. A simulator restart resets the simulated scene to its saved starting positions; it does not resolve failed missions or confirm that their loads were recovered.
+* When simulated positions go stale, the tracking map labels the last reported pose. Check `docker compose logs --tail 100 webots backend` for telemetry and simulator status. Handle any failed missions and retained loads through Maintenance before returning the robots to service.
 
 ## Operation and validation
 
