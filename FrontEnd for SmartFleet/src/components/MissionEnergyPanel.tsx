@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { apiClient } from "../api/client";
-import { duration, type EnergyEstimate } from "../api/modules/energy";
+import type { EnergyEstimate } from "../api/modules/energy";
+import EnergyEstimateView from "./EnergyEstimateView";
 type Forecast = { state: string; held: boolean; waitingForOperator: boolean; remainingSecondsMax: number | null;
   estimatedFinishUtc: string | null; estimate: EnergyEstimate; originalEstimate: EnergyEstimate;
   assignmentReason: string | null; dispatchScore: number | null;
@@ -23,8 +24,7 @@ export default function MissionEnergyPanel({ missionId, history = false }: { mis
   }, [missionId, history]);
   if (error) return <p className="sf-muted text-xs">Energy/ETA snapshot unavailable.</p>;
   if (!data) return null;
-  const e = data.estimate;
-  const selection = (data.assignmentReason || data.dispatchScore != null) && <p>
+  const selection = (data.assignmentReason || data.dispatchScore != null) && <p className="sf-muted mt-2 break-words">
     {data.dispatchScore != null && <strong>Dispatch score {data.dispatchScore.toFixed(3)} · </strong>}{data.assignmentReason}
   </p>;
   if (history) return <div className="sf-notice mt-3 text-xs space-y-1" aria-label="Planned and observed mission energy">
@@ -32,12 +32,9 @@ export default function MissionEnergyPanel({ missionId, history = false }: { mis
     <p>Planned consumption {points(data.originalEstimate.expectedConsumptionPercent)} · Observed battery drop {points(data.actual?.observedDropPercent)}</p>
     {data.actual && <p>Recorded battery {data.actual.startPercent.toFixed(1)}% → {data.actual.endPercent.toFixed(1)}%</p>}
   </div>;
-  return <div className="sf-notice mt-3 text-xs space-y-1" aria-label="Mission energy forecast">
-    <strong>Remaining task estimate</strong>
-    <p>Estimated consumption {points(e.expectedConsumptionPercent)} · Remaining distance {e.distanceMetersMin == null || e.distanceMetersMax == null ? "Unavailable" : `${e.distanceMetersMin.toFixed(1)}–${e.distanceMetersMax.toFixed(1)} m`}</p>
-    <p>{duration(data.remainingSecondsMax)} {e.timeBasis === "SIMULATION_SECONDS" ? "simulation time" : "real time"}, from the last camera-confirmed checkpoint.</p>
-    {data.held ? <p>Paused / safety hold — no finish time scheduled.</p> : data.waitingForOperator ? <p>Waiting for operator verification — finish time is unknown.</p> : data.estimatedFinishUtc ? <p>Approximate finish: {new Date(data.estimatedFinishUtc).toLocaleTimeString("en-GB")}</p> : <p>Finish time is not available yet.</p>}
-    <p>{e.batterySource}: {e.batteryPercent == null ? "?" : Number(e.batteryPercent.toFixed(2))}%. {e.decision === "INSUFFICIENT" ? "Energy risk — Maintenance must inspect and recharge manually after a safe stop/recovery." : e.decision === "SUFFICIENT" ? `Estimated arrival ${e.arrivalBatteryPercent?.toFixed(1)}% with ${e.reservePercent}% reserve.` : "Battery sufficiency is not verified."}</p>
-    {selection}
-  </div>;
+  return <EnergyEstimateView estimate={data.estimate} details={selection} remaining={{
+    seconds: data.remainingSecondsMax,
+    finish: data.estimatedFinishUtc ? new Date(data.estimatedFinishUtc).toLocaleTimeString("en-GB") : null,
+    hold: data.held ? "Paused for safety" : data.waitingForOperator ? "Waiting for operator verification" : null,
+  }} />;
 }

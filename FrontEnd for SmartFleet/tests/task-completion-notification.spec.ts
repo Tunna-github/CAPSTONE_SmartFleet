@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 test("A new completed task shows a mission link alongside urgent alerts", async ({ page }) => {
+    await page.clock.install();
     const user = { userId: 7, fullName: "Demo operator", roles: ["Warehouse Operator"] };
     await page.addInitScript(value => {
         localStorage.setItem("smartfleet_access_token", "test-only");
@@ -34,6 +35,19 @@ test("A new completed task shows a mission link alongside urgent alerts", async 
     await expect(page.getByText(assignment.title, { exact: true })).toBeHidden();
     await completion.getByRole("button", { name: "Dismiss completion" }).click();
     await expect(completion).toHaveCount(0);
-    await page.getByRole("button", { name: "Notifications, 4 unread" }).click();
+    const timedCompletion = { ...completed, notificationId: 5, title: "R03 · T017 · Task completed" };
+    items = [timedCompletion, ...items];
+    const timedToast = page.getByRole("article").filter({ hasText: timedCompletion.title });
+    await expect(timedToast).toBeVisible();
+    await timedToast.getByRole("link", { name: "Open mission" }).focus();
+    await page.clock.fastForward(8100);
+    await expect(timedToast).toBeVisible();
+    await page.getByRole("button", { name: "Notifications, 5 unread" }).focus();
+    await page.mouse.move(0, 0);
+    await page.clock.fastForward(8100);
+    await expect(timedToast).toHaveCount(0);
+    await expect(page.getByRole("alert").filter({ hasText: failure.title })).toBeVisible();
+    await page.getByRole("button", { name: "Notifications, 5 unread" }).click();
     await expect(page.getByRole("dialog", { name: "Notifications" }).getByText(newCompletion.title)).toBeVisible();
+    await expect(page.getByRole("dialog", { name: "Notifications" }).getByText(timedCompletion.title)).toBeVisible();
 });

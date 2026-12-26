@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 import { useFleetRealtime } from "../hooks/useFleetRealtime";
@@ -26,12 +26,44 @@ const isTaskCompleted = (notice: Notice) => notice.severity === "INFO" && notice
     notice.title.endsWith(" · Task completed");
 const missionLink = (id: number) => "/missions/" + id;
 const inboxPath = "/api/v1/notifications";
+const completionToastMs = 8000;
 const severityLabels: Record<string, string> = {
     INFO: "Info",
     WARNING: "Warning",
     ERROR: "Error",
     FATAL: "Critical",
 };
+
+function NoticeToast({ item, dismiss }: { item: Notice; dismiss: (id: number) => void }) {
+    const completed = isTaskCompleted(item);
+    const [hovered, setHovered] = useState(false);
+    const [focused, setFocused] = useState(false);
+    const close = () => dismiss(item.notificationId);
+    useEffect(() => {
+        if (!completed || hovered || focused) return;
+        const timer = window.setTimeout(() => dismiss(item.notificationId), completionToastMs);
+        return () => window.clearTimeout(timer);
+    }, [completed, dismiss, focused, hovered, item.notificationId]);
+
+    return <article className={`rounded-xl border p-4 text-sm shadow-lg ${completed
+        ? "border-green-300 bg-green-50 text-green-950" : "border-red-600 bg-red-950 text-red-50"}`}
+        onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}
+        onFocus={() => setFocused(true)} onBlur={event => {
+            if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false);
+        }}>
+        <div role={completed ? "status" : "alert"}>
+            <p className="font-semibold">{item.title}</p>
+            <p className="mt-1 break-words">{item.message}</p>
+        </div>
+        <div className="mt-2 flex flex-wrap items-center gap-3">
+            {item.relatedMissionId != null && <Link className="font-semibold underline"
+                to={missionLink(item.relatedMissionId)} onClick={close}>Open mission</Link>}
+            <button className="ml-auto underline" type="button" onClick={close}>
+                {completed ? "Dismiss completion" : "Dismiss alert"}
+            </button>
+        </div>
+    </article>;
+}
 
 export default function NotificationPanel({ collapsed }: { collapsed: boolean }) {
     const dialog = useRef<HTMLDialogElement>(null);
@@ -117,28 +149,12 @@ export default function NotificationPanel({ collapsed }: { collapsed: boolean })
         }
     }
 
-    const dismiss = (id: number) => setAlerts(current => current.filter(item => item.notificationId !== id));
+    const dismiss = useCallback((id: number) => setAlerts(current => current.filter(item => item.notificationId !== id)), []);
     return (
         <div className="px-3 pb-3">
             {alerts.length > 0 && !open && createPortal(
                 <div className="fixed z-[100] inset-x-3 top-3 ml-auto w-auto max-w-md space-y-2">
-                    {alerts.map(item => {
-                        const completed = isTaskCompleted(item);
-                        return <article key={item.notificationId} className={`rounded-xl border p-4 text-sm shadow-lg ${completed
-                            ? "border-emerald-600 bg-emerald-950 text-emerald-50" : "border-red-600 bg-red-950 text-red-50"}`}>
-                            <div role={completed ? "status" : "alert"}>
-                                <p className="font-semibold">{item.title}</p>
-                                <p className="mt-1 break-words">{item.message}</p>
-                            </div>
-                            <div className="mt-2 flex flex-wrap items-center gap-3">
-                                {item.relatedMissionId != null && <Link className="font-semibold underline"
-                                    to={missionLink(item.relatedMissionId)} onClick={() => dismiss(item.notificationId)}>Open mission</Link>}
-                                <button className="ml-auto underline" type="button" onClick={() => dismiss(item.notificationId)}>
-                                    {completed ? "Dismiss completion" : "Dismiss alert"}
-                                </button>
-                            </div>
-                        </article>;
-                    })}
+                    {alerts.map(item => <NoticeToast key={item.notificationId} item={item} dismiss={dismiss} />)}
                 </div>, document.body)}
             <button type="button" className="sf-button w-full !gap-1.5 !px-1"
                 aria-label={`Notifications, ${unreadCount} unread`} title="Notifications"

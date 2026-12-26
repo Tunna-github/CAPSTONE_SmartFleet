@@ -1,5 +1,6 @@
 import type { EnergyEstimate } from "../api/modules/energy";
 import { duration } from "../api/modules/energy";
+import type { ReactNode } from "react";
 
 const number = (value: number) => new Intl.NumberFormat("en", { maximumFractionDigits: 1 }).format(value);
 const known = (value: number | null | undefined): value is number => value != null && Number.isFinite(value);
@@ -16,7 +17,11 @@ function range(min: number | null, max: number | null, format: (value: number) =
     return `${lowUnit === highUnit ? lowValue : low}–${high}`;
 }
 
-export default function EnergyEstimateView({ estimate }: { estimate: EnergyEstimate }) {
+export default function EnergyEstimateView({ estimate, remaining, details }: {
+    estimate: EnergyEstimate;
+    remaining?: { seconds: number | null; finish: string | null; hold: string | null };
+    details?: ReactNode;
+}) {
     const decision = estimate.decision;
     const sufficient = decision === "SUFFICIENT";
     const insufficient = decision === "INSUFFICIENT";
@@ -32,12 +37,14 @@ export default function EnergyEstimateView({ estimate }: { estimate: EnergyEstim
     const usedFill = known(current) ? Math.max(0, scale(current) - arrivalFill) : 0;
     const tone = sufficient ? "text-emerald-300 [.light_&]:text-emerald-800" : insufficient ? "text-red-300 [.light_&]:text-red-800" : "sf-muted";
 
-    return <section className="space-y-4 border-t px-4 py-4" style={{ borderColor: "var(--border-subtle)" }} aria-label="Task battery and time estimate">
+    return <section className={remaining ? "mt-3 space-y-3" : "space-y-4 border-t px-4 py-4"}
+        style={{ borderColor: "var(--border-subtle)" }} aria-label={remaining ? "Mission energy forecast" : "Task battery and time estimate"}>
         <dl className="grid grid-cols-3 gap-3">
-            <div><dt className="sf-muted text-xs">Travel distance</dt><dd className="mt-1 font-semibold">{range(estimate.distanceMetersMin, estimate.distanceMetersMax, value => `${number(value)} m`)}</dd></div>
-            <div><dt className="sf-muted text-xs">Estimated task time</dt><dd className="mt-1 font-semibold">{range(estimate.totalSecondsMin, estimate.totalSecondsMax, duration)}</dd><span className="sf-muted text-[11px]">{timeBasis}</span></div>
-            <div><dt className="sf-muted text-xs">Battery used</dt><dd className="mt-1 font-semibold">{known(consumption) ? `≈${percent(consumption)}` : "Unknown"}</dd></div>
+            <div><dt className="sf-muted text-xs">{remaining ? "Distance left" : "Travel distance"}</dt><dd className="mt-1 font-semibold">{range(estimate.distanceMetersMin, estimate.distanceMetersMax, value => `${number(value)} m`)}</dd></div>
+            <div><dt className="sf-muted text-xs">{remaining ? "Time left" : "Estimated task time"}</dt><dd className="mt-1 font-semibold">{remaining ? (remaining.hold || !known(remaining.seconds) ? "—" : duration(remaining.seconds)) : range(estimate.totalSecondsMin, estimate.totalSecondsMax, duration)}</dd><span className="sf-muted text-[11px]">{timeBasis}</span></div>
+            <div><dt className="sf-muted text-xs">{remaining ? "Battery needed" : "Battery used"}</dt><dd className="mt-1 font-semibold">{known(consumption) ? `≈${percent(consumption)}` : "Unknown"}</dd></div>
         </dl>
+        {remaining?.hold && <p className="sf-muted text-xs">{remaining.hold}</p>}
         <div className="space-y-2 rounded-lg border p-3" style={{ background: "var(--surface-3)", borderColor: "var(--border-subtle)" }}>
             <h4 className="text-sm font-semibold">Battery forecast</h4>
             <dl className="grid grid-cols-[1fr_auto_1fr] items-end gap-4">
@@ -58,18 +65,20 @@ export default function EnergyEstimateView({ estimate }: { estimate: EnergyEstim
                     <span>100%</span>
                 </div>
             </div>}
-            <p className={`text-xs font-semibold ${tone}`}>{status}</p>
+            <p className={`text-xs font-semibold ${tone}`}>{remaining && insufficient ? "Low battery · Maintenance review needed" : status}</p>
         </div>
         <details className="text-xs">
             <summary className="cursor-pointer font-medium focus-visible:outline-2">View detailed estimate</summary>
             <dl className="sf-muted mt-2 grid gap-x-5 gap-y-1.5 text-xs sm:grid-cols-2">
                 <div><dt className="inline font-medium">Travel only </dt><dd className="inline">{range(estimate.travelSecondsMin, estimate.travelSecondsMax, duration)}</dd></div>
-                <div><dt className="inline font-medium">Pickup to delivery </dt><dd className="inline">{known(estimate.pickupToDeliveryDistanceMetersMax) ? `Up to ${number(estimate.pickupToDeliveryDistanceMetersMax)} m` : "Unknown"}</dd></div>
-                <div><dt className="inline font-medium">Minimum starting battery </dt><dd className="inline">{percent(estimate.requiredBatteryPercent)} <span>(includes {percent(reserve)} reserve)</span></dd></div>
+                {!remaining && <div><dt className="inline font-medium">Pickup to delivery </dt><dd className="inline">{known(estimate.pickupToDeliveryDistanceMetersMax) ? `Up to ${number(estimate.pickupToDeliveryDistanceMetersMax)} m` : "Unknown"}</dd></div>}
+                <div><dt className="inline font-medium">{remaining ? "Minimum battery to finish " : "Minimum starting battery "}</dt><dd className="inline">{percent(estimate.requiredBatteryPercent)} <span>(includes {percent(reserve)} reserve)</span></dd></div>
                 <div><dt className="inline font-medium">Battery source </dt><dd className="inline">{estimate.batterySource === "SIMULATED" ? "Simulated" : estimate.batterySource === "MEASURED" ? "Robot telemetry" : "Unknown"}</dd></div>
                 {estimate.timeBasis === "SIMULATION_SECONDS" && known(estimate.estimatedWallSecondsMax) && <div><dt className="inline font-medium">Estimated real time </dt><dd className="inline">Up to {duration(estimate.estimatedWallSecondsMax)}</dd></div>}
+                {remaining?.finish && !remaining.hold && <div><dt className="inline font-medium">Estimated finish </dt><dd className="inline">{remaining.finish}</dd></div>}
             </dl>
-            <p className="sf-muted mt-2">{sufficient ? "Task time includes pickup, delivery and expected traffic waits. Actual waits can be longer." : estimate.reason}</p>
+            {(!remaining || !sufficient) && <p className="sf-muted mt-2">{sufficient ? "Task time includes pickup, delivery and expected traffic waits. Actual waits can be longer." : estimate.reason}</p>}
+            {details}
         </details>
     </section>;
 }
