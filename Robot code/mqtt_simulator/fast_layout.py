@@ -8,6 +8,7 @@ ROWS, COLUMNS = 18, 28
 ROAD_ROWS = (3, 7, 11, 15)
 ROAD_COLUMNS = (0, 6, 13, 20, 27)
 BAY_ENTRIES = (3, 9, 16, 23)
+CHARGING_COLUMNS = (20, 21, 22)
 LAYOUT_NAME = "Warehouse Layout V2"
 CENTRAL_CROSSING = "Warehouse V2 · Central crossing"
 # The shortest one-way road circuit has seven checkpoints. Keep one free
@@ -15,22 +16,21 @@ CENTRAL_CROSSING = "Warehouse V2 · Central crossing"
 MAX_ACTIVE_MISSIONS = 6
 
 
-def apron(entry, near, far, size, side=-1):
-    columns = [entry + index * side for index in range(4)]
-    return ([(near, col) for col in columns] + [(far, col) for col in reversed(columns)])[:size]
-
-
 def build_layout():
     cells = [[{"type": "wall"} for _ in range(COLUMNS)] for _ in range(ROWS)]
     anchors, links = {}, []
     # Keep the original demo station bindings usable. QR1 is the central junction.
-    road_ids = iter(range(9, 250))
     station_ids = iter((0, 2, 3, 4, 5, 6, 7, 8))
+    # The catalog still limits station IDs to 249. Reserve the high IDs for navigation only.
+    transfer_ids = iter(range(9, 201))
+    charging_ids = iter(range(201, 204))
+    road_ids = iter(range(204, 1000))
 
     def checkpoint(point, name, role="NAVIGATION", *, crossing=False, qr=None):
         row, col = point
         if qr is None:
-            qr = next(road_ids)
+            ids = {"TRANSFER": transfer_ids, "CHARGING": charging_ids}
+            qr = next(ids.get(role, road_ids))
         if point in anchors:
             raise ValueError(f"Overlapping warehouse checkpoint at {point}")
         anchors[point] = dict(arucoId=qr, row=row, col=col, markerYawDeg=0,
@@ -53,7 +53,8 @@ def build_layout():
 
     for horizontal, row in enumerate(ROAD_ROWS):
         path = []
-        for col in sorted((*ROAD_COLUMNS, *BAY_ENTRIES)):
+        columns = range(COLUMNS) if row in (3, 15) else sorted((*ROAD_COLUMNS, *BAY_ENTRIES))
+        for col in columns:
             central = (row, col) == (11, 13)
             corner = row in (3, 15) and col in (0, 27)
             checkpoint((row, col), CENTRAL_CROSSING if central else f"East-west aisle {horizontal + 1}",
@@ -84,10 +85,13 @@ def build_layout():
         mid = upper + 2
         for block, col in enumerate(BAY_ENTRIES):
             name = f"Storage {chr(ord('A') + band * 4 + block)}"
-            start_groups.append(bays((upper, col), [
+            storage_bays = [
                 (upper + 1, col), (upper + 1, col - 1), (upper + 1, col - 2),
                 (mid, col - 2), (lower - 1, col - 2), (lower - 1, col - 1),
-            ], name + " staging"))
+            ]
+            if band == 0 and block < len(CHARGING_COLUMNS):
+                storage_bays.append((mid, col - 1))
+            start_groups.append(bays((upper, col), storage_bays, name + " staging"))
             end_groups.append(bays((lower, col), [
                 (lower - 1, col), (lower - 1, col + 1), (lower - 1, col + 2),
                 (mid, col + 2), (mid, col + 1), (mid, col),
@@ -95,20 +99,27 @@ def build_layout():
 
     # Pair different storage blocks on the same band to load more than one aisle.
     targets = [end_groups[index // 4 * 4 + (index + 2) % 4] for index in range(len(end_groups))]
-    for block, (col, size, name) in enumerate(zip(BAY_ENTRIES, (8, 8, 8, 4),
-                                                 ("Inbound", "Packing", "Sorting", "Outbound"))):
-        start_groups.append(bays((15, col), apron(col, 16, 17, size, side=1 if block >= 2 else -1),
-                                 "Service staging" if block == 3 else "Robot staging"))
-        targets.append(bays((3, col), apron(col, 2, 1, size), name, legacy=True))
+    top_bays = []
+    for col in range(COLUMNS):
+        name = "Inbound" if col < 9 else "Packing & Sorting" if col < 19 else "Outbound"
+        top_bays.extend(bays((3, col), [(1, col)], f"{name} {col + 1:02}", legacy=True))
 
-    for index, col in enumerate((13, 20, 27), 1):
-        checkpoint((16, col), f"Charging bay {index}", "CHARGING")
-        lane([(15, col), (16, col)], shared=True)
+    for col in range(COLUMNS):
+        if col in CHARGING_COLUMNS:
+            checkpoint((16, col), f"Charging bay {CHARGING_COLUMNS.index(col) + 1}", "CHARGING")
+            lane([(15, col), (16, col)], shared=True)
+        else:
+            name = "Service" if col >= 23 else "Robot staging"
+            start_groups.append(bays((15, col), [(16, col)], f"{name} {col + 1:02}"))
+            targets.append([top_bays[col]])
+
+    for index, col in enumerate(CHARGING_COLUMNS):
+        targets[index].append(top_bays[col])
 
     crossings = [a["arucoId"] for (row, col), a in anchors.items() if cells[row][col]["isIntersection"]]
     manifest = dict(sceneId="smartfleet-warehouse-v2", warehouseId=1, anchors=list(anchors.values()),
                     corridors=links, directedLinks=True, intersections=crossings,
-                    markerDictionary="DICT_4X4_250", robots=[])
+                    markerDictionary="DICT_4X4_1000", robots=[])
     manifest["worldSha256"] = hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
     document = dict(rows=ROWS, columns=COLUMNS, cells=cells,
                     links=[[f"QR{a}", f"QR{b}"] for a, b in links], directedLinks=True,

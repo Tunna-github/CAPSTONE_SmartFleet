@@ -17,15 +17,23 @@ class FastLayoutTests(unittest.TestCase):
         self.assertEqual(layout["cells"][11][13]["displayName"], CENTRAL_CROSSING)
         markers = {a["arucoId"]: a for a in scene["anchors"]}
         self.assertEqual(len(markers), len(scene["anchors"]))
-        self.assertLess(max(markers), 250)
+        self.assertLess(max(markers), 1000)
         self.assertEqual(len(scene["intersections"]), 16)
         self.assertEqual(sum(a["operationalRole"] == "CHARGING" for a in markers.values()), 3)
         self.assertEqual(set(markers), {c["arucoId"] for row in layout["cells"] for c in row if c["type"] == "qr"})
         bays = {qr for _, pair in SCHEDULE for qr in pair}
         self.assertEqual(len(bays), 200)
+        self.assertLess(max(bays), 250)
         self.assertTrue(all(markers[qr]["operationalRole"] == "TRANSFER"
                             and markers[qr]["row"] not in (3, 7, 11, 15) for qr in bays))
         edges = {tuple(edge) for edge in scene["corridors"]}
+        by_point = {(a["row"], a["col"]): qr for qr, a in markers.items()}
+        for dock_row, lane_row in ((1, 3), (16, 15)):
+            for col in range(28):
+                dock = by_point[dock_row, col]
+                road = by_point[lane_row, col]
+                self.assertEqual({b for a, b in edges if a == dock}, {road})
+                self.assertEqual({a for a, b in edges if b == dock}, {road})
         roads = {qr for qr, a in markers.items() if a["operationalRole"] == "NAVIGATION"}
         for a, b in edges:
             self.assertFalse(a in roads and b in roads and (b, a) in edges)

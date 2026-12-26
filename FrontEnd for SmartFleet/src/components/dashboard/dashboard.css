@@ -67,6 +67,64 @@
 .ops-map-shell .fleet-map-canvas { flex: none; height: clamp(255px, 46vh, 590px); min-height: 0; }
 .ops-map-surface { height: 100%; position: relative; background: radial-gradient(circle, var(--ops-grid) 1px, transparent 1.15px) 0 0 / 19px 19px, var(--ops-map-bg); }
 .ops-map-surface svg { display: block; }
+.ops-warehouse-v2 {
+  --warehouse-inbound: #c4eaf3;
+  --warehouse-packing: #e5d9f8;
+  --warehouse-outbound: #c5eadd;
+  --warehouse-storage: #e1ebf5;
+  --warehouse-parking: #e4ebf3;
+  --warehouse-service: #f7e1c6;
+  --warehouse-floor: #f7faff;
+  --warehouse-outline: #8ea6ba;
+  --warehouse-shelf: #c9d9e7;
+  --warehouse-bin: #88a5be;
+  --warehouse-ink: #162b40;
+  --warehouse-road: #65839b;
+  --warehouse-dock: #436985;
+  background: #ebf2f8;
+}
+:is(.dark, [data-theme="dark"]) .ops-warehouse-v2 {
+  --warehouse-inbound: #155669;
+  --warehouse-packing: #493278;
+  --warehouse-outbound: #175743;
+  --warehouse-storage: #263c50;
+  --warehouse-parking: #2b3b50;
+  --warehouse-service: #6b421e;
+  --warehouse-floor: #152337;
+  --warehouse-outline: #7293a8;
+  --warehouse-shelf: #192b3c;
+  --warehouse-bin: #48677f;
+  --warehouse-ink: #eef5fb;
+  --warehouse-road: #3a5267;
+  --warehouse-dock: #a0bed1;
+  background: #101a29;
+}
+.ops-warehouse-v2 .ops-warehouse-floor { fill: var(--warehouse-floor); stroke: var(--warehouse-outline); }
+.ops-warehouse-v2 .ops-warehouse-zone { stroke: var(--warehouse-outline); stroke-opacity: .42; }
+.ops-warehouse-v2 .ops-warehouse-shelf { fill: var(--warehouse-shelf); }
+.ops-warehouse-v2 .ops-warehouse-bin { fill: var(--warehouse-bin); }
+.ops-warehouse-v2 .ops-warehouse-zone-label {
+  fill: var(--warehouse-ink);
+  text-anchor: middle;
+  font-size: 17px;
+  font-weight: 800;
+  letter-spacing: .035em;
+  text-transform: uppercase;
+  paint-order: stroke fill;
+  stroke: var(--warehouse-storage);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+}
+.ops-warehouse-v2 .ops-lane { stroke: var(--warehouse-road); stroke-width: 20; }
+.ops-warehouse-v2 .ops-warehouse-centerline { stroke: #90a9bd; stroke-width: 1.5; stroke-dasharray: 5 8; }
+.ops-warehouse-v2 .ops-warehouse-bay-link .ops-lane { stroke: #8aa4bc; stroke-opacity: .48; stroke-width: 2; }
+.ops-warehouse-v2 .ops-direction { stroke: #e2edf5; stroke-width: 2.2; }
+.ops-warehouse-v2 .ops-checkpoint .ops-junction { fill: #e6a149; stroke: #ffce82; }
+.ops-warehouse-v2 .ops-checkpoint .ops-warehouse-dock { fill: var(--warehouse-dock); stroke: var(--warehouse-outline); }
+.ops-warehouse-v2 .ops-checkpoint .ops-warehouse-waypoint { fill: #8aa6bd; stroke: none; }
+.ops-warehouse-v2 .ops-checkpoint .ops-qr-label { fill: #edf5fb; stroke: #152337; }
+.ops-warehouse-v2 .ops-warehouse-blocked { stroke: #fff; stroke-width: 1.8; pointer-events: none; }
+.ops-warehouse-v2 .ops-route { stroke-width: 4; }
 .ops-map-inspect { position: absolute; bottom: .45rem; left: .55rem; right: .55rem; margin: 0; padding: .4rem .6rem; background: var(--ops-surface); border: 1px solid var(--ops-edge); border-radius: .4rem; font-size: .74rem; pointer-events: none; }
 .ops-map-key { display: flex; flex-wrap: wrap; gap: .3rem 1rem; border-top: 1px solid var(--ops-edge); padding: .48rem .75rem; color: var(--text-muted); font-size: .69rem; }
 .ops-map-key b { color: var(--text-primary); font-weight: 650; }

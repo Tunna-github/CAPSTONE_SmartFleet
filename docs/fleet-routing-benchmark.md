@@ -1,6 +1,6 @@
 # Điều phối giao thông trên kho 100 robot
 
-Fast Simulation chạy trên cổng **8097** với PostgreSQL, broker MQTT và image riêng. Warehouse Layout V2 có 250 checkpoint trên lưới 18×28, 16 giao lộ, 100 cặp ô ngoài luồng chính và ba ô sạc. Bốn trục ngang, năm trục dọc và các nhánh bay dùng chung tạo thành các vòng một chiều. Demo nhận tối đa sáu task đồng thời và mỗi nhóm chỉ xử lý một task để tránh lấp kín vòng ngắn nhất.
+Fast Simulation chạy trên cổng **8097** với PostgreSQL, broker MQTT và image riêng. Warehouse Layout V2 có 288 checkpoint trên lưới 18×28, 16 giao lộ, 100 cặp ô ngoài luồng chính và ba ô sạc. Các bến trên và dưới nối thẳng vào trục ngang cùng cột. Các nhánh bên trong Storage phục vụ những vị trí còn lại. Demo nhận tối đa sáu task đồng thời và mỗi nhóm chỉ xử lý một task để tránh lấp kín vòng ngắn nhất.
 
 ## Định tuyến lại trên backend
 

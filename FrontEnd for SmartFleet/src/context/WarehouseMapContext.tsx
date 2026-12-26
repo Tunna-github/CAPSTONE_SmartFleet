@@ -30,9 +30,9 @@ interface WarehouseMapState {
   setLinks: Dispatch<SetStateAction<Array<[string, string]>>>;
   mapRevision: number | null;
   directedLinks: boolean;
-  markerDictionary: "DICT_4X4_50" | "DICT_4X4_250";
+  markerDictionary: "DICT_4X4_50" | "DICT_4X4_250" | "DICT_4X4_1000";
   setDirectedLinks: Dispatch<SetStateAction<boolean>>;
-  setMarkerDictionary: Dispatch<SetStateAction<"DICT_4X4_50" | "DICT_4X4_250">>;
+  setMarkerDictionary: Dispatch<SetStateAction<"DICT_4X4_50" | "DICT_4X4_250" | "DICT_4X4_1000">>;
   mapDirty: boolean;
   mapLoading: boolean;
   mapSaving: boolean;
@@ -93,13 +93,13 @@ function mapToBackend(
   links: Array<[string, string]>,
   revision: number,
   directedLinks: boolean,
-  markerDictionary: "DICT_4X4_50" | "DICT_4X4_250",
+  markerDictionary: "DICT_4X4_50" | "DICT_4X4_250" | "DICT_4X4_1000",
 ): NavigationMapDocument {
   const seenIds = new Set<number>();
   const cells: NavigationMapCell[][] = layout.map(row => row.map(cell => {
     const type = cell.type;
     const point = type === "qr" || type === "station" || type === "charge";
-    const arucoId = type === "qr" ? arucoFromCell(cell,markerDictionary === "DICT_4X4_250" ? 249 : 49) : null;
+    const arucoId = type === "qr" ? arucoFromCell(cell,({ DICT_4X4_50: 49, DICT_4X4_250: 249, DICT_4X4_1000: 999 })[markerDictionary]) : null;
     if (arucoId !== null) {
       if (seenIds.has(arucoId)) throw new Error(`Duplicate ArUco ID ${arucoId}. Each marker needs a unique ID.`);
       seenIds.add(arucoId);
@@ -126,7 +126,7 @@ export default function WarehouseMapProvider({ children }: { children: ReactNode
   const [links, setLinks] = useState(() => computeDefaultLinks(warehouseLayout));
   const [mapRevision, setMapRevision] = useState<number | null>(null);
   const [directedLinks,setDirectedLinks] = useState(false);
-  const [markerDictionary,setMarkerDictionary] = useState<"DICT_4X4_50" | "DICT_4X4_250">("DICT_4X4_50");
+  const [markerDictionary,setMarkerDictionary] = useState<"DICT_4X4_50" | "DICT_4X4_250" | "DICT_4X4_1000">("DICT_4X4_50");
   const [savedSettings,setSavedSettings] = useState("");
   const [savedMap, setSavedMap] = useState<{ layout: WarehouseLayout; links: Array<[string, string]> } | null>(null);
   const [mapLoading, setMapLoading] = useState(false);

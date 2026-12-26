@@ -22,7 +22,7 @@ export interface NavigationMapDocument {
   cells: NavigationMapCell[][];
   links: string[][];
   directedLinks?: boolean;
-  markerDictionary?: "DICT_4X4_50" | "DICT_4X4_250";
+  markerDictionary?: "DICT_4X4_50" | "DICT_4X4_250" | "DICT_4X4_1000";
 }
 
 export interface ApproachingRobot {

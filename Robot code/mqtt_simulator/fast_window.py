@@ -77,7 +77,7 @@ class FastWindow:
         follow.bind("<<ComboboxSelected>>", lambda _: self.draw())
         ttk.Label(status, text="Theo dõi xe").pack(side="right", padx=6)
         ttk.Label(window, textvariable=self.phase, padding=(16, 0, 16, 8)).pack(anchor="w")
-        self.canvas = tk.Canvas(window, background="#0d182b", highlightthickness=0)
+        self.canvas = tk.Canvas(window, background="#ebf2f8", highlightthickness=0)
         self.canvas.pack(fill="both", expand=True, padx=16)
         self.canvas.bind("<Configure>", lambda _: self.draw())
         self.log = tk.Text(window, height=6, wrap="word", state="disabled", background="#f0f4f8",
@@ -203,25 +203,33 @@ class FastWindow:
         def point(col, row):
             return 50 + sx * col, 42 + sy * row
 
-        def zone(left, top, right, bottom, title, color):
+        def zone(left, top, right, bottom, title, color, *, racks=False):
             x1, y1 = point(left, top)
             x2, y2 = point(right, bottom)
-            c.create_rectangle(x1, y1, x2, y2, fill=color, outline="#31485e")
-            c.create_text((x1 + x2) / 2, y1 + 9, text=title, fill="#e2e8f0", font=("Segoe UI", 8, "bold"))
+            c.create_rectangle(x1, y1, x2, y2, fill=color, outline="#8ea6ba")
+            label_y = (y1 + y2) / 2 if racks else y1 + 9 if top < 0 else y2 - 8
+            if racks:
+                bay_width = (x2 - x1 - 14) / 5
+                for rack_y in (y1 + 6, y2 - 6 - sy * .42):
+                    for index in range(5):
+                        slot_x = x1 + 7 + index * bay_width
+                        c.create_rectangle(slot_x, rack_y, slot_x + bay_width - 4, rack_y + sy * .42,
+                                           fill="#88a5be", outline="")
+            c.create_text((x1 + x2) / 2, label_y, text=title, fill="#162b40", font=("Segoe UI", 8, "bold"))
 
         for left, right, title, color in (
-            (-.45, 6.4, "INBOUND / RECEIVING", "#11536b"),
-            (6.45, 19.4, "PACKING & SORTING", "#432b75"),
-            (19.45, 27.45, "OUTBOUND / SHIPPING", "#115649"),
+            (-.45, 8.45, "INBOUND / RECEIVING", "#c4eaf3"),
+            (8.55, 18.45, "PACKING & SORTING", "#e5d9f8"),
+            (18.55, 27.45, "OUTBOUND / SHIPPING", "#c5eadd"),
         ):
             zone(left, -.4, right, 2.55, title, color)
         for band, (top, bottom) in enumerate(zip(ROAD_ROWS, ROAD_ROWS[1:])):
             for block, (left, right) in enumerate(zip(ROAD_COLUMNS, ROAD_COLUMNS[1:])):
                 zone(left + .4, top + .4, right - .4, bottom - .4,
-                     f"STORAGE {chr(65 + band * 4 + block)}", "#172e45")
-        zone(-.45, 15.45, 19.4, 17.45, "ROBOT STAGING / PARKING", "#24354a")
-        zone(19.45, 15.45, 22.55, 17.45, "CHARGING", "#145338")
-        zone(22.6, 15.45, 27.45, 17.45, "SERVICE", "#633b18")
+                     f"STORAGE {chr(65 + band * 4 + block)}", "#e1ebf5", racks=True)
+        zone(-.45, 15.45, 19.4, 17.45, "ROBOT STAGING / PARKING", "#e4ebf3")
+        zone(19.45, 15.45, 22.55, 17.45, "CHARGING", "#c5eadd")
+        zone(22.6, 15.45, 27.45, 17.45, "SERVICE", "#f7e1c6")
 
         for first, last in self.corridors:
             shared = (last, first) in self.ordered_corridors
@@ -230,7 +238,7 @@ class FastWindow:
             start, end = self.checkpoints[first], self.checkpoints[last]
             x1, y1 = point(start["col"], start["row"])
             x2, y2 = point(end["col"], end["row"])
-            c.create_line(x1, y1, x2, y2, fill="#54697e" if shared else "#7294aa", width=1 if shared else 3)
+            c.create_line(x1, y1, x2, y2, fill="#8ea6ba" if shared else "#65839b", width=1 if shared else 6)
             if not shared:
                 c.create_line((x1 + x2) / 2, (y1 + y2) / 2, .42 * x1 + .58 * x2, .42 * y1 + .58 * y2,
                               fill="#c7ddeb", arrow="last", arrowshape=(4, 6, 2))
@@ -242,7 +250,8 @@ class FastWindow:
             elif qr in self.intersections:
                 c.create_rectangle(x-4, y-4, x+4, y+4, fill="#fb923c", outline="")
             elif role == "TRANSFER":
-                c.create_rectangle(x-3, y-3, x+3, y+3, fill="#7f9cb4", outline="")
+                size = 5 if anchor["row"] in (1, 16) else 2
+                c.create_rectangle(x-size, y-size, x+size, y+size, fill="#436985", outline="")
 
         selected = self.follow.get()
         if selected == "Tự chọn":
@@ -257,14 +266,14 @@ class FastWindow:
         for code, state, col, row, yaw, _ in self.robots:
             x, y = point(col, row)
             if code == selected:
-                c.create_oval(x-radius-5, y-radius-5, x+radius+5, y+radius+5, outline="#eff6ff", width=2)
+                c.create_oval(x-radius-5, y-radius-5, x+radius+5, y+radius+5, outline="#284b6d", width=2)
             c.create_oval(x-radius, y-radius, x+radius, y+radius, fill=self.COLORS.get(state, "#4ade80"), outline="")
             angle = math.radians(yaw)
             c.create_line(x, y, x - math.sin(angle) * radius * .75, y - math.cos(angle) * radius * .75,
                           fill="#0d182b", width=2, arrow="last", arrowshape=(3, 4, 2))
             if code == selected:
-                c.create_text(x, y - radius - 10, text=code, fill="#eff6ff", font=("Segoe UI", 8, "bold"))
-        c.create_text(16, height - 17, anchor="w", fill="#adc4e0",
+                c.create_text(x, y - radius - 10, text=code, fill="#162b40", font=("Segoe UI", 8, "bold"))
+        c.create_text(16, height - 17, anchor="w", fill="#425c75",
                       text="Mũi tên: làn một chiều   ·   Ô cam: giao lộ   ·   Ô xanh: sạc   ·   Xe lam: di chuyển   ·   Xe tím: giao nhận")
 
 

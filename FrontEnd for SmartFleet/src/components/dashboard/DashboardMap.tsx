@@ -21,17 +21,41 @@ const pixels = ({ x, y }: Point) => ({ x: x * unit, y: y * unit });
 const qr = (id: number | null | undefined) => id == null ? "—" : `QR${id}`;
 
 const warehouseV2Zones = [
-    { label: "Inbound / Receiving", x: -.45, y: -.4, right: 6.4, bottom: 2.55, color: "#0891b2" },
-    { label: "Packing & Sorting", x: 6.45, y: -.4, right: 19.4, bottom: 2.55, color: "#7c3aed" },
-    { label: "Outbound / Shipping", x: 19.45, y: -.4, right: 27.45, bottom: 2.55, color: "#059669" },
+    { label: "Inbound / Receiving", x: -.45, y: -.4, right: 8.45, bottom: 2.55, color: "var(--warehouse-inbound)" },
+    { label: "Packing & Sorting", x: 8.55, y: -.4, right: 18.45, bottom: 2.55, color: "var(--warehouse-packing)" },
+    { label: "Outbound / Shipping", x: 18.55, y: -.4, right: 27.45, bottom: 2.55, color: "var(--warehouse-outbound)" },
     ...[3, 7, 11].flatMap((row, band) => [0, 6, 13, 20].map((col, block) => ({
         label: `Storage ${String.fromCharCode(65 + band * 4 + block)}`,
-        x: col + .4, y: row + .4, right: [6, 13, 20, 27][block] - .4, bottom: row + 3.6, color: "#64748b",
+        x: col + .4, y: row + .4, right: [6, 13, 20, 27][block] - .4, bottom: row + 3.6,
+        color: "var(--warehouse-storage)", racks: true,
     }))),
-    { label: "Robot Staging / Parking", x: -.45, y: 15.45, right: 19.4, bottom: 17.45, color: "#64748b" },
-    { label: "Charging", x: 19.45, y: 15.45, right: 22.55, bottom: 17.45, color: "#059669" },
-    { label: "Service", x: 22.6, y: 15.45, right: 27.45, bottom: 17.45, color: "#d97706" },
+    { label: "Robot Staging / Parking", x: -.45, y: 15.45, right: 19.4, bottom: 17.55, color: "var(--warehouse-parking)" },
+    { label: "Charging", x: 19.45, y: 15.45, right: 22.55, bottom: 17.55, color: "var(--warehouse-outbound)" },
+    { label: "Service", x: 22.6, y: 15.45, right: 27.45, bottom: 17.55, color: "var(--warehouse-service)" },
 ];
+
+function WarehouseV2Floor() {
+    return <g pointerEvents="none">
+        <rect x="-31" y="-29" width="1412" height="913" rx="14" className="ops-warehouse-floor" />
+        {warehouseV2Zones.map(zone => {
+            const width = (zone.right - zone.x) * unit;
+            const height = (zone.bottom - zone.y) * unit;
+            const labelY = zone.racks ? height / 2 + 1 : zone.y < 3 ? 19 : height - 9;
+            return <g key={zone.label} transform={`translate(${zone.x * unit},${zone.y * unit})`}>
+                <rect width={width} height={height} rx="7" fill={zone.color} className="ops-warehouse-zone" />
+                {zone.racks && [9, height - 33].map(row => <g key={row} data-storage-racks>
+                    <rect x="8" y={row} width={width - 16} height="24" rx="4" className="ops-warehouse-shelf" />
+                    {Array.from({ length: 5 }, (_, index) => {
+                        const slotWidth = (width - 26) / 5;
+                        return <rect key={index} x={15 + index * slotWidth} y={row + 4}
+                            width={slotWidth - 8} height="16" rx="2" className="ops-warehouse-bin" />;
+                    })}
+                </g>)}
+                <text x={width / 2} y={labelY} className="ops-warehouse-zone-label">{zone.label}</text>
+            </g>;
+        })}
+    </g>;
+}
 
 export default memo(function DashboardMap({ grid, links, directed, showDirections, scale, pan, markers, robots, missions, routes, traffic, selected, onSelect, catalog, fleetFresh, compactLabels = false }: {
     grid: WarehouseLayout; links: [string, string][]; directed: boolean; showDirections: boolean; scale: number; pan: Point;
@@ -83,18 +107,15 @@ export default memo(function DashboardMap({ grid, links, directed, showDirection
         const angle = Math.atan2(to.y - from.y, to.x - from.x) * 180 / Math.PI + (direction < 0 ? 180 : 0);
         return <path className="ops-direction" d="M-3 -3 1 0-3 3" transform={`translate(${from.x + (to.x - from.x) * fraction},${from.y + (to.y - from.y) * fraction}) rotate(${angle})`}/>;
     };
-    return <div className="ops-map-surface">
+    return <div className={warehouseV2 ? "ops-map-surface ops-warehouse-v2" : "ops-map-surface"}>
         <svg aria-label={warehouseV2 ? "Warehouse Layout V2 live robot map" : "Live QR robot map"} width="100%" height="100%" viewBox={`${x} ${y} ${width} ${height}`} preserveAspectRatio="xMidYMid meet">
             <g transform={`translate(${cx + pan.x},${cy + pan.y}) scale(${scale}) translate(${-cx},${-cy})`}>
-                {warehouseV2 && warehouseV2Zones.map(zone => <g key={zone.label} pointerEvents="none">
-                    <rect x={zone.x * unit} y={zone.y * unit} width={(zone.right - zone.x) * unit}
-                        height={(zone.bottom - zone.y) * unit} rx="7" fill={zone.color} fillOpacity=".21"
-                        stroke={zone.color} strokeOpacity=".5" />
-                    <text x={(zone.x + zone.right) * unit / 2} y={zone.y * unit + 19}
-                        textAnchor="middle" fontSize="14" fontWeight="700" fill="var(--text-primary)">{zone.label}</text>
-                </g>)}
-                {edges.map(({ from, to, forward, reverse }) => <g key={`${from.id}-${to.id}`} data-corridor>
+                {warehouseV2 && <WarehouseV2Floor />}
+                {edges.map(({ from, to, forward, reverse }) => <g key={`${from.id}-${to.id}`} data-corridor
+                    className={warehouseV2 && reverse ? "ops-warehouse-bay-link" : undefined}>
                     <line className="ops-lane" x1={from.x} y1={from.y} x2={to.x} y2={to.y}/>
+                    {warehouseV2 && !reverse && <line className="ops-warehouse-centerline"
+                        x1={from.x} y1={from.y} x2={to.x} y2={to.y}/>}
                     {showDirections && forward && (!warehouseV2 || !reverse) && arrow(from, to, reverse ? .41 : .5, 1)}
                     {showDirections && reverse && !warehouseV2 && arrow(from, to, .59, -1)}
                 </g>)}
@@ -111,6 +132,9 @@ export default memo(function DashboardMap({ grid, links, directed, showDirection
                         blocked ? "Blocked" : null].filter(Boolean).join(" · ");
                     const inspect = () => { setInspected(inspected === node.id ? null : node.id); onSelect(""); };
                     const showName = !compactLabels && !warehouseV2 && name && node.cell.operationalRole !== "NAVIGATION";
+                    const dock = warehouseV2 && node.cell.operationalRole === "TRANSFER" && (node.y < 3 * unit || node.y > 15 * unit);
+                    const subdued = warehouseV2 && !dock && !node.cell.isIntersection && node.cell.operationalRole !== "CHARGING";
+                    const size = dock ? 16 : subdued ? 8 : 14;
                     return <g key={node.id} role="button" tabIndex={0} aria-label={label} aria-pressed={inspected === node.id}
                         transform={`translate(${node.x},${node.y})`} className="ops-checkpoint" onClick={inspect}
                         onKeyDown={event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); inspect(); } }}>
@@ -118,10 +142,11 @@ export default memo(function DashboardMap({ grid, links, directed, showDirection
                         <rect className="ops-hit" x={showName ? -32 : -11} y={showName ? -32 : -22}
                             width={showName ? 64 : 22} height={showName ? 26 : 15}/>
                         {activeQr.has(node.id) && <circle r="17" className="ops-crossing-active"/>}
-                        <rect x="-7" y="-7" width="14" height="14" rx={node.cell.isIntersection ? 2 : 5}
-                            className={node.cell.isIntersection ? "ops-junction" : ""}
+                        <rect x={-size / 2} y={-size / 2} width={size} height={size} rx={node.cell.isIntersection || dock || subdued ? 2 : 5}
+                            className={node.cell.isIntersection ? "ops-junction" : dock ? "ops-warehouse-dock" : subdued ? "ops-warehouse-waypoint" : ""}
                             style={blocked ? { fill: "var(--ops-danger)" } :
                                 warehouseV2 && node.cell.operationalRole === "CHARGING" ? { fill: "#34d399" } : undefined}/>
+                        {blocked && <path className="ops-warehouse-blocked" d="M-4-4 4 4M4-4-4 4" />}
                         {(!denseMap || activeQr.has(node.id) || inspected === node.id) && <text className="ops-qr-label" y="-13">{qr(node.id)}</text>}
                         {showName && <text y="-25" className="ops-station-name">{name.length > 18 ? name.slice(0, 17) + "…" : name}</text>}
                     </g>;
@@ -150,9 +175,11 @@ export default memo(function DashboardMap({ grid, links, directed, showDirection
                             {m.heading != null && m.positionKind === "live" && <path d="M0 -13 -3 -9 3 -9Z"/>}
                             <path d="M-3 -2H3 M-3 2H3" className="ops-robot-chassis"/>
                         </g>
-                        <rect x={-badgeWidth / 2} y="14" width={badgeWidth} height="14" rx="4" className="ops-robot-label"/>
-                        {online && <circle cx={-badgeWidth / 2 + 6} cy="21" r="2" className="ops-robot-online"/>}
-                        <text x={online ? 3 : 0} y="24">{m.id}</text>
+                        {(!warehouseV2 || !denseMap || selected === m.id) && <>
+                            <rect x={-badgeWidth / 2} y="14" width={badgeWidth} height="14" rx="4" className="ops-robot-label"/>
+                            {online && <circle cx={-badgeWidth / 2 + 6} cy="21" r="2" className="ops-robot-online"/>}
+                            <text x={online ? 3 : 0} y="24">{m.id}</text>
+                        </>}
                     </g>;
                 })}
             </g>

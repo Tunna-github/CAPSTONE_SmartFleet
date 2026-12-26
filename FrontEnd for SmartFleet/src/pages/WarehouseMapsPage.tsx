@@ -169,7 +169,7 @@ export default function WarehouseMapsPage() {
       <p className="text-xs text-[var(--text-faint)]">Saved map revision: {mapRevision ?? "not loaded"}{mapDirty && " · Unsaved map edits"}</p>
       <div className="sf-card p-3 flex flex-wrap gap-4 items-center text-sm">
         <label><input type="checkbox" checked={directedLinks} disabled={busy} onChange={e=>setDirectedLinks(e.target.checked)} /> Ordered one-way lanes</label>
-        <label>Marker dictionary <select className={control} value={markerDictionary} disabled={busy} onChange={e=>setMarkerDictionary(e.target.value as typeof markerDictionary)}><option>DICT_4X4_50</option><option>DICT_4X4_250</option></select></label>
+        <label>Marker dictionary <select className={control} value={markerDictionary} disabled={busy} onChange={e=>setMarkerDictionary(e.target.value as typeof markerDictionary)}><option>DICT_4X4_50</option><option>DICT_4X4_250</option><option>DICT_4X4_1000</option></select></label>
         <span className="sf-muted">Lane geometry, marker family and calibration must match the commissioned physical scene. Web edits do not move Webots markers.</span>
       </div>
       {simulation?.enabled && !simulation.mapCompatible && <p role="alert" className="rounded-lg border border-amber-500 p-3 text-sm">

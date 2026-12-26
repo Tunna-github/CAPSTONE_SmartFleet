@@ -1183,9 +1183,15 @@ public sealed class NavigationCoordinator
             return "Expected exactly 18 rows of 28 cells.";
         if (candidate.Links == null || candidate.Links.Count > 1500)
             return "Invalid link array.";
-        if (candidate.MarkerDictionary is not ("DICT_4X4_50" or "DICT_4X4_250"))
+        var maximumMarkerId = candidate.MarkerDictionary switch
+        {
+            "DICT_4X4_50" => 49,
+            "DICT_4X4_250" => 249,
+            "DICT_4X4_1000" => 999,
+            _ => -1
+        };
+        if (maximumMarkerId < 0)
             return "Unsupported ArUco dictionary.";
-        var maximumMarkerId = candidate.MarkerDictionary == "DICT_4X4_250" ? 249 : 49;
 
         var labels = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var ids = new HashSet<int>();
